@@ -636,13 +636,13 @@
 }
 
 .row.ym {
-  --c-where: 19rem;
+  --c-where: 30rem;
   --c-age: 9rem;
 }
 
 .row.ny,
 .row.mm {
-  --c-where: 26rem;
+  --c-where: 34rem;
   --c-age: 14rem;
 }
 
@@ -2207,7 +2207,7 @@
 
 .ms-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(21rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(17.5rem, 1fr));
   gap: 0.75rem;
   flex: 1;
   min-width: 0;
@@ -2300,7 +2300,15 @@
 }
 
 .ms-work.busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: none;
   color: #5fbf8a;
+}
+
+.ms-work.busy svg {
+  font-size: 1.1rem;
 }
 
 .ms-work.idle {
@@ -2309,6 +2317,11 @@
   border-radius: 0.4rem;
   color: var(--ink-2);
   letter-spacing: 0.04em;
+}
+
+/* The OS is in the machine panel; the strip keeps its room for busy/idle. */
+.ms-card .ms-os {
+  display: none;
 }
 
 .ms-card.busy {

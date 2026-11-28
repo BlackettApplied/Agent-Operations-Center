@@ -22,6 +22,7 @@ import {
   OkIcon,
   SlidersIcon,
   WarnIcon,
+  WorkingIcon,
 } from "./Icons";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
@@ -76,7 +77,8 @@ function WorkChip({ work }: { work: MachineWork | undefined }) {
   if (working > 0) {
     return (
       <span className="ms-work busy" title={`${working} working${waiting ? `, ${waiting} waiting on you` : ""}`}>
-        {`${working} working`}
+        <WorkingIcon />
+        {working}
       </span>
     );
   }
