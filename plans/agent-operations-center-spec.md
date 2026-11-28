@@ -300,7 +300,7 @@ Initial event families (not a promise that all providers expose all events):
 
 Include provider and adapter version, provider session ID, turn ID when available, project/repository identity, timestamps, event source, capability and confidence information. Support independent sessions in the same repository, multiple worktrees, and simultaneous agents on a machine. Project association should use a safe local alias or repository name; absolute paths and remote URLs are optional and minimized.
 
-Capture user-facing short activity excerpts, not full conversations. Prefer explicit session titles, normalized tool labels, or concise excerpts from visible assistant responses. Content collection defaults to metadata-only; the owner may opt in locally to sanitized excerpts and task titles. Enforce length caps and local redaction. Since redaction cannot guarantee that arbitrary text is secret-free, treat this feature as sensitive and optional.
+Capture user-facing short activity excerpts, not full conversations. Prefer explicit session titles, normalized tool labels, or concise excerpts from visible assistant responses. Content collection defaults to metadata-only; the owner may opt in locally to sanitized excerpts and task titles. Enforce length caps and local redaction. Since redaction cannot guarantee that arbitrary text is secret-free, treat this feature as sensitive and optional. *Owner decision (2026-11-28): opted in fleet-wide. The wall is personal, so session titles, the latest prompt and the last reply's first paragraph are sent as one capped, scrubbed line each (`session.context`, protocol-v0 §10).*
 
 ### 6.3 Process correlation
 
