@@ -88,6 +88,26 @@ pub struct AllowlistedHookFields {
     /// for the agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_pid_start: Option<u64>,
+    /// Provider (`claude_code` | `codex`) of the session that launched this run, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_provider: Option<String>,
+    /// Provider session id of the session that launched this run, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+}
+
+/// `session.started.parent` from the allowlisted parent fields.
+pub fn parent_ref(
+    parent_provider: &Option<String>,
+    parent_session_id: &Option<String>,
+) -> Option<aoc_protocol::wire::SessionRef> {
+    let provider = match parent_provider.as_deref()? {
+        "claude_code" => aoc_protocol::Provider::ClaudeCode,
+        "codex" => aoc_protocol::Provider::Codex,
+        _ => return None,
+    };
+    let id = parent_session_id.clone().filter(|s| !s.is_empty())?;
+    Some(aoc_protocol::wire::SessionRef { provider, id })
 }
 
 /// Entry point for `aoc emit`. Always succeeds (fail-open) and never writes to stdout.
@@ -197,8 +217,15 @@ pub fn build_inbox_record(
         (None, None)
     };
 
+    let session_id = get_str(obj, "session_id");
+    let (parent_provider, parent_session_id) =
+        match super::signal::parent_session(&canonical_provider, session_id.as_deref()) {
+            Some((p, id)) => (Some(p.to_string()), Some(id)),
+            None => (None, None),
+        };
+
     let fields = AllowlistedHookFields {
-        session_id: get_str(obj, "session_id"),
+        session_id,
         prompt_id: get_str(obj, "prompt_id"),
         turn_id: get_str(obj, "turn_id"),
         hook_event_name,
@@ -220,6 +247,8 @@ pub fn build_inbox_record(
         provider_version,
         agent_pid,
         agent_pid_start,
+        parent_provider,
+        parent_session_id,
     };
 
     let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "{}".to_string());

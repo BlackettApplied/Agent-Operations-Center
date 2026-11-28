@@ -677,6 +677,37 @@ fn parent_agent(provider: &str, own_session_id: Option<&str>, env: &dyn Env) -> 
     }
 }
 
+/// The session that launched this run, from inherited agent env: `(provider, session id)`.
+/// Same rules as [`parent_agent`], but only where the parent's id is known.
+pub(crate) fn parent_session(provider: &str, own_session_id: Option<&str>) -> Option<(&'static str, String)> {
+    parent_session_with_env(provider, own_session_id, &EnvLookup)
+}
+
+fn parent_session_with_env(
+    provider: &str,
+    own_session_id: Option<&str>,
+    env: &dyn Env,
+) -> Option<(&'static str, String)> {
+    let claude_parent_id = env.get("CLAUDE_CODE_SESSION_ID");
+    let codex_parent_id = env.get("CODEX_THREAD_ID").or_else(|| env.get("CODEX_SESSION_ID"));
+    let differs = |inh: &str| own_session_id.is_some_and(|own| own != inh);
+    match provider {
+        "codex" => {
+            if let Some(id) = claude_parent_id {
+                return Some(("claude_code", id));
+            }
+            codex_parent_id.filter(|id| differs(id)).map(|id| ("codex", id))
+        }
+        "claude_code" => {
+            if let Some(id) = codex_parent_id {
+                return Some(("codex", id));
+            }
+            claude_parent_id.filter(|id| differs(id)).map(|id| ("claude_code", id))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SignalIntent {
     Raise { needs: String, message: String },
@@ -954,6 +985,17 @@ mod hook_fallback_tests {
         let own_claude = FakeEnv(vec![("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "c1")]);
         assert_eq!(parent_agent("claude_code", Some("c1"), &own_claude), None);
         assert_eq!(parent_agent("codex", Some("x1"), &FakeEnv(vec![])), None);
+        // Parent links carry the parent's session id.
+        assert_eq!(
+            parent_session_with_env("codex", Some("x1"), &from_claude),
+            Some(("claude_code", "c1".to_string()))
+        );
+        assert_eq!(
+            parent_session_with_env("claude_code", Some("c9"), &from_codex),
+            Some(("codex", "p1".to_string()))
+        );
+        assert_eq!(parent_session_with_env("codex", Some("x1"), &own), None);
+        assert_eq!(parent_session_with_env("claude_code", Some("c1"), &own_claude), None);
     }
 
     #[test]

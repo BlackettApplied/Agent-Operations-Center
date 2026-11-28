@@ -1108,6 +1108,22 @@ export async function applyEventInTx(
 
   switch (ev.type) {
     case "session.started": {
+      // Agent-spawned run: remember who launched it (the wall groups it under that lead).
+      const parent = ev.payload.parent;
+      if (
+        parent &&
+        typeof parent.id === "string" &&
+        parent.id.length > 0 &&
+        (session.parentProvider !== parent.provider ||
+          session.parentProviderSessionId !== parent.id)
+      ) {
+        await tx
+          .update(agentSessions)
+          .set({ parentProvider: parent.provider, parentProviderSessionId: parent.id.slice(0, 200) })
+          .where(eq(agentSessions.id, session.id));
+        session.parentProvider = parent.provider;
+        session.parentProviderSessionId = parent.id;
+      }
       const nextAttended =
         ev.payload.attended === false
           ? false

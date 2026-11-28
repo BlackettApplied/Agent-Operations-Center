@@ -299,9 +299,26 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   });
 
   const sessionById = new Map<string, (typeof sessionRows)[number]>();
+  const sessionByProviderKey = new Map<string, (typeof sessionRows)[number]>();
+  for (const s of sessionRows) {
+    sessionByProviderKey.set(`${s.machineId}|${s.provider}|${s.providerSessionId}`, s);
+  }
+  // Agent-spawned runs (a `codex exec` worker under a Claude lead, ...) fold into their lead
+  // while the lead is live: its background label already counts them (M2).
+  const isFoldedChild = (s: (typeof sessionRows)[number]): boolean => {
+    if (!s.parentProvider || !s.parentProviderSessionId) return false;
+    const parent = sessionByProviderKey.get(
+      `${s.machineId}|${s.parentProvider}|${s.parentProviderSessionId}`,
+    );
+    return parent !== undefined && parent.endedAt === null && parent.state !== "finished";
+  };
+  const foldedChildIds = new Set(sessionRows.filter(isFoldedChild).map((s) => s.id));
+  const visibleSessionRows = sessionRows.filter((s) => !foldedChildIds.has(s.id));
+
   const sessionCountByMachine = new Map<string, number>();
   for (const s of sessionRows) {
     sessionById.set(s.id, s);
+    if (foldedChildIds.has(s.id)) continue;
     // Finished headless rows are excluded from every count (protocol-v0 §10)
     if (s.endedAt === null && s.state !== "finished") {
       sessionCountByMachine.set(
@@ -332,7 +349,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     };
   });
 
-  const sessionDtos: SessionRow[] = sessionRows.map((s) => {
+  const sessionDtos: SessionRow[] = visibleSessionRows.map((s) => {
     const m = machineById.get(s.machineId);
     const isFinished = s.state === "finished" && s.endedAt !== null;
     const isLive = m ? m.connectivity === "online" : false;
@@ -400,6 +417,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     if (c.sessionId === null) return false;
     const sess = sessionById.get(c.sessionId);
     if (sess === undefined || sess.endedAt !== null || sess.state === "finished") return false;
+    // A folded child's Your move is its lead's business; Needs you still shows.
+    if (c.tier === "your_move" && foldedChildIds.has(sess.id)) return false;
     // A lead whose turn ended but whose agents/subagents still run is busy, not waiting (M2).
     if (c.tier === "your_move" && sess.turnStartedAt === null && isBackgroundBusy(sess.background)) {
       return false;

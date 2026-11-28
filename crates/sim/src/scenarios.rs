@@ -197,6 +197,7 @@ pub async fn boot_fleet(fleet: &Arc<FleetRuntime>) {
                     host_app: s.spec.host_app,
                     source: "startup".to_string(),
                     attended: None,
+                    parent: None,
                 }),
             ),
             s.hook_event(Some(turn_id.clone()), WireEvent::TurnStarted(EmptyPayload {})),

@@ -170,6 +170,10 @@ pub struct SessionStartedPayload {
     #[serde(default)]
     #[ts(type = "boolean | null")]
     pub attended: Option<bool>,
+    /// M2: the session that started this run, when another agent launched it (a `codex exec`
+    /// worker under Claude Code, `claude -p` under Codex, ...). From inherited agent env.
+    #[serde(default)]
+    pub parent: Option<SessionRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

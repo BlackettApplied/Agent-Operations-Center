@@ -182,6 +182,9 @@ export const agentSessions = pgTable(
     facts: jsonb("facts").$type<Fact[]>().notNull().default([]),
     /** M2: latest `session.background` report (agent CLIs, shells, subagents still running). */
     background: jsonb("background").$type<SessionBackgroundState | null>(),
+    /** M2: the session that launched this run (agent-spawned workers), as provider + id. */
+    parentProvider: text("parent_provider"),
+    parentProviderSessionId: text("parent_provider_session_id"),
     lastStreamId: text("last_stream_id"),
     lastSeq: bigint("last_seq", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

@@ -115,6 +115,7 @@ fn build_wire_batch() -> EventBatchRequest {
                     host_app: HostApp::Cli,
                     source: "startup".to_string(),
                     attended: None,
+                    parent: None,
                 }),
             },
             EventEnvelope {

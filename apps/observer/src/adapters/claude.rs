@@ -109,6 +109,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 host_app: parse_host_app(fields.host_app.as_deref()),
                 source: "observed".to_string(),
                 attended: fields.attended,
+                parent: super::emit::parent_ref(&fields.parent_provider, &fields.parent_session_id),
             }),
             None,
         ));
@@ -131,6 +132,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 host_app: parse_host_app(fields.host_app.as_deref()),
                 source: fields.source.unwrap_or_else(|| "startup".to_string()),
                 attended: fields.attended,
+                parent: super::emit::parent_ref(&fields.parent_provider, &fields.parent_session_id),
             };
             emitted.push((WireEvent::SessionStarted(payload), None));
         }
