@@ -509,3 +509,279 @@ fn generate_signal_id() -> String {
     }
     s
 }
+
+/// Hook-side fallback for `aoc signal` (M2 dogfood finding).
+///
+/// Agent sandboxes can stop `aoc signal` from reaching the inbox: Codex `workspace-write` on
+/// macOS makes `~/.aoc` read-only, and the Codex Windows sandbox can fail to start child
+/// processes at all (`0xC0000142`). Hooks run outside the sandbox, so when a terminal tool hook
+/// shows a shell command that invoked `aoc signal` without the success line `run_signal` prints,
+/// `aoc emit` records the signal for that exact hook session instead.
+///
+/// The command text is only inspected here, locally; only the parsed kind and the sanitized
+/// message are stored (as `aoc signal` itself would).
+pub fn hook_fallback_record(
+    provider: &str,
+    event: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    received_at_ms: i64,
+) -> Option<InboxRecord> {
+    let failed_hook = match event {
+        "PostToolUseFailure" => true,
+        "PostToolUse" => false,
+        _ => return None,
+    };
+    let command = obj
+        .get("tool_input")
+        .and_then(|v| v.get("command"))
+        .and_then(serde_json::Value::as_str)?;
+    let intent = parse_signal_invocation(command)?;
+
+    if !failed_hook {
+        let response = match obj.get("tool_response") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        };
+        if response.contains("signal raised (") || response.contains("signal cleared (") {
+            return None; // the CLI reached the inbox itself
+        }
+    }
+
+    let session_id = obj
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let provider = session_id.as_ref().map(|_| provider.to_string());
+
+    let (event_name, fields) = match intent {
+        SignalIntent::Clear => (
+            "signal.cleared",
+            SignalInboxFields {
+                provider,
+                session_id,
+                kind: None,
+                message: None,
+                signal_id: None,
+            },
+        ),
+        SignalIntent::Raise { needs, message } => {
+            let kind = parse_signal_kind(&needs).ok()?;
+            let message = sanitize_signal_message(&message);
+            if message.is_empty() {
+                return None;
+            }
+            (
+                "signal.raised",
+                SignalInboxFields {
+                    provider,
+                    session_id,
+                    kind: Some(kind),
+                    message: Some(message),
+                    signal_id: Some(generate_signal_id()),
+                },
+            )
+        }
+    };
+
+    Some(InboxRecord {
+        provider: SIGNAL_PROVIDER_TAG.to_string(),
+        event: event_name.to_string(),
+        fields_json: serde_json::to_string(&fields).ok()?,
+        corr_hash: None,
+        received_at_ms,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SignalIntent {
+    Raise { needs: String, message: String },
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShellToken {
+    Word(String),
+    Sep,
+}
+
+/// Find the first `aoc signal …` (or `…\aoc.exe signal …`) invocation in a shell command line.
+/// Handles bash/PowerShell/cmd quoting well enough for agent-written commands, plus one level
+/// of wrapping such as `bash -lc "aoc signal …"`.
+fn parse_signal_invocation(command: &str) -> Option<SignalIntent> {
+    parse_signal_invocation_depth(command, 0)
+}
+
+fn parse_signal_invocation_depth(command: &str, depth: u8) -> Option<SignalIntent> {
+    if !command.to_ascii_lowercase().contains("signal") {
+        return None;
+    }
+    let tokens = tokenize_shell(command);
+    for (i, tok) in tokens.iter().enumerate() {
+        let ShellToken::Word(word) = tok else { continue };
+        if is_aoc_program(word)
+            && matches!(tokens.get(i + 1), Some(ShellToken::Word(w)) if w == "signal")
+        {
+            return parse_signal_args(&tokens[i + 2..]);
+        }
+    }
+    if depth == 0 {
+        for tok in &tokens {
+            if let ShellToken::Word(word) = tok {
+                if word.contains(' ') {
+                    if let Some(intent) = parse_signal_invocation_depth(word, 1) {
+                        return Some(intent);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_aoc_program(word: &str) -> bool {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
+    base == "aoc" || base == "aoc.exe"
+}
+
+fn parse_signal_args(tokens: &[ShellToken]) -> Option<SignalIntent> {
+    let mut needs: Option<String> = None;
+    let mut clear = false;
+    let mut message: Vec<String> = Vec::new();
+    let mut iter = tokens.iter();
+    while let Some(ShellToken::Word(word)) = iter.next() {
+        if word == "--needs" {
+            if let Some(ShellToken::Word(v)) = iter.next() {
+                needs = Some(v.clone());
+            }
+        } else if let Some(v) = word.strip_prefix("--needs=") {
+            needs = Some(v.to_string());
+        } else if word == "--clear" {
+            clear = true;
+        } else if word == "--data-dir" {
+            iter.next();
+        } else if word.starts_with("--data-dir=") || word == "--" {
+        } else {
+            message.push(word.clone());
+        }
+    }
+    match (clear, needs) {
+        (true, None) => Some(SignalIntent::Clear),
+        (false, Some(needs)) => Some(SignalIntent::Raise {
+            needs,
+            message: message.join(" "),
+        }),
+        _ => None,
+    }
+}
+
+fn tokenize_shell(input: &str) -> Vec<ShellToken> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut chars = input.chars().peekable();
+    let flush = |cur: &mut String, in_word: &mut bool, out: &mut Vec<ShellToken>| {
+        if *in_word {
+            out.push(ShellToken::Word(std::mem::take(cur)));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                for q in chars.by_ref() {
+                    if q == '\'' {
+                        break;
+                    }
+                    cur.push(q);
+                }
+            }
+            '"' => {
+                in_word = true;
+                while let Some(q) = chars.next() {
+                    match q {
+                        '"' => break,
+                        '\\' if matches!(chars.peek(), Some('"') | Some('\\')) => {
+                            cur.push(chars.next().unwrap_or('\\'));
+                        }
+                        _ => cur.push(q),
+                    }
+                }
+            }
+            ';' | '|' | '&' | '\n' | '\r' | '(' | ')' => {
+                flush(&mut cur, &mut in_word, &mut out);
+                if out.last() != Some(&ShellToken::Sep) {
+                    out.push(ShellToken::Sep);
+                }
+            }
+            c if c.is_whitespace() => flush(&mut cur, &mut in_word, &mut out),
+            _ => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    flush(&mut cur, &mut in_word, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod hook_fallback_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn raise(needs: &str, message: &str) -> Option<SignalIntent> {
+        Some(SignalIntent::Raise {
+            needs: needs.to_string(),
+            message: message.to_string(),
+        })
+    }
+
+    #[test]
+    fn parses_common_shapes() {
+        assert_eq!(
+            parse_signal_invocation("aoc signal --needs review 'mul fixed, take a look'"),
+            raise("review", "mul fixed, take a look")
+        );
+        assert_eq!(
+            parse_signal_invocation(r#"& "C:\Users\me\.aoc\bin\aoc.exe" signal --needs=playtest "ready to try""#),
+            raise("playtest", "ready to try")
+        );
+        assert_eq!(
+            parse_signal_invocation("cd x && aoc signal --needs input pick a name; echo done"),
+            raise("input", "pick a name")
+        );
+        assert_eq!(
+            parse_signal_invocation(r#"/bin/bash -lc "aoc signal --needs auth 'log in'""#),
+            raise("auth", "log in")
+        );
+        assert_eq!(parse_signal_invocation("aoc signal --clear"), Some(SignalIntent::Clear));
+        assert_eq!(parse_signal_invocation("echo aoc signal"), None);
+        assert_eq!(parse_signal_invocation("grep -r signal src"), None);
+    }
+
+    #[test]
+    fn fallback_only_when_cli_did_not_succeed() {
+        let failed = json!({
+            "session_id": "s1",
+            "tool_input": {"command": "aoc signal --needs review 'look'"},
+            "tool_response": "Error: database is read-only"
+        });
+        let rec = hook_fallback_record("codex", "PostToolUse", failed.as_object().unwrap(), 1)
+            .expect("fallback record");
+        assert_eq!(rec.provider, SIGNAL_PROVIDER_TAG);
+        assert_eq!(rec.event, "signal.raised");
+        assert!(rec.fields_json.contains("\"session_id\":\"s1\""));
+        assert!(rec.fields_json.contains("\"provider\":\"codex\""));
+
+        let ok = json!({
+            "session_id": "s1",
+            "tool_input": {"command": "aoc signal --needs review 'look'"},
+            "tool_response": {"stdout": "signal raised (review, codex session s1, id=sig_1)\n"}
+        });
+        assert!(hook_fallback_record("claude_code", "PostToolUse", ok.as_object().unwrap(), 1).is_none());
+        assert!(hook_fallback_record("codex", "PreToolUse", failed.as_object().unwrap(), 1).is_none());
+    }
+}

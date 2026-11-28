@@ -17,7 +17,8 @@
 //! - `Interrupt`         -> `turn.interrupted` (retires turn & permissions with outcome `unknown`)
 
 use aoc_protocol::wire::{
-    EmptyPayload, PermissionCorrelation, PermissionRequestedPayload, SessionStartedPayload,
+    EmptyPayload, PermissionCorrelation, PermissionRequestedPayload, SessionEndedPayload,
+    SessionStartedPayload,
     SubagentPayload, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
 };
 use rusqlite::Connection;
@@ -49,6 +50,11 @@ struct CodexSessionState {
     /// Whether a `session.started` (real or synthesized) has been emitted for this session.
     #[serde(default)]
     announced: bool,
+    /// Last known `attended` for this session. `Some(false)` (e.g. `codex exec`) makes `Stop`
+    /// also end the session, because Codex has no SessionEnd hook and a headless run exits
+    /// after its single turn.
+    #[serde(default)]
+    attended: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +108,11 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     let mut state_dirty = false;
     let event_name = row.record.event.as_str();
     let mut emitted: Vec<(WireEvent, Option<String>)> = Vec::new();
+
+    if fields.attended.is_some() && fields.attended != state.attended {
+        state.attended = fields.attended;
+        state_dirty = true;
+    }
 
     // First sighting of a Codex session that started before AOC was watching:
     // synthesize `session.started` with `source = "observed"`, project, branch, host_app, and attended.
@@ -322,6 +333,19 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 WireEvent::TurnCompleted(TurnCompletedPayload { excerpt: None }),
                 turn_id,
             ));
+
+            // Headless `codex exec` runs a single turn and exits, so its Stop is the session end
+            // (protocol §10: shows as Finished). A later `codex exec resume` re-announces via
+            // SessionStart, which reopens the session server-side.
+            if state.attended == Some(false) {
+                state.announced = false;
+                emitted.push((
+                    WireEvent::SessionEnded(SessionEndedPayload {
+                        reason: "headless_exit".to_string(),
+                    }),
+                    None,
+                ));
+            }
         }
 
         "Interrupt" => {

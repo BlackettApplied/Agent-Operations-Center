@@ -127,6 +127,14 @@ pub fn emit_payload_str(
         store::record_dropped(db_path, "inbox_busy");
         return false;
     }
+    // A sandboxed `aoc signal` that never reached the inbox is recorded from the hook instead.
+    if let Some(signal_record) =
+        super::signal::hook_fallback_record(&record.provider, &record.event, obj, received_at_ms)
+    {
+        if store::inbox_insert(db_path, EMIT_BUSY_TIMEOUT_MS, &signal_record).is_err() {
+            store::record_dropped(db_path, "inbox_busy");
+        }
+    }
     true
 }
 
