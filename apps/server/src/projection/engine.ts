@@ -6,7 +6,7 @@ import type {
   SignalKind,
   TelemetrySnapshot,
 } from "@aoc/protocol";
-import { and, eq, inArray, isNotNull, isNull, lte, sql as drizzleSql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, like, lte, sql as drizzleSql } from "drizzle-orm";
 import { db } from "../db";
 import {
   agentSessions,
@@ -639,6 +639,50 @@ async function upsertConditionNonRegressing(
     })
     .where(eq(conditions.id, existing.id));
   return true;
+}
+
+/** Claude tools that block on the human: a question dialog or a plan to approve. */
+const HUMAN_INPUT_TOOLS: Record<string, string> = {
+  AskUserQuestion: "Question for you",
+  ExitPlanMode: "Plan ready for review",
+};
+
+function questionKey(sessionId: string, toolUseId: string): string {
+  return `question:${sessionId}:tid:${toolUseId}`;
+}
+
+/**
+ * Resolves open human-input conditions raised from AskUserQuestion/ExitPlanMode: one tool's
+ * (when `toolUseId` is given) or all of the session's (turn end). Returns whether any changed.
+ */
+async function resolveQuestions(
+  tx: DbTx,
+  sessionId: string,
+  ev: EventEnvelope,
+  eventTime: Date,
+  outcome: string,
+  serverNow: Date,
+  toolUseId: string | null,
+): Promise<boolean> {
+  const open = await tx
+    .select()
+    .from(conditions)
+    .where(
+      and(
+        eq(conditions.sessionId, sessionId),
+        toolUseId
+          ? eq(conditions.dedupeKey, questionKey(sessionId, toolUseId))
+          : like(conditions.dedupeKey, `question:${sessionId}:%`),
+        inArray(conditions.status, ["open", "stale"]),
+      ),
+    );
+  let any = false;
+  for (const cond of open) {
+    if (await resolveConditionIfNewer(tx, cond, ev, eventTime, outcome, serverNow)) {
+      any = true;
+    }
+  }
+  return any;
 }
 
 async function applySessionBackground(
@@ -1445,7 +1489,15 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
-      let resolvedAny = false;
+      let resolvedAny = await resolveQuestions(
+        tx,
+        session.id,
+        ev,
+        eventTime,
+        "unknown",
+        serverNow,
+        null,
+      );
       for (const cond of openPerms) {
         const didResolve = await resolveConditionIfNewer(
           tx,
@@ -1572,7 +1624,15 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
-      let resolvedAny = false;
+      let resolvedAny = await resolveQuestions(
+        tx,
+        session.id,
+        ev,
+        eventTime,
+        "unknown",
+        serverNow,
+        null,
+      );
       for (const cond of openPerms) {
         const didResolve = await resolveConditionIfNewer(
           tx,
@@ -1625,6 +1685,29 @@ export async function applyEventInTx(
         startedAtMs: eventTime.getTime(),
       });
 
+      // The agent is blocked on the human (question dialog, plan approval): Needs you.
+      const inputTitle = HUMAN_INPUT_TOOLS[ev.payload.tool_label];
+      if (inputTitle && session.attended) {
+        await upsertConditionNonRegressing(tx, {
+          machineId,
+          sessionId: session.id,
+          dedupeKey: questionKey(session.id, ev.payload.tool_use_id),
+          tombstoneKeys: [permToolTombstoneKey(session.id, ev.payload.tool_use_id)],
+          kind: "input",
+          tier: "needs_you",
+          title: inputTitle,
+          detail: null,
+          toolName: ev.payload.tool_label,
+          sourceLabel: "tool hook",
+          clearsOn: "answering it in the session",
+          evidence: [],
+          since: eventTime,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          serverNow,
+        });
+      }
+
       await recomputeSessionState(tx, session, scratch, serverNow, {
         lastEventAt: eventTime,
         streamId: ev.stream_id,
@@ -1653,6 +1736,15 @@ export async function applyEventInTx(
 
       const tools = getScratchTools(scratch, session.id);
       tools.delete(ev.payload.tool_use_id);
+      const answered = await resolveQuestions(
+        tx,
+        session.id,
+        ev,
+        eventTime,
+        outcome,
+        serverNow,
+        ev.payload.tool_use_id,
+      );
 
       const suffix = `:tid:${ev.payload.tool_use_id}`;
       // BL #6: the adapter bound an unbound permission (no matched PreToolUse) to this tool.
@@ -1669,7 +1761,7 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
-      let resolvedAny = false;
+      let resolvedAny = answered;
       for (const cond of openPerms) {
         if (
           cond.dedupeKey.endsWith(suffix) ||
@@ -1709,6 +1801,7 @@ export async function applyEventInTx(
       const idSet = new Set(ev.payload.tool_use_ids);
       for (const tid of idSet) {
         tools.delete(tid);
+        await resolveQuestions(tx, session.id, ev, eventTime, "tool_completed", serverNow, tid);
         await recordTombstone(tx, {
           machineId,
           dedupeKey: permToolTombstoneKey(session.id, tid),
