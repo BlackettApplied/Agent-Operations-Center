@@ -1,0 +1,253 @@
+{
+  "v": 1,
+  "events": [
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2001-7000-8000-000000000001",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 140,
+      "occurred_at": "2026-11-27T18:00:00Z",
+      "source": {
+        "kind": "observer",
+        "provider": null,
+        "provider_version": null,
+        "adapter_version": "0.1.0"
+      },
+      "session": null,
+      "turn_id": null,
+      "type": "observer.started",
+      "payload": {
+        "observer_version": "0.1.0",
+        "os": "windows",
+        "arch": "x86_64"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2002-7000-8000-000000000002",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 141,
+      "occurred_at": "2026-11-27T18:01:00Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": null,
+      "type": "session.started",
+      "payload": {
+        "project": "Foliage engine",
+        "branch": "feat/instance-culling",
+        "host_app": "cli",
+        "source": "startup"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2003-7000-8000-000000000003",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 142,
+      "occurred_at": "2026-11-27T18:02:00Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "turn.started",
+      "payload": {}
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2004-7000-8000-000000000004",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 143,
+      "occurred_at": "2026-11-27T18:02:10Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "tool.started",
+      "payload": {
+        "tool_use_id": "toolu_01ABC",
+        "tool_label": "Bash"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2005-7000-8000-000000000005",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 144,
+      "occurred_at": "2026-11-27T18:02:11Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "permission.requested",
+      "payload": {
+        "tool_label": "Bash",
+        "tool_use_id": "toolu_01ABC",
+        "correlation": "matched_pre_tool"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2006-7000-8000-000000000006",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 145,
+      "occurred_at": "2026-11-27T18:02:45Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "tool.completed",
+      "payload": {
+        "tool_use_id": "toolu_01ABC",
+        "duration_ms": 35000
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2007-7000-8000-000000000007",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 146,
+      "occurred_at": "2026-11-27T18:03:00Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "subagent.started",
+      "payload": {
+        "agent_id": "sub_01",
+        "agent_type": "Explore"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2008-7000-8000-000000000008",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 147,
+      "occurred_at": "2026-11-27T18:05:00Z",
+      "source": {
+        "kind": "signal",
+        "provider": "claude_code",
+        "provider_version": null,
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "signal.raised",
+      "payload": {
+        "kind": "playtest",
+        "message": "Instance culling LOD pass ready for shoreline test",
+        "signal_id": "sig_019ab7c0"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2009-7000-8000-000000000009",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 148,
+      "occurred_at": "2026-11-27T18:06:00Z",
+      "source": {
+        "kind": "signal",
+        "provider": "claude_code",
+        "provider_version": null,
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "signal.cleared",
+      "payload": {
+        "scope": "session"
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2010-7000-8000-000000000010",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 149,
+      "occurred_at": "2026-11-27T18:07:00Z",
+      "source": {
+        "kind": "agent_hook",
+        "provider": "claude_code",
+        "provider_version": "2.1.330",
+        "adapter_version": "0.1.0"
+      },
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "turn_id": "turn-019ab7c0-a",
+      "type": "turn.completed",
+      "payload": {
+        "excerpt": null
+      }
+    },
+    {
+      "v": 1,
+      "event_id": "019ab7c0-2011-7000-8000-000000000011",
+      "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+      "seq": 150,
+      "occurred_at": "2026-11-27T18:07:30Z",
+      "source": {
+        "kind": "observer",
+        "provider": null,
+        "provider_version": null,
+        "adapter_version": "0.1.0"
+      },
+      "session": null,
+      "turn_id": null,
+      "type": "observer.gap",
+      "payload": {
+        "dropped_count": 2,
+        "reason": "inbox_busy",
+        "since": "2026-11-27T18:07:10Z"
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "kind": "telemetry",
+  "method": "POST",
+  "path": "/api/v1/telemetry/events?batch=1",
+  "audience": "http://127.0.0.1:3001",
+  "ts": 1764288000,
+  "nonce": "AQIDBAUGBwgJCgsMDQ4PEA",
+  "body": "{\"schema_version\":1,\"events\":[]}",
+  "headers": {
+    "X-AOC-Nonce": "AQIDBAUGBwgJCgsMDQ4PEA",
+    "X-AOC-Reg": "reg_01JDEV00000000000000000001",
+    "X-AOC-Sig": "o3eMtmaxTI8S0qv-b3wob5msmxtskNpw1oRiKOW7Bz3xXfym5FscFRrRKx6kY2N0cOW-2mIP3UeKCE_5P0ezDA",
+    "X-AOC-Ts": "1764288000"
+  },
+  "pubkey": "Wvsg68Q7-PA5sh0ZIgeUsuZ9-4ulQPw2PryF9grBM7w"
+}

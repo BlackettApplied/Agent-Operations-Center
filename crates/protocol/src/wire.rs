@@ -1,0 +1,455 @@
+//! Observer-to-server wire protocol DTOs (frozen v0, snake_case JSON).
+//!
+//! Covers:
+//! - Telemetry event envelope and all v0 event types (`plans/protocol-v0.md` §2–§3)
+//! - Periodic host/coverage/session snapshot (`plans/protocol-v0.md` §4)
+//! - Event batch ingest request/response (`POST /api/v1/telemetry/events`)
+//! - Enrollment challenge, registration request, pending response, and status polling
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub use crate::common::{Os, Provider};
+
+/// Wire schema version for v0 envelopes, batches, snapshots, and enrollment requests.
+pub const WIRE_VERSION: u32 = 1;
+
+// ---------------------------------------------------------------------------
+// Envelope (§2)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EventSourceKind {
+    AgentHook,
+    Observer,
+    Signal,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EventSource {
+    pub kind: EventSourceKind,
+    pub provider: Option<Provider>,
+    pub provider_version: Option<String>,
+    pub adapter_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionRef {
+    pub provider: Provider,
+    pub id: String,
+}
+
+/// Wire telemetry event envelope (§2).
+///
+/// Serializes with `"type"` and `"payload"` flattened into the top-level object.
+/// Machine identity is never carried here; it comes solely from the authenticated registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EventEnvelope {
+    pub v: u32,
+    pub event_id: String,
+    pub stream_id: String,
+    #[ts(type = "number")]
+    pub seq: u64,
+    /// RFC3339 UTC timestamp from the observer clock (server also stamps `received_at`).
+    pub occurred_at: String,
+    pub source: EventSource,
+    pub session: Option<SessionRef>,
+    pub turn_id: Option<String>,
+    #[serde(flatten)]
+    pub event: WireEvent,
+}
+
+// ---------------------------------------------------------------------------
+// Event types and typed payloads (§3)
+// ---------------------------------------------------------------------------
+
+/// Empty JSON object `{}` payload for events with no additional fields beyond the envelope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EmptyPayload {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", content = "payload")]
+#[ts(export)]
+pub enum WireEvent {
+    #[serde(rename = "observer.started")]
+    ObserverStarted(ObserverStartedPayload),
+    #[serde(rename = "observer.gap")]
+    ObserverGap(ObserverGapPayload),
+    #[serde(rename = "session.started")]
+    SessionStarted(SessionStartedPayload),
+    #[serde(rename = "session.ended")]
+    SessionEnded(SessionEndedPayload),
+    #[serde(rename = "turn.started")]
+    TurnStarted(EmptyPayload),
+    #[serde(rename = "turn.completed")]
+    TurnCompleted(TurnCompletedPayload),
+    #[serde(rename = "turn.failed")]
+    TurnFailed(TurnFailedPayload),
+    #[serde(rename = "turn.interrupted")]
+    TurnInterrupted(EmptyPayload),
+    #[serde(rename = "tool.started")]
+    ToolStarted(ToolStartedPayload),
+    #[serde(rename = "tool.completed")]
+    ToolCompleted(ToolCompletedPayload),
+    #[serde(rename = "tool.failed")]
+    ToolFailed(ToolFailedPayload),
+    #[serde(rename = "tool.batch_completed")]
+    ToolBatchCompleted(ToolBatchCompletedPayload),
+    #[serde(rename = "permission.requested")]
+    PermissionRequested(PermissionRequestedPayload),
+    #[serde(rename = "subagent.started")]
+    SubagentStarted(SubagentPayload),
+    #[serde(rename = "subagent.completed")]
+    SubagentCompleted(SubagentPayload),
+    #[serde(rename = "signal.raised")]
+    SignalRaised(SignalRaisedPayload),
+    #[serde(rename = "signal.cleared")]
+    SignalCleared(SignalClearedPayload),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ObserverStartedPayload {
+    pub observer_version: String,
+    pub os: Os,
+    pub arch: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ObserverGapReason {
+    InboxBusy,
+    OutboxFull,
+    Reset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ObserverGapPayload {
+    #[ts(type = "number")]
+    pub dropped_count: u64,
+    pub reason: ObserverGapReason,
+    /// RFC3339 UTC timestamp marking the start of the gap window.
+    pub since: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum HostApp {
+    Cli,
+    Vscode,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionStartedPayload {
+    /// Repository or project name derived locally.
+    pub project: String,
+    pub branch: Option<String>,
+    pub host_app: HostApp,
+    /// Provider session start reason (e.g. `"startup"`, `"resume"`, etc.).
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionEndedPayload {
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TurnCompletedPayload {
+    /// Null until the M4 local opt-in for excerpts.
+    pub excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TurnFailedPayload {
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ToolStartedPayload {
+    pub tool_use_id: String,
+    /// Normalized tool label (e.g. `"Bash"`, `"Edit"`, `"Read"`, `"Agent"`, `"apply_patch"`).
+    pub tool_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ToolCompletedPayload {
+    pub tool_use_id: String,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ToolFailedPayload {
+    pub tool_use_id: String,
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ToolBatchCompletedPayload {
+    pub tool_use_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PermissionCorrelation {
+    Exact,
+    MatchedPreTool,
+    Ambiguous,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PermissionRequestedPayload {
+    pub tool_label: String,
+    pub tool_use_id: Option<String>,
+    pub correlation: PermissionCorrelation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SubagentPayload {
+    pub agent_id: String,
+    pub agent_type: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SignalKind {
+    Playtest,
+    Review,
+    Auth,
+    Input,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SignalRaisedPayload {
+    pub kind: SignalKind,
+    /// <= 240 chars after local redaction.
+    pub message: String,
+    pub signal_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SignalClearScope {
+    Session,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SignalClearedPayload {
+    pub scope: SignalClearScope,
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot (`POST /api/v1/telemetry/snapshot`, §4)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TelemetrySnapshot {
+    pub v: u32,
+    pub stream_id: String,
+    #[ts(type = "number")]
+    pub reconciled_through_seq: u64,
+    /// RFC3339 UTC timestamp when the observer took the snapshot.
+    pub taken_at: String,
+    pub heartbeat: SnapshotHeartbeat,
+    /// Optional host metrics (populated in M2).
+    pub metrics: Option<HostMetrics>,
+    pub coverage: Vec<ProviderCoverage>,
+    pub sessions: SnapshotSessions,
+    pub outbox: SnapshotOutbox,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SnapshotHeartbeat {
+    #[ts(type = "number")]
+    pub uptime_s: u64,
+    pub observer_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HostMetrics {
+    pub cpu_pct: f32,
+    #[ts(type = "number")]
+    pub mem_used_mb: u64,
+    #[ts(type = "number")]
+    pub mem_total_mb: u64,
+    #[ts(type = "number")]
+    pub disk_free_mb: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProviderCoverage {
+    pub provider: Provider,
+    pub hooks_installed: bool,
+    /// RFC3339 UTC timestamp of the last observed hook event, or `null` if none yet.
+    pub last_event_at: Option<String>,
+    #[ts(type = "number")]
+    pub inbox_dropped: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SnapshotSessions {
+    /// `false` is the v0 default; an incomplete snapshot never ends a session.
+    pub complete: bool,
+    pub items: Vec<SnapshotSessionItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SnapshotSessionItem {
+    pub provider: Provider,
+    pub id: String,
+    /// RFC3339 UTC timestamp.
+    pub last_event_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SnapshotOutbox {
+    pub depth: u32,
+    #[ts(type = "number")]
+    pub dropped_total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SnapshotResponse {
+    /// RFC3339 UTC server receipt timestamp.
+    pub received_at: String,
+}
+
+// ---------------------------------------------------------------------------
+// Telemetry batch ingest (`POST /api/v1/telemetry/events`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EventBatchRequest {
+    pub v: u32,
+    pub events: Vec<EventEnvelope>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EventIngestStatus {
+    Accepted,
+    Duplicate,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EventIngestResult {
+    pub event_id: String,
+    pub status: EventIngestStatus,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EventBatchResponse {
+    /// RFC3339 UTC server receipt timestamp.
+    pub received_at: String,
+    pub results: Vec<EventIngestResult>,
+}
+
+// ---------------------------------------------------------------------------
+// Enrollment DTOs (challenge, signed registration request, pending, status)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EnrollmentChallengeResponse {
+    pub challenge: String,
+    /// RFC3339 UTC expiry timestamp.
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MinimalInventory {
+    pub hostname: String,
+    pub os: Os,
+    pub os_version: String,
+    pub arch: String,
+    pub observer_version: String,
+    pub rustdesk_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EnrollmentRequest {
+    pub v: u32,
+    pub installation_id: String,
+    pub challenge: String,
+    /// Unpadded base64url raw 32-byte Ed25519 verifying key.
+    pub pubkey: String,
+    pub inventory: MinimalInventory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EnrollmentStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+    Revoked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EnrollmentPendingResponse {
+    pub request_id: String,
+    pub status: EnrollmentStatus,
+    pub verification_code: String,
+    pub key_fingerprint: String,
+    /// RFC3339 UTC expiry timestamp.
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EnrollmentStatusResponse {
+    pub request_id: String,
+    pub status: EnrollmentStatus,
+    pub registration_id: Option<String>,
+    pub machine_id: Option<String>,
+    pub verification_code: Option<String>,
+    pub key_fingerprint: String,
+    pub expires_at: Option<String>,
+}

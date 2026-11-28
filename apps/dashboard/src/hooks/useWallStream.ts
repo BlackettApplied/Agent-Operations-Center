@@ -1,0 +1,270 @@
+import type { SseHeartbeat, WallSnapshot } from "@aoc/protocol";
+import { useEffect, useRef, useState } from "react";
+import { createFixtureBundle, type FixtureName } from "../fixtures/wallFixtures";
+
+const STREAM_DROP_MS = 5_000;
+const RETRY_INTERVAL_MS = 5_000;
+const STREAM_URL = "/api/v1/stream";
+
+export type StreamStatus = "connecting" | "live" | "reconnecting";
+
+export interface WallStreamState {
+  snapshot: WallSnapshot | null;
+  status: StreamStatus;
+  /** Client-clock timestamp of last received snapshot or heartbeat. */
+  lastMessageAt: number | null;
+  /** Client-clock timestamp when the stream entered dropped/reconnecting state. */
+  droppedAt: number | null;
+  reconnectAttempt: number;
+  /** Current client wall clock (ticks every 1s). */
+  clientNow: number;
+  /**
+   * Reference server timestamp used to compute all board ages.
+   * Live: clientNow + serverOffsetMs.
+   * Dropped: frozen at the server time of the last message.
+   */
+  boardNow: number;
+  /** Server clock offset (serverTime - clientNow). */
+  serverOffsetMs: number;
+}
+
+interface InternalLiveState {
+  snapshot: WallSnapshot | null;
+  status: StreamStatus;
+  lastMessageAt: number | null;
+  lastServerTime: number | null;
+  droppedAt: number | null;
+  reconnectAttempt: number;
+  serverOffsetMs: number;
+  connectedAt: number;
+}
+
+export function useWallStream(fixture: FixtureName | null): WallStreamState {
+  const [clientNow, setClientNow] = useState<number>(() => Date.now());
+
+  const [fixtureState, setFixtureState] = useState<{
+    name: FixtureName;
+    bundle: ReturnType<typeof createFixtureBundle>;
+  } | null>(() => (fixture ? { name: fixture, bundle: createFixtureBundle(fixture) } : null));
+
+  useEffect(() => {
+    if (!fixture) {
+      setFixtureState(null);
+      return;
+    }
+    const now = Date.now();
+    setClientNow(now);
+    setFixtureState({ name: fixture, bundle: createFixtureBundle(fixture, now) });
+  }, [fixture]);
+
+  const [live, setLive] = useState<InternalLiveState>(() => {
+    const now = Date.now();
+    return {
+      snapshot: null,
+      status: "connecting",
+      lastMessageAt: null,
+      lastServerTime: null,
+      droppedAt: null,
+      reconnectAttempt: 0,
+      serverOffsetMs: 0,
+      connectedAt: now,
+    };
+  });
+
+  const liveRef = useRef(live);
+  liveRef.current = live;
+
+  // 1s wall clock ticker (drives live ages, clock, and 5s drop detection)
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setClientNow(now);
+
+      if (fixture) {
+        // Keep live fixture heartbeats fresh every 2s so "Live · updated 1s/2s ago" stays alive
+        setFixtureState((prev) => {
+          if (!prev || prev.bundle.streamStatus !== "live") return prev;
+          if (now - prev.bundle.lastMessageAt >= 2_000) {
+            return {
+              ...prev,
+              bundle: { ...prev.bundle, lastMessageAt: now },
+            };
+          }
+          return prev;
+        });
+        return;
+      }
+
+      setLive((prev) => {
+        const refTime = prev.lastMessageAt ?? prev.connectedAt;
+        if (now - refTime >= STREAM_DROP_MS) {
+          if (prev.status !== "reconnecting") {
+            return {
+              ...prev,
+              status: "reconnecting",
+              droppedAt: prev.droppedAt ?? now,
+              reconnectAttempt: Math.max(1, prev.reconnectAttempt),
+            };
+          }
+        }
+        return prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [fixture]);
+
+  // Live SSE subscription (disabled when rendering local fixtures)
+  useEffect(() => {
+    if (fixture) return;
+
+    let closed = false;
+    let es: EventSource | null = null;
+    let stallTimer: number | null = null;
+
+    const openStream = () => {
+      if (closed) return;
+      if (es) {
+        es.close();
+        es = null;
+      }
+
+      const source = new EventSource(STREAM_URL);
+      es = source;
+
+      source.addEventListener("snapshot", (event) => {
+        if (closed) return;
+        let next: WallSnapshot;
+        try {
+          next = JSON.parse((event as MessageEvent<string>).data) as WallSnapshot;
+        } catch {
+          return;
+        }
+        const now = Date.now();
+        setClientNow(now);
+        setLive((prev) => {
+          const sameStream = prev.snapshot !== null && prev.snapshot.streamId === next.streamId;
+          // Within the same streamId ignore older seq; a changed streamId replaces state whole.
+          if (sameStream && prev.snapshot && next.seq < prev.snapshot.seq) {
+            return {
+              ...prev,
+              status: "live",
+              lastMessageAt: now,
+              lastServerTime: next.serverTime,
+              serverOffsetMs: next.serverTime - now,
+              droppedAt: null,
+              reconnectAttempt: 0,
+            };
+          }
+          return {
+            snapshot: next,
+            status: "live",
+            lastMessageAt: now,
+            lastServerTime: next.serverTime,
+            serverOffsetMs: next.serverTime - now,
+            droppedAt: null,
+            reconnectAttempt: 0,
+            connectedAt: prev.connectedAt,
+          };
+        });
+      });
+
+      source.addEventListener("heartbeat", (event) => {
+        if (closed) return;
+        let hb: SseHeartbeat;
+        try {
+          hb = JSON.parse((event as MessageEvent<string>).data) as SseHeartbeat;
+        } catch {
+          return;
+        }
+        const now = Date.now();
+        setClientNow(now);
+        setLive((prev) => ({
+          ...prev,
+          status: prev.snapshot ? "live" : prev.status,
+          lastMessageAt: now,
+          lastServerTime: hb.serverTime,
+          serverOffsetMs: hb.serverTime - now,
+          droppedAt: null,
+          reconnectAttempt: 0,
+        }));
+      });
+
+      source.onerror = () => {
+        if (closed) return;
+        const now = Date.now();
+        setLive((prev) => ({
+          ...prev,
+          status: "reconnecting",
+          droppedAt: prev.droppedAt ?? now,
+          reconnectAttempt: prev.reconnectAttempt + 1,
+        }));
+      };
+    };
+
+    openStream();
+
+    // Watchdog: if the connection goes silent for >= 5s (e.g., half-open TCP or server down),
+    // proactively recycle EventSource on a 5s cadence so recovery is prompt.
+    stallTimer = window.setInterval(() => {
+      if (closed) return;
+      const cur = liveRef.current;
+      const now = Date.now();
+      const refTime = cur.lastMessageAt ?? cur.connectedAt;
+      if (now - refTime >= RETRY_INTERVAL_MS) {
+        setLive((prev) => ({
+          ...prev,
+          status: "reconnecting",
+          droppedAt: prev.droppedAt ?? now,
+          reconnectAttempt: prev.reconnectAttempt + 1,
+        }));
+        openStream();
+      }
+    }, RETRY_INTERVAL_MS);
+
+    return () => {
+      closed = true;
+      if (stallTimer !== null) window.clearInterval(stallTimer);
+      if (es) es.close();
+    };
+  }, [fixture]);
+
+  if (fixture) {
+    const active =
+      fixtureState && fixtureState.name === fixture
+        ? fixtureState.bundle
+        : createFixtureBundle(fixture, clientNow);
+    const boardNow =
+      active.streamStatus === "live"
+        ? clientNow
+        : (active.droppedAt ?? active.lastMessageAt);
+    return {
+      snapshot: active.snapshot,
+      status: active.streamStatus,
+      lastMessageAt: active.lastMessageAt,
+      droppedAt: active.droppedAt,
+      reconnectAttempt: active.reconnectAttempt,
+      clientNow,
+      boardNow,
+      serverOffsetMs: 0,
+    };
+  }
+
+  const boardNow =
+    live.status === "reconnecting"
+      ? (live.lastServerTime ??
+        (live.lastMessageAt !== null
+          ? live.lastMessageAt + live.serverOffsetMs
+          : live.droppedAt ?? clientNow))
+      : clientNow + live.serverOffsetMs;
+
+  return {
+    snapshot: live.snapshot,
+    status: live.status,
+    lastMessageAt: live.lastMessageAt,
+    droppedAt: live.droppedAt,
+    reconnectAttempt: live.reconnectAttempt,
+    clientNow,
+    boardNow,
+    serverOffsetMs: live.serverOffsetMs,
+  };
+}

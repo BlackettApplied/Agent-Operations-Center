@@ -1,0 +1,22 @@
+name: agent-operations-center
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aoc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aoc}
+      POSTGRES_DB: ${POSTGRES_DB:-aoc}
+    ports:
+      - "127.0.0.1:${AOC_DB_PORT:-5434}:5432"
+    volumes:
+      - aoc_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aoc} -d ${POSTGRES_DB:-aoc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  aoc_pgdata:

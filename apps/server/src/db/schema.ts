@@ -1,0 +1,266 @@
+import type {
+  EventEnvelope,
+  Evidence,
+  Fact,
+  MinimalInventory,
+  TelemetrySnapshot,
+} from "@aoc/protocol";
+import {
+  bigint,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+
+/**
+ * Core PostgreSQL schema (`plans/protocol-v0.md` §9).
+ *
+ * 8 tables:
+ *   users, web_sessions, machines, enrollment_requests,
+ *   observer_registrations, agent_sessions, telemetry_events, conditions.
+ *
+ * All primary keys and internal foreign keys are UUIDs; all timestamps are timestamptz.
+ */
+
+export const users = pgTable("users", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  username: text("username").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const webSessions = pgTable(
+  "web_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_web_sessions_user_id").on(table.userId),
+    index("idx_web_sessions_expires_at").on(table.expiresAt),
+  ],
+);
+
+export const machines = pgTable(
+  "machines",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    alias: text("alias").notNull(),
+    hostname: text("hostname"),
+    os: text("os").notNull(),
+    osVersion: text("os_version"),
+    arch: text("arch"),
+    observerVersion: text("observer_version"),
+    rustdeskId: text("rustdesk_id"),
+    connectivity: text("connectivity").notNull().default("unreachable"),
+    lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
+    lastSnapshotAt: timestamp("last_snapshot_at", { withTimezone: true }),
+    lastStreamId: text("last_stream_id"),
+    reconciledThroughSeq: bigint("reconciled_through_seq", { mode: "number" }),
+    latestSnapshot: jsonb("latest_snapshot").$type<TelemetrySnapshot>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("idx_machines_connectivity").on(table.connectivity)],
+);
+
+export const enrollmentRequests = pgTable(
+  "enrollment_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    installationId: text("installation_id").notNull(),
+    pubkey: text("pubkey").notNull(),
+    keyFingerprint: text("key_fingerprint").notNull(),
+    challenge: text("challenge").notNull().unique(),
+    challengeExpiresAt: timestamp("challenge_expires_at", {
+      withTimezone: true,
+    }).notNull(),
+    verificationCode: text("verification_code").notNull(),
+    status: text("status").notNull().default("pending"),
+    claimedHostname: text("claimed_hostname").notNull(),
+    claimedOs: text("claimed_os").notNull(),
+    claimedInventory: jsonb("claimed_inventory")
+      .$type<MinimalInventory>()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    decidedByUserId: uuid("decided_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_enrollment_requests_status").on(table.status),
+    index("idx_enrollment_requests_install_key").on(
+      table.installationId,
+      table.keyFingerprint,
+    ),
+  ],
+);
+
+export const observerRegistrations = pgTable(
+  "observer_registrations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    enrollmentRequestId: uuid("enrollment_request_id").references(
+      () => enrollmentRequests.id,
+      { onDelete: "set null" },
+    ),
+    installationId: text("installation_id").notNull(),
+    pubkey: text("pubkey").notNull().unique(),
+    keyFingerprint: text("key_fingerprint").notNull().unique(),
+    status: text("status").notNull().default("approved"),
+    approvedByUserId: uuid("approved_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    approvedAt: timestamp("approved_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("idx_observer_registrations_machine_id").on(table.machineId),
+    index("idx_observer_registrations_status").on(table.status),
+  ],
+);
+
+export const agentSessions = pgTable(
+  "agent_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    providerSessionId: text("provider_session_id").notNull(),
+    project: text("project").notNull(),
+    branch: text("branch"),
+    hostApp: text("host_app").notNull().default("unknown"),
+    state: text("state").notNull().default("working"),
+    stateSince: timestamp("state_since", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    turnId: text("turn_id"),
+    turnStartedAt: timestamp("turn_started_at", { withTimezone: true }),
+    lastEventAt: timestamp("last_event_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    confidence: text("confidence").notNull().default("confirmed"),
+    subagentsActive: integer("subagents_active").notNull().default(0),
+    coverage: text("coverage").notNull().default("full"),
+    evidence: jsonb("evidence").$type<Evidence[]>().notNull().default([]),
+    facts: jsonb("facts").$type<Fact[]>().notNull().default([]),
+    lastStreamId: text("last_stream_id"),
+    lastSeq: bigint("last_seq", { mode: "number" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("uq_agent_sessions_machine_provider_session").on(
+      table.machineId,
+      table.provider,
+      table.providerSessionId,
+    ),
+    index("idx_agent_sessions_state").on(table.state),
+    index("idx_agent_sessions_machine_id").on(table.machineId),
+  ],
+);
+
+export const telemetryEvents = pgTable(
+  "telemetry_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    registrationId: uuid("registration_id")
+      .notNull()
+      .references(() => observerRegistrations.id, { onDelete: "cascade" }),
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    eventId: text("event_id").notNull(),
+    streamId: text("stream_id").notNull(),
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    eventType: text("event_type").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    receivedAt: timestamp("received_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    envelope: jsonb("envelope").$type<EventEnvelope>().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_telemetry_events_reg_event").on(
+      table.registrationId,
+      table.eventId,
+    ),
+    index("idx_telemetry_events_machine_received").on(
+      table.machineId,
+      table.receivedAt,
+    ),
+    index("idx_telemetry_events_stream_seq").on(
+      table.registrationId,
+      table.streamId,
+      table.seq,
+    ),
+  ],
+);
+
+export const conditions = pgTable(
+  "conditions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    sessionId: uuid("session_id").references(() => agentSessions.id, {
+      onDelete: "cascade",
+    }),
+    dedupeKey: text("dedupe_key").notNull(),
+    kind: text("kind").notNull(),
+    tier: text("tier").notNull(),
+    status: text("status").notNull().default("open"),
+    title: text("title").notNull(),
+    detail: text("detail"),
+    toolName: text("tool_name"),
+    confidence: text("confidence").notNull().default("confirmed"),
+    sourceLabel: text("source_label").notNull(),
+    clearsOn: text("clears_on"),
+    evidence: jsonb("evidence").$type<Evidence[]>().notNull().default([]),
+    since: timestamp("since", { withTimezone: true }).notNull(),
+    acknowledgedAt: timestamp("acknowledged_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedByEventId: text("resolved_by_event_id"),
+    resolutionOutcome: text("resolution_outcome"),
+    highWaterStreamId: text("high_water_stream_id").notNull(),
+    highWaterSeq: bigint("high_water_seq", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("uq_conditions_machine_dedupe").on(
+      table.machineId,
+      table.dedupeKey,
+    ),
+    index("idx_conditions_status_tier_since").on(
+      table.status,
+      table.tier,
+      table.since,
+    ),
+    index("idx_conditions_session_status").on(table.sessionId, table.status),
+  ],
+);

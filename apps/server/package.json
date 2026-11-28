@@ -1,0 +1,25 @@
+{
+  "name": "@aoc/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun run src/index.ts",
+    "dev:seed-sim": "bun run src/seed-sim.ts",
+    "db:generate": "bunx drizzle-kit generate",
+    "db:migrate": "bunx drizzle-kit migrate",
+    "db:push": "bunx drizzle-kit push"
+  },
+  "dependencies": {
+    "@aoc/protocol": "workspace:*",
+    "drizzle-orm": ">=0.38.0",
+    "hono": "^4",
+    "postgres": "^3"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "drizzle-kit": ">=0.30.0",
+    "typescript": "^5"
+  }
+}

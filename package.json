@@ -1,0 +1,22 @@
+{
+  "name": "agent-operations-center",
+  "private": true,
+  "workspaces": [
+    "apps/server",
+    "apps/dashboard",
+    "packages/protocol"
+  ],
+  "scripts": {
+    "dev": "bun run scripts/dev.ts",
+    "dev:server": "bun --filter @aoc/server dev",
+    "dev:dashboard": "bun --filter @aoc/dashboard dev",
+    "build": "bun --filter @aoc/dashboard build",
+    "codegen:protocol": "cargo run -p aoc-protocol --example export_ts",
+    "fixtures:generate": "cargo run -p aoc-protocol --example sign_fixture",
+    "fixtures:protocol": "cargo run -p aoc-protocol --example protocol_fixtures",
+    "verify:fixtures": "bun run apps/server/src/auth/verify-fixtures.ts",
+    "db:generate": "bun --filter @aoc/server db:generate",
+    "db:migrate": "bun --filter @aoc/server db:migrate",
+    "db:push": "bun --filter @aoc/server db:push"
+  }
+}

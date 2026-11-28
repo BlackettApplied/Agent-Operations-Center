@@ -1,0 +1,15 @@
+[package]
+name = "aoc-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+rand.workspace = true
+serde.workspace = true
+sha2.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

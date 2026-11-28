@@ -1,0 +1,49 @@
+{
+  "v": 1,
+  "stream_id": "019ab7c0-1000-7000-8000-000000000001",
+  "reconciled_through_seq": 150,
+  "taken_at": "2026-11-27T18:07:40Z",
+  "heartbeat": {
+    "uptime_s": 3640,
+    "observer_version": "0.1.0"
+  },
+  "metrics": {
+    "cpu_pct": 24.5,
+    "mem_used_mb": 18432,
+    "mem_total_mb": 65536,
+    "disk_free_mb": 412000
+  },
+  "coverage": [
+    {
+      "provider": "claude_code",
+      "hooks_installed": true,
+      "last_event_at": "2026-11-27T18:07:00Z",
+      "inbox_dropped": 0
+    },
+    {
+      "provider": "codex",
+      "hooks_installed": true,
+      "last_event_at": "2026-11-27T18:06:12Z",
+      "inbox_dropped": 0
+    }
+  ],
+  "sessions": {
+    "complete": false,
+    "items": [
+      {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01",
+        "last_event_at": "2026-11-27T18:07:00Z"
+      },
+      {
+        "provider": "codex",
+        "id": "codex-sess-water-01",
+        "last_event_at": "2026-11-27T18:06:12Z"
+      }
+    ]
+  },
+  "outbox": {
+    "depth": 0,
+    "dropped_total": 0
+  }
+}

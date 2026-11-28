@@ -1,0 +1,17 @@
+{
+  "kind": "enrollment",
+  "method": "POST",
+  "path": "/api/v1/enrollment/requests",
+  "audience": "http://127.0.0.1:3001",
+  "ts": 1764288060,
+  "nonce": "ERITFBUWFxgZGhscHR4fIA",
+  "body": "{\"installation_id\":\"11111111-2222-4333-8444-555555555555\",\"hostname\":\"workstation\"}",
+  "headers": {
+    "X-AOC-Install": "11111111-2222-4333-8444-555555555555",
+    "X-AOC-Nonce": "ERITFBUWFxgZGhscHR4fIA",
+    "X-AOC-Pubkey": "Wvsg68Q7-PA5sh0ZIgeUsuZ9-4ulQPw2PryF9grBM7w",
+    "X-AOC-Sig": "J0dXQ0LWctimbC6QbJxVgELL3cmhx8jWRLQuASPpyEO7LzvQgI_FiRKDVxbcj-mwtCkgg9x_OVz-WCRZO2mQAQ",
+    "X-AOC-Ts": "1764288060"
+  },
+  "pubkey": "Wvsg68Q7-PA5sh0ZIgeUsuZ9-4ulQPw2PryF9grBM7w"
+}

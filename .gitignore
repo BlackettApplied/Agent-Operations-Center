@@ -1,0 +1,13 @@
+target/
+node_modules/
+dist/
+.DS_Store
+spikes/hooks/logs
+*.log
+.env
+.env.local
+
+# dev-only
+.aoc-dev/
+apps/dashboard/.screens/
+.codex-reviews/*.log

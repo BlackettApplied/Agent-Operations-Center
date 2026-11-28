@@ -1,0 +1,116 @@
+# Protocol v0: spine freeze
+
+**Status: FROZEN v0 (additive changes OK; renames and removals go through the lead)** · 2026-11-27  
+Sources: [plan](implementation-plan.md) §2 and §4 · [Claude findings](../spikes/hooks/claude-findings.md) · [Codex findings](../spikes/hooks/codex-findings.md)
+
+"Frozen" means the lanes build against this. Additive changes are fine; renames or removals go through the lead.
+
+## 1. Where normalization happens
+
+```
+agent hook ─▶ aoc emit ─▶ SQLite hook_inbox ─▶ aoc run (daemon): normalize + correlate ─▶ SQLite outbox ─▶ HTTPS batch ─▶ server: validate → events → projection → SSE
+```
+
+- **`aoc emit`** stays dumb and fast. It reads hook stdin, keeps the allowlisted fields, and computes **local-only correlation hashes** (`sha256(tool_name + "\0" + command_or_input)`). It inserts one `hook_inbox` row and exits 0. Raw `tool_input`, `prompt`, `tool_response` and `last_assistant_message` never leave this step (the excerpt stays local until the M4 opt-in).
+- **The daemon adapter** turns inbox rows into envelope events and does the correlation that needs local-only data (PermissionRequest → tool_use_id). It holds a small per-session state table.
+- **The server** owns interpretation: state, clear rules, ages, and evidence.
+
+## 2. Envelope (wire, JSON)
+
+```jsonc
+{
+  "v": 1,
+  "event_id": "uuidv7",          // stable across retries; dedupe key with the registration
+  "stream_id": "uuid",           // new on local state reset
+  "seq": 143,                    // per stream, durable events only
+  "occurred_at": "RFC3339 UTC",  // observer clock (server also stamps received_at)
+  "type": "turn.started",
+  "source": { "kind": "agent_hook|observer|signal|system", "provider": "claude_code|codex|null",
+              "provider_version": "2.1.330", "adapter_version": "0.1.0" },
+  "session": { "provider": "claude_code", "id": "provider-session-id" } | null,
+  "turn_id": "prompt_id | codex turn_id" | null,
+  "payload": { ... }             // per type, below
+}
+```
+
+The machine identity comes **only** from the authenticated registration.
+
+## 3. Event types (v0)
+
+| Type | Payload (beyond envelope) | Claude source | Codex source |
+|---|---|---|---|
+| `observer.started` | `observer_version`, `os`, `arch` | daemon | daemon |
+| `observer.gap` | `dropped_count`, `reason` (`inbox_busy`/`outbox_full`/`reset`), `since` | emit counter / outbox cap | same |
+| `session.started` | `project` (repo name), `branch?`, `host_app` (`cli`/`vscode`/`unknown`), `source` (`startup`/`resume`/...) | SessionStart (+ `CLAUDE_CODE_ENTRYPOINT`) | SessionStart |
+| `session.ended` | `reason` | SessionEnd | *(none; server ages it)* |
+| `turn.started` | — | UserPromptSubmit | UserPromptSubmit |
+| `turn.completed` | `excerpt?` (null until the M4 opt-in) | Stop | Stop (`notify` only as corroboration, never a second authority) |
+| `turn.failed` | `reason?` | StopFailure | — |
+| `turn.interrupted` | — | — | Interrupt |
+| `tool.started` | `tool_use_id`, `tool_label` (normalized: `Bash`/`Edit`/`Read`/`Agent`/`apply_patch`/...) | PreToolUse | PreToolUse |
+| `tool.completed` / `tool.failed` | `tool_use_id`, `duration_ms?` | PostToolUse / PostToolUseFailure | PostToolUse |
+| `tool.batch_completed` | `tool_use_ids[]` | PostToolBatch (catches denied permissions) | — |
+| `permission.requested` | `tool_label`, `tool_use_id?`, `correlation`: `exact`/`matched_pre_tool`/`ambiguous` | PermissionRequest + latest unmatched PreToolUse with the same hash | same; **duplicate identical requests dedupe on the hash** |
+| `subagent.started` / `subagent.completed` | `agent_id`, `agent_type` | SubagentStart/Stop | SubagentStart/Stop |
+| `signal.raised` | `kind` (`playtest`/`review`/`auth`/`input`), `message` (≤240 chars, local redaction), `signal_id` | `aoc signal --needs` | same |
+| `signal.cleared` | `scope: "session"` | `aoc signal --clear` | same |
+
+## 4. Snapshot (`POST /api/v1/telemetry/snapshot`, about 10 s)
+
+```jsonc
+{ "v":1, "stream_id":"…", "reconciled_through_seq":143, "taken_at":"…",
+  "heartbeat": { "uptime_s":…, "observer_version":"…" },
+  "metrics": { "cpu_pct":…, "mem_used_mb":…, "mem_total_mb":…, "disk_free_mb":… } | null,  // M2
+  "coverage": [ { "provider":"claude_code", "hooks_installed":true, "last_event_at":"…", "inbox_dropped":0 } ],
+  "sessions": { "complete": false, "items": [ { "provider":"…", "id":"…", "last_event_at":"…" } ] },
+  "outbox": { "depth": 12, "dropped_total": 0 } }
+```
+
+`sessions.complete=false` is the v0 default, and **an incomplete snapshot never ends a session**. Snapshots are latest-only; they are not stored as history.
+
+## 5. Server clear rules (M1 minimum condition lifecycle)
+
+| Condition | Raised by | Cleared by (first wins) |
+|---|---|---|
+| **Needs you · permission** `cond = (session, turn, tool_use_id \| hash)` | `permission.requested` | `tool.completed/failed` for that tool · `tool.batch_completed` containing it · `turn.completed/failed/interrupted` · next `turn.started` · `session.ended`. When cleared by turn end, the outcome is *unknown*, never *approved*. |
+| **Needs you · signal** `cond = (session, signal_id)` | `signal.raised` | `signal.cleared` (session scope) · next `turn.started` in that session · `session.ended` |
+| **Your move** `cond = (session, turn)` | `turn.completed` | next `turn.started` · `session.ended` · aging: after 8 h with no events it collapses to *idle* (Codex has no SessionEnd) |
+| **Working** (not attention) | `turn.started` | turn end events |
+| Machine stale / unreachable | no snapshot for 30 s / 60 s, by server receipt time | the next snapshot |
+
+Non-regression: a condition stores the highest `(stream_id, seq)` that touched it. An event older than the resolving event never reopens it.
+
+## 6. `aoc signal`: resolving the session
+
+1. Walk the process ancestry to the **nearest** `claude`/`codex` process.
+2. Use the env var belonging to that provider: `CLAUDE_CODE_SESSION_ID`, or `CODEX_THREAD_ID` / `CODEX_SESSION_ID`.
+3. Nested agents inherit each other's vars, so never choose by env var alone when both are present.
+4. If neither works, raise a machine-scoped signal with `session: null`.
+
+## 7. Hook registration (installer)
+
+- **Claude:** append one AOC-owned group per event to `~/.claude/settings.json`. Command on Unix: `"$HOME/.aoc/bin/aoc" emit --provider claude --event X`. On **Windows the command runs under Git Bash**: `"C:/Users/<u>/.aoc/bin/aoc.exe" emit --provider claude --event X`.
+- **Codex:** append one AOC-owned group per event to `$CODEX_HOME/hooks.json`, as **BOM-free UTF-8**. On **Windows the command runs under PowerShell**: `& "C:\Users\<u>\.aoc\bin\aoc.exe" emit --provider codex --event X`. New hooks go through Codex's normal trust review; we never write trust hashes. Leave `notify` untouched.
+- Deduplicate by normalized command. Preserve all other groups, their order, and unknown fields. Removal deletes only AOC-owned entries.
+
+## 8. Dashboard view-model + SSE DTOs
+
+**Normative: [design/wall-v0-viewmodel.md](design/wall-v0-viewmodel.md)** (`WallSnapshot`, `Header`, `SessionRow`, `AttentionItem`, `Machine`, `CoverageGap`, `Evidence`, `Fact`), defined in `crates/protocol` and exported by ts-rs with camelCase field names. The reference rendering is [design/wall-v0.html](design/wall-v0.html).
+
+Lead answers to the view-model questions:
+1. **Add `alsoOpen: u32`** to `AttentionItem` (the count of other open items on the same session; the wall may show "+1").
+2. **Keep `status: "open" | "stale"`.** Fable designs the stale treatment before M3.
+3. **Keep `activity`** (optional, M1). The projection fills it from per-session event counts in 30 s buckets.
+4. **Folding *Working* into a count** when *Needs you* overflows is client-only. No fields needed.
+
+SSE (`GET /api/v1/stream`): event `snapshot` (a full `WallSnapshot`) on every projection change, coalesced to at most about 4/s, plus a `heartbeat` `{serverTime, seq}` every 2 s. The client treats 5 s of silence as *stream dropped*. A changed `streamId` means take the next snapshot whole. Patches and cursor recovery wait for M3.
+
+## 9. Storage
+
+**Postgres core (Drizzle), about 8 tables:** `users`, `web_sessions`, `enrollment_requests` (challenge inline), `observer_registrations` (pubkey, fingerprint, status), `machines` (alias, os, rustdesk_id, connectivity and last_snapshot columns, latest snapshot JSONB), `agent_sessions` (provider + provider_session_id unique per machine, projected state columns, evidence JSONB), `telemetry_events` (unique `(registration_id, event_id)`, received_at, JSONB envelope), `conditions` (attention items: id, session, kind, tier, status, since, resolved_at, resolved_by_event, high-water `(stream_id, seq)`).
+
+**Observer SQLite (one file, WAL):** `hook_inbox(id, received_at, provider, event, fields_json, corr_hash)` written by `aoc emit` · `adapter_state(provider, session_id, json)` for correlation · `outbox(event_id PK, stream_id, seq, type, body, durable, created_at, attempts, next_attempt_at)` with a size cap · `meta(k, v)` holding installation_id, stream_id, next_seq, registration_id, dropped counters. Keys live in a separate 0600 file.
+
+RustDesk URI: **`rustdesk://<id>`** (owner link test 2026-11-27: both `rustdesk://<id>` and `rustdesk://connection/new/<id>` launched correctly from the wall browser on the Mac console; the shorter form wins). The copy-ID fallback stays.
+
+**→ FROZEN for M0 lanes, 2026-11-27.**

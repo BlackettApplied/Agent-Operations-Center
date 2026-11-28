@@ -1,0 +1,1118 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #06080b;
+  --bg-lift: #0d1116;
+  --ink-1: #f1f3f5;
+  --ink-2: #aeb7c1;
+  --ink-3: #727d89;
+  --ink-4: #566069;
+  --rule: #171c22;
+  --amber: #ffb62e;
+  --amber-ink: #1c1300;
+  --blue: #8cc8ff;
+  --coral: #ff7566;
+  --sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, Menlo, monospace;
+  --c-g: 4.6rem;
+  --c-where: 27rem;
+  --c-age: 11rem;
+  /* density 0 = comfortable. fit() steps to .d1/.d2/.d3/.d4 only when the board would overflow. */
+  --tier-gap: 2rem;
+  --pad-big: 1.45rem;
+  --pad-ym: 1rem;
+  --pad-wk: 1.02rem;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    font-size: clamp(8px, min(0.625vw, 1.1111vh), 28px);
+    line-height: normal;
+    background: var(--bg);
+  }
+
+  body {
+    height: 100vh;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-family: var(--sans);
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    background: radial-gradient(130rem 60rem at 50% -18%, var(--bg-lift), var(--bg) 72%);
+  }
+
+  svg {
+    display: block;
+    width: 1em;
+    height: 1em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex: none;
+  }
+
+  svg .f {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
+/* ambient light: the room-scale cue. Off when calm. */
+.ambient {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+
+.ambient::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(95rem 44rem at 14% 30%, rgba(255, 182, 46, 0.115), transparent 70%);
+}
+
+[data-state="attention"] .ambient {
+  opacity: 1;
+}
+
+[data-state="missing"] .ambient {
+  opacity: 1;
+}
+
+[data-state="missing"] .ambient::before {
+  background: radial-gradient(95rem 44rem at 14% 30%, rgba(255, 117, 102, 0.1), transparent 70%);
+}
+
+.edge {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0.32rem;
+  background: transparent;
+  transition: background 0.6s;
+}
+
+[data-state="attention"] .edge {
+  background: var(--amber);
+}
+
+[data-state="missing"] .edge {
+  background: var(--coral);
+}
+
+[data-state="dropped"] .edge {
+  background: repeating-linear-gradient(90deg, var(--coral) 0 1.6rem, transparent 1.6rem 2.6rem);
+}
+
+.wall {
+  position: relative;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 2.2rem 4rem 1.6rem;
+}
+
+/* top strip */
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--ink-3);
+  font-size: 1.15rem;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
+.brand svg {
+  font-size: 1.5rem;
+  color: var(--ink-3);
+}
+
+.brand b {
+  font-weight: 600;
+  letter-spacing: 0.34em;
+  color: var(--ink-2);
+}
+
+.brand span {
+  letter-spacing: 0.06em;
+  color: var(--ink-4);
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  gap: 2.2rem;
+  font-family: var(--mono);
+}
+
+.stream {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.stream .dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--ink-3);
+  animation: breathe 2.4s ease-in-out infinite;
+}
+
+.stream svg {
+  font-size: 1.4rem;
+}
+
+.clock {
+  font-size: 1.5rem;
+  color: var(--ink-2);
+  letter-spacing: 0.04em;
+}
+
+[data-state="dropped"] .stream {
+  color: var(--coral);
+}
+
+/* headline: the waiting-on-you line */
+.headline {
+  margin-top: 1.9rem;
+  min-height: 6.9rem;
+}
+
+.headline h1 {
+  display: flex;
+  align-items: center;
+  gap: 1.4rem;
+  font-size: 3.8rem;
+  line-height: 1.12;
+  font-weight: 300;
+  letter-spacing: -0.018em;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.headline h1 b {
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.headline h1 .sep {
+  color: var(--ink-4);
+  font-weight: 300;
+}
+
+.headline h1 svg {
+  font-size: 3.6rem;
+}
+
+.headline p {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  margin-top: 0.75rem;
+  font-size: 1.45rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.headline p .tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.headline p .tag svg {
+  font-size: 1.35rem;
+}
+
+.headline p .dotsep {
+  color: var(--ink-4);
+  margin: 0 0.5rem;
+}
+
+.tag.t-ny {
+  color: var(--amber);
+}
+
+.tag.t-ym {
+  color: var(--blue);
+}
+
+.tag.t-inf {
+  color: var(--coral);
+}
+
+[data-state="calm"] .headline h1 {
+  color: var(--ink-3);
+}
+
+[data-state="calm"] .headline h1 b {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+[data-state="dropped"] .headline h1 {
+  color: var(--ink-1);
+  font-weight: 500;
+  font-size: 4.6rem;
+}
+
+[data-state="dropped"] .headline h1 svg {
+  color: var(--coral);
+  font-size: 4.6rem;
+}
+
+[data-state="dropped"] .headline h1 em {
+  font-style: normal;
+  color: var(--coral);
+}
+
+[data-state="dropped"] .headline p {
+  color: var(--ink-2);
+  font-size: 1.9rem;
+  margin-top: 1rem;
+}
+
+[data-state="dropped"] .headline p b {
+  color: var(--ink-1);
+  font-weight: 600;
+}
+
+/* board */
+.board {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin-top: 0.2rem;
+  overflow: hidden;
+  transition: opacity 0.5s, filter 0.5s;
+}
+
+.board.d1 {
+  --tier-gap: 1.3rem;
+  --pad-big: 1.08rem;
+  --pad-ym: 0.7rem;
+  --pad-wk: 0.62rem;
+}
+
+/* d2: plain confirmed Working rows drop their evidence line. Inferred, not-observed and last-known rows never do. */
+.board.d2 .wk.plain > .ev,
+.board.d2 .wk.plain > .cap,
+.board.d2 .wk.plain > .act {
+  display: none;
+}
+
+/* d3: Your move rows drop theirs too. Needs you rows are never reduced. */
+.board.d3 .ym > .ev,
+.board.d3 .ym > .cap,
+.board.d3 .ym > .act {
+  display: none;
+}
+
+/* d4: Working folds into a compact count summary so Needs you rows never shrink or clip. */
+.wk-folded {
+  display: none;
+  align-items: center;
+  gap: 1.2rem;
+  padding: 0.65rem 1.6rem;
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 1.2rem;
+  color: var(--ink-3);
+}
+
+.wk-folded b {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.wk-folded .sepdot {
+  color: var(--ink-4);
+}
+
+.board.d4 .t-wk > .row {
+  display: none;
+}
+
+.board.d4 .t-wk > .wk-folded {
+  display: flex;
+}
+
+.tier {
+  margin-top: var(--tier-gap);
+}
+
+.tier > h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0 1.6rem 0.7rem;
+  border-bottom: 1px solid var(--rule);
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.tier > h2 svg {
+  font-size: 1.35rem;
+}
+
+.tier > h2 .n {
+  font-family: var(--mono);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-4);
+  margin-left: 0.2rem;
+}
+
+.tier > h2 .hint {
+  margin-left: auto;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  text-transform: none;
+  color: var(--ink-4);
+}
+
+.t-ny > h2 {
+  color: var(--amber);
+  border-color: transparent;
+  padding-bottom: 0.2rem;
+}
+
+.t-ym > h2 {
+  color: var(--blue);
+}
+
+.t-mm > h2 {
+  color: var(--coral);
+  border-color: transparent;
+  padding-bottom: 0.2rem;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: var(--c-g) minmax(0, 1fr) var(--c-where) var(--c-age);
+  grid-template-areas:
+    "g main where age"
+    "g ev act cap";
+  column-gap: 2rem;
+  align-items: baseline;
+  padding: var(--pad-wk) 1.6rem calc(var(--pad-wk) + 0.05rem);
+  border-bottom: 1px solid var(--rule);
+}
+
+.row > .g {
+  grid-area: g;
+  align-self: start;
+}
+
+.row > .main {
+  grid-area: main;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.row > .where {
+  grid-area: where;
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.row > .age {
+  grid-area: age;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.row > .ev {
+  grid-area: ev;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.row > .act {
+  grid-area: act;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.row > .cap {
+  grid-area: cap;
+  text-align: right;
+  font-size: 0.95rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+
+.proj {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta {
+  font-family: var(--mono);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The evidence line is always one line. Label and source never shrink; the message and the tail truncate. */
+.ev > * {
+  flex: none;
+}
+
+.ev q {
+  font-family: var(--sans);
+  font-style: normal;
+  quotes: "\201C" "\201D";
+  color: var(--ink-1);
+  flex: 0 1 auto;
+  min-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ev .why {
+  color: var(--ink-3);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ev .sepdot {
+  color: var(--ink-4);
+}
+
+.ev code {
+  font: inherit;
+  color: var(--ink-2);
+}
+
+/* evidence class: confirmed / inferred / last known. Shape and word, not colour. */
+.conf {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+.conf svg {
+  font-size: 1.25em;
+}
+
+.conf.inferred {
+  font-style: italic;
+  border: 1px dashed var(--ink-4);
+  border-radius: 0.4rem;
+  padding: 0 0.55rem 0 0.4rem;
+}
+
+.conf.last_known {
+  border: 1px solid var(--ink-4);
+  border-radius: 0.4rem;
+  padding: 0 0.55rem 0 0.4rem;
+}
+
+.conf.icon-only {
+  color: var(--ink-4);
+}
+
+.gap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.gap svg {
+  font-size: 1.25em;
+}
+
+.also-open {
+  margin-left: 1rem;
+  align-self: center;
+  padding: 0.1rem 0.55rem;
+  border-radius: 0.4rem;
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  color: var(--amber);
+  border: 1px solid rgba(255, 182, 46, 0.35);
+}
+
+.ym .also-open {
+  color: var(--blue);
+  border-color: rgba(140, 200, 255, 0.35);
+}
+
+/* Needs you: the across-the-room line */
+.row.ny {
+  margin-top: 0.75rem;
+  padding: var(--pad-big) 1.6rem calc(var(--pad-big) - 0.1rem);
+  border: 1px solid rgba(255, 182, 46, 0.2);
+  border-radius: 1rem;
+  background: linear-gradient(90deg, rgba(255, 182, 46, 0.085), rgba(255, 182, 46, 0.02) 55%, rgba(255, 182, 46, 0.035));
+  row-gap: 0.55rem;
+}
+
+.ny > .g {
+  font-size: 3.5rem;
+  color: var(--amber);
+  margin-top: 0.75rem;
+}
+
+.ny .verb {
+  font-size: 4.4rem;
+  line-height: 1.08;
+  font-weight: 650;
+  letter-spacing: -0.022em;
+  color: var(--amber);
+}
+
+.ny .proj {
+  font-size: 4.4rem;
+  line-height: 1.08;
+  font-weight: 300;
+  letter-spacing: -0.022em;
+  color: var(--ink-1);
+  margin-left: 1.7rem;
+}
+
+.ny .machine {
+  font-size: 3.3rem;
+  font-weight: 400;
+  letter-spacing: -0.015em;
+  color: var(--ink-1);
+}
+
+.ny .age {
+  font-size: 4.4rem;
+  line-height: 1.08;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  color: var(--amber);
+}
+
+.ny > .ev {
+  font-size: 1.2rem;
+  color: var(--ink-2);
+}
+
+.ny > .ev q {
+  font-size: 1.55rem;
+  margin-right: 0.5rem;
+}
+
+.ny > .cap {
+  color: var(--amber);
+  opacity: 0.75;
+}
+
+/* Your move: the quiet list */
+.row.ym {
+  padding: var(--pad-ym) 1.6rem calc(var(--pad-ym) + 0.05rem);
+}
+
+.ym > .g {
+  font-size: 2.1rem;
+  color: var(--blue);
+  margin-top: 0.45rem;
+}
+
+.ym .verb {
+  font-size: 2.2rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--blue);
+}
+
+.ym .proj {
+  font-size: 2.2rem;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  color: var(--ink-1);
+  margin-left: 1.2rem;
+}
+
+.ym .meta {
+  font-size: 1.2rem;
+  margin-left: 1.4rem;
+}
+
+.ym .machine {
+  font-size: 2.2rem;
+  color: var(--ink-1);
+  letter-spacing: -0.01em;
+}
+
+.ym .age {
+  font-size: 2.2rem;
+  color: var(--blue);
+}
+
+/* Working: dim, neutral, alive */
+.wk > .g {
+  font-size: 1.7rem;
+  color: var(--ink-4);
+  margin-top: 0.5rem;
+}
+
+.wk .proj {
+  font-size: 1.85rem;
+  font-weight: 400;
+  letter-spacing: -0.008em;
+  color: var(--ink-2);
+}
+
+.wk .meta {
+  font-size: 1.15rem;
+  margin-left: 1.4rem;
+}
+
+.wk .machine {
+  font-size: 1.85rem;
+  color: var(--ink-2);
+  letter-spacing: -0.008em;
+}
+
+.wk .age {
+  font-size: 1.85rem;
+  color: var(--ink-2);
+}
+
+.wk .fact {
+  margin-left: 1.2rem;
+  font-size: 1.1rem;
+  font-family: var(--mono);
+  align-self: center;
+}
+
+.trace {
+  margin-left: auto;
+  padding-left: 2rem;
+  align-self: center;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 0.17rem;
+  height: 1.5rem;
+  color: var(--ink-4);
+}
+
+.trace i {
+  width: 0.2rem;
+  border-radius: 0.1rem;
+  background: currentColor;
+  height: max(0.14rem, calc(var(--h) * 1.5rem));
+  opacity: 0.85;
+}
+
+.trace i.now {
+  background: var(--ink-2);
+}
+
+.trace.none {
+  align-items: center;
+  width: 11rem;
+  height: 1.5rem;
+}
+
+.trace.none::before {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--ink-4);
+}
+
+/* Not observed + last known: honest about what we cannot see */
+.wk.unk .proj,
+.wk.unk .machine,
+.wk.unk .age {
+  color: var(--ink-3);
+}
+
+.wk.lk,
+.ny.lk,
+.ym.lk {
+  background: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.022) 0 0.5rem, transparent 0.5rem 1rem);
+}
+
+.wk.lk .proj,
+.wk.lk .machine,
+.wk.lk .age {
+  color: var(--ink-3);
+}
+
+.wk.lk .off {
+  font-size: 1.5rem;
+  color: var(--coral);
+  align-self: center;
+}
+
+/* Machine missing: the one time a machine tops the wall */
+.row.mm {
+  margin-top: 0.75rem;
+  padding: var(--pad-big) 1.6rem calc(var(--pad-big) - 0.1rem);
+  border: 1px solid rgba(255, 117, 102, 0.24);
+  border-radius: 1rem;
+  background: linear-gradient(90deg, rgba(255, 117, 102, 0.09), rgba(255, 117, 102, 0.02) 55%, rgba(255, 117, 102, 0.035));
+  row-gap: 0.55rem;
+}
+
+.mm > .g {
+  font-size: 3.5rem;
+  color: var(--coral);
+  margin-top: 0.75rem;
+}
+
+.mm .verb {
+  font-size: 4.4rem;
+  line-height: 1.08;
+  font-weight: 650;
+  letter-spacing: -0.022em;
+  color: var(--coral);
+}
+
+.mm .proj {
+  font-size: 4.4rem;
+  line-height: 1.08;
+  font-weight: 300;
+  letter-spacing: -0.022em;
+  color: var(--ink-1);
+  margin-left: 1.7rem;
+}
+
+.mm .machine {
+  font-size: 2.3rem;
+  color: var(--ink-1);
+}
+
+.mm .age {
+  font-size: 4.4rem;
+  line-height: 1.08;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  color: var(--coral);
+}
+
+.mm > .ev {
+  font-size: 1.2rem;
+  color: var(--ink-2);
+}
+
+.mm > .cap {
+  color: var(--coral);
+  opacity: 0.8;
+}
+
+.rail {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 1.8rem;
+  font-family: var(--mono);
+  font-weight: 400;
+  font-size: 1.1rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-3);
+}
+
+.rail .m {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.rail .m svg {
+  font-size: 1.2rem;
+}
+
+.rail .m b {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.rail .m.bad {
+  color: var(--coral);
+}
+
+.rail .m.bad b {
+  color: var(--coral);
+}
+
+.rail .lbl {
+  color: var(--ink-4);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-family: var(--sans);
+  font-size: 0.95rem;
+}
+
+/* Connect (RustDesk) */
+.connect {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  white-space: nowrap;
+  border-radius: 0.55rem;
+  font-weight: 600;
+  transition: transform 0.12s, filter 0.12s;
+}
+
+.connect svg {
+  font-size: 1.15em;
+  stroke-width: 2.2;
+}
+
+.connect:hover {
+  filter: brightness(1.12);
+}
+
+.connect:active {
+  transform: translateY(1px);
+}
+
+.connect.solid {
+  font-size: 1.3rem;
+  padding: 0.42rem 1rem 0.46rem 1.05rem;
+  background: var(--amber);
+  color: var(--amber-ink);
+}
+
+.mm .connect.solid {
+  background: var(--coral);
+  color: #240703;
+}
+
+.connect.ghost {
+  font-size: 1.1rem;
+  padding: 0.22rem 0.75rem 0.26rem 0.8rem;
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px rgba(140, 200, 255, 0.38);
+}
+
+.connect.mini {
+  font-size: 1.25rem;
+  padding: 0.3rem;
+  color: var(--ink-4);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  align-self: center;
+}
+
+.connect.mini:hover {
+  color: var(--ink-1);
+}
+
+.rdid {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.rdid svg {
+  font-size: 1.1rem;
+}
+
+.rdid:hover {
+  color: var(--ink-1);
+}
+
+/* footer */
+.foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 3rem;
+  margin-top: 1rem;
+  font-size: 1.05rem;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+.foot .cov {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-family: var(--mono);
+  color: var(--ink-3);
+}
+
+.foot .cov svg {
+  font-size: 1.3rem;
+}
+
+.foot .cov b {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 1.8rem;
+  font-family: var(--mono);
+}
+
+.legend .conf {
+  color: var(--ink-3);
+  font-size: 1.05rem;
+}
+
+.demo {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  opacity: 0.55;
+  transition: opacity 0.2s;
+}
+
+.demo:hover {
+  opacity: 1;
+}
+
+.demo span {
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  margin-right: 0.6rem;
+}
+
+.demo button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.4rem;
+  color: var(--ink-3);
+}
+
+.demo button kbd {
+  font: inherit;
+  padding: 0 0.35rem;
+  border-radius: 0.25rem;
+  box-shadow: inset 0 0 0 1px var(--ink-4);
+}
+
+.demo button[aria-pressed="true"] {
+  color: var(--ink-1);
+  background: var(--rule);
+}
+
+/* stream dropped: the wall admits it is stale */
+[data-state="dropped"] .board {
+  filter: grayscale(1) brightness(0.72);
+  opacity: 0.5;
+}
+
+[data-state="dropped"] .board::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.075) 0 0.12rem,
+    transparent 0.12rem 1.3rem
+  );
+}
+
+[data-state="dropped"] .ambient {
+  opacity: 0;
+}
+
+[data-state="dropped"] .foot .cov,
+[data-state="dropped"] .legend {
+  opacity: 0.4;
+}
+
+[data-state="dropped"] .pulse {
+  animation: none;
+}
+
+.pulse {
+  animation: pulse 2.8s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse,
+  .stream .dot {
+    animation: none;
+  }
+  * {
+    transition: none !important;
+  }
+}

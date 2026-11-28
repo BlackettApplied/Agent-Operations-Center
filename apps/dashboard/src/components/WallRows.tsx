@@ -1,0 +1,496 @@
+import type {
+  AttentionItem,
+  CoverageGap,
+  Evidence,
+  Machine,
+  SessionRow,
+} from "@aoc/protocol";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  fmtAge,
+  fmtClock,
+  fmtPrecise,
+  fmtRustdeskId,
+  formatMetaLine,
+  isValidRustdeskId,
+  OS_LABEL,
+  renderInlineCode,
+} from "../lib/format";
+import {
+  AttentionKindIcon,
+  ConfirmedIcon,
+  ConnectIcon,
+  CopyIcon,
+  CrossIcon,
+  EyeOffIcon,
+  InferredIcon,
+  LastKnownIcon,
+  MachineOffIcon,
+  OkIcon,
+  TurnDoneIcon,
+  WarnIcon,
+  WorkingIcon,
+} from "./Icons";
+
+export type ConfKind = "confirmed" | "inferred" | "last_known";
+
+const CONF_LABEL: Record<ConfKind, string> = {
+  confirmed: "Confirmed",
+  inferred: "Inferred",
+  last_known: "Last known",
+};
+
+function ConfIcon({ kind }: { kind: ConfKind }) {
+  if (kind === "inferred") return <InferredIcon />;
+  if (kind === "last_known") return <LastKnownIcon />;
+  return <ConfirmedIcon />;
+}
+
+export function ConfBadge({ kind, iconOnly = false }: { kind: ConfKind; iconOnly?: boolean }) {
+  const label = CONF_LABEL[kind];
+  if (iconOnly) {
+    return (
+      <span className={`conf icon-only ${kind}`} title={label}>
+        <ConfIcon kind={kind} />
+      </span>
+    );
+  }
+  return (
+    <span className={`conf ${kind}`}>
+      <ConfIcon kind={kind} />
+      {label}
+    </span>
+  );
+}
+
+function joinSegments(parts: Array<ReactNode | null | undefined | false>): ReactNode {
+  const valid = parts.filter((p): p is ReactNode => p !== null && p !== undefined && p !== false);
+  return valid.map((part, idx) => (
+    <Fragment key={idx}>
+      {idx > 0 && <span className="sepdot">·</span>}
+      {part}
+    </Fragment>
+  ));
+}
+
+function EvidenceList({
+  list,
+  boardNow,
+  clearsOn,
+}: {
+  list: Evidence[];
+  boardNow: number;
+  clearsOn?: string | null;
+}) {
+  const clauses: ReactNode[] = [];
+
+  if (clearsOn) {
+    clauses.push(<Fragment key="clears-on">{renderInlineCode(clearsOn)}</Fragment>);
+  }
+
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    if (e.at === null || e.at === undefined) {
+      clauses.push(<Fragment key={`ev-${i}`}>{renderInlineCode(e.text)}</Fragment>);
+    } else {
+      const age = fmtAge((boardNow - e.at) / 1000);
+      const suffix = e.atStyle === "duration" ? "" : " ago";
+      clauses.push(
+        <Fragment key={`ev-${i}`}>
+          {renderInlineCode(e.text)} <span>{age}</span>
+          {suffix}
+        </Fragment>,
+      );
+    }
+  }
+
+  if (clauses.length === 0) return null;
+
+  return (
+    <span className="why">
+      {clauses.map((clause, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span className="sepdot">; </span>}
+          {clause}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
+function ConnectButton({
+  machine,
+  kind,
+}: {
+  machine: Machine;
+  kind: "solid" | "ghost" | "mini";
+}) {
+  if (!isValidRustdeskId(machine.rustdeskId)) return null;
+  const formatted = fmtRustdeskId(machine.rustdeskId);
+  return (
+    <a
+      className={`connect ${kind}`}
+      href={`rustdesk://${machine.rustdeskId}`}
+      title={`Connect to ${machine.name} with RustDesk (${formatted})`}
+      aria-label={`Connect to ${machine.name} with RustDesk`}
+    >
+      {kind !== "mini" && "Connect"}
+      <ConnectIcon />
+    </a>
+  );
+}
+
+function CopyRustdeskButton({ machine }: { machine: Machine }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  if (!isValidRustdeskId(machine.rustdeskId)) return null;
+  const id = machine.rustdeskId;
+
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(id).catch(() => {});
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+  };
+
+  return (
+    <button type="button" className="rdid" onClick={handleCopy} title="Copy RustDesk ID">
+      {copied ? (
+        "Copied ID"
+      ) : (
+        <>
+          {`RustDesk ${fmtRustdeskId(id)}`}
+          <CopyIcon />
+        </>
+      )}
+    </button>
+  );
+}
+
+function ActivityTrace({ activity }: { activity: number[] | null }) {
+  if (!activity || activity.length === 0) {
+    return <span className="trace none" title="No activity data" />;
+  }
+  const max = Math.max(4, ...activity);
+  const lastIdx = activity.length - 1;
+  return (
+    <span className="trace" title="Agent events, last 15 min">
+      {activity.map((v, i) => (
+        <i
+          key={i}
+          className={i === lastIdx ? "now" : undefined}
+          style={{ "--h": (v / max).toFixed(2) } as React.CSSProperties}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function NeedsYouRow({
+  item,
+  machine,
+  boardNow,
+}: {
+  item: AttentionItem;
+  machine: Machine;
+  boardNow: number;
+}) {
+  const isLastKnown = item.freshness === "last_known";
+  const hasWhy = Boolean(item.clearsOn) || item.evidence.length > 0;
+  const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
+
+  return (
+    <article className={`row ny${isLastKnown ? " lk" : ""}`}>
+      <span className="g pulse">
+        <AttentionKindIcon kind={item.kind} />
+      </span>
+      <div className="main">
+        <span className="verb">{item.title}</span>
+        <span className="proj">{item.project}</span>
+        {item.alsoOpen > 0 && (
+          <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
+            +{item.alsoOpen}
+          </span>
+        )}
+      </div>
+      <div className="where">
+        <span className="machine">{machine.name}</span>
+      </div>
+      <div className="age">
+        <span>{fmtAge((boardNow - item.since) / 1000)}</span>
+      </div>
+      <div className="ev">
+        {item.detail && <q>{item.detail}</q>}
+        {joinSegments([
+          <ConfBadge key="conf" kind={confKind} />,
+          <span key="src">
+            {`${item.sourceLabel} · ${formatMetaLine(item.provider, item.branch)}`}
+          </span>,
+          hasWhy && (
+            <EvidenceList
+              key="why"
+              list={item.evidence}
+              boardNow={boardNow}
+              clearsOn={item.clearsOn}
+            />
+          ),
+        ])}
+      </div>
+      <div className="act">
+        <ConnectButton machine={machine} kind="solid" />
+        <CopyRustdeskButton machine={machine} />
+      </div>
+      <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
+    </article>
+  );
+}
+
+export function YourMoveRow({
+  item,
+  machine,
+  boardNow,
+}: {
+  item: AttentionItem;
+  machine: Machine;
+  boardNow: number;
+}) {
+  const isLastKnown = item.freshness === "last_known";
+  const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
+
+  return (
+    <article className={`row ym${isLastKnown ? " lk" : ""}`}>
+      <span className="g">
+        <TurnDoneIcon />
+      </span>
+      <div className="main">
+        <span className="verb">{item.title}</span>
+        <span className="proj">{item.project}</span>
+        <span className="meta">{formatMetaLine(item.provider, item.branch)}</span>
+        {item.alsoOpen > 0 && (
+          <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
+            +{item.alsoOpen}
+          </span>
+        )}
+      </div>
+      <div className="where">
+        <span className="machine">{machine.name}</span>
+        <ConnectButton machine={machine} kind="ghost" />
+      </div>
+      <div className="age">
+        <span>{fmtAge((boardNow - item.since) / 1000)}</span>
+      </div>
+      <div className="ev">
+        {joinSegments([
+          <ConfBadge key="conf" kind={confKind} />,
+          <span key="src">{item.sourceLabel}</span>,
+          item.evidence.length > 0 && (
+            <EvidenceList key="why" list={item.evidence} boardNow={boardNow} />
+          ),
+        ])}
+      </div>
+      <div className="act" />
+      <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
+    </article>
+  );
+}
+
+export function SessionRowView({
+  session,
+  machine,
+  gap,
+  boardNow,
+}: {
+  session: SessionRow;
+  machine: Machine;
+  gap: CoverageGap | undefined;
+  boardNow: number;
+}) {
+  const lk = session.freshness === "last_known";
+  const unk = session.state === "unknown";
+
+  let lead: ReactNode = null;
+  if (lk) {
+    lead = <ConfBadge kind="last_known" />;
+  } else if (gap) {
+    lead = (
+      <span className="gap">
+        <WarnIcon />
+        {gap.text}
+      </span>
+    );
+  } else if (session.confidence === "inferred") {
+    lead = <ConfBadge kind="inferred" />;
+  }
+
+  const plain = !lead;
+  const ageTs = lk
+    ? (session.lastReportedAt ?? machine.lastHeartbeatAt ?? session.stateSince)
+    : unk
+      ? session.stateSince
+      : (session.turnStartedAt ?? session.stateSince);
+  const cap = lk ? "unseen" : unk ? "no events" : "turn";
+
+  const classes = ["row", "wk", lk ? "lk" : "", unk ? "unk" : "", plain ? "plain" : ""]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <article className={classes}>
+      <span className="g">
+        {lk ? <LastKnownIcon /> : unk ? <EyeOffIcon /> : <WorkingIcon />}
+      </span>
+      <div className="main">
+        <span className="proj">{session.project}</span>
+        <span className="meta">{formatMetaLine(session.provider, session.branch)}</span>
+        {session.facts.map((f, idx) => (
+          <span key={`${f.code}-${idx}`} className={`fact conf ${f.confidence}`}>
+            <ConfIcon kind={f.confidence} />
+            {f.text} <span>{fmtAge((boardNow - f.since) / 1000)}</span>
+          </span>
+        ))}
+        <ActivityTrace activity={session.activity} />
+      </div>
+      <div className="where">
+        {lk && (
+          <span className="off" title={`${machine.name} is ${machine.connectivity}`}>
+            <MachineOffIcon />
+          </span>
+        )}
+        <span className="machine">{machine.name}</span>
+        <ConnectButton machine={machine} kind="mini" />
+      </div>
+      <div className="age">
+        <span>{fmtAge((boardNow - ageTs) / 1000)}</span>
+      </div>
+      <div className="ev">
+        {plain ? (
+          <>
+            <ConfBadge kind="confirmed" iconOnly />
+            <EvidenceList list={session.evidence} boardNow={boardNow} />
+          </>
+        ) : (
+          joinSegments([
+            lead,
+            session.evidence.length > 0 && (
+              <EvidenceList key="why" list={session.evidence} boardNow={boardNow} />
+            ),
+          ])
+        )}
+      </div>
+      <div className="act" />
+      <div className="cap">{cap}</div>
+    </article>
+  );
+}
+
+export function MachineMissingRow({
+  machine,
+  sessionCount,
+  boardNow,
+}: {
+  machine: Machine;
+  sessionCount: number;
+  boardNow: number;
+}) {
+  return (
+    <article className="row mm">
+      <span className="g pulse">
+        <MachineOffIcon />
+      </span>
+      <div className="main">
+        <span className="verb">{machine.connectivity === "stale" ? "Stale" : "Unreachable"}</span>
+        <span className="proj">{machine.name}</span>
+      </div>
+      <div className="where">
+        <span className="machine">
+          {`${sessionCount} agent${sessionCount === 1 ? "" : "s"} unseen`}
+        </span>
+      </div>
+      <div className="age">
+        <span>{fmtAge((boardNow - machine.lastHeartbeatAt) / 1000)}</span>
+      </div>
+      <div className="ev">
+        {joinSegments([
+          <ConfBadge key="conf" kind="confirmed" />,
+          <span key="hb">
+            {`last heartbeat ${fmtClock(machine.lastHeartbeatAt)} · ${OS_LABEL[machine.os] ?? machine.os}`}
+          </span>,
+          <span key="why" className="why">
+            asleep, offline, or the observer stopped; its agents may still be running
+          </span>,
+        ])}
+      </div>
+      <div className="act">
+        <ConnectButton machine={machine} kind="solid" />
+        <CopyRustdeskButton machine={machine} />
+      </div>
+      <div className="cap">no heartbeat</div>
+    </article>
+  );
+}
+
+export function HeartbeatRail({
+  machines,
+  boardNow,
+}: {
+  machines: Machine[];
+  boardNow: number;
+}) {
+  return (
+    <span className="rail">
+      <span className="lbl">heartbeats</span>
+      {machines.map((m) =>
+        m.connectivity === "online" ? (
+          <span key={m.machineId} className="m">
+            <OkIcon />
+            <b>{m.name}</b>
+            <span>{fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}</span>
+          </span>
+        ) : (
+          <span key={m.machineId} className="m bad">
+            <CrossIcon />
+            <b>{m.name}</b>
+            {`${m.connectivity} ${fmtPrecise((boardNow - m.lastHeartbeatAt) / 1000)}`}
+          </span>
+        ),
+      )}
+    </span>
+  );
+}
+
+export function TierSection({
+  className,
+  icon,
+  label,
+  count,
+  hint,
+  extra,
+  children,
+}: {
+  className: string;
+  icon: ReactNode;
+  label: string;
+  count: string | number;
+  hint?: string;
+  extra?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`tier ${className}`}>
+      <h2>
+        {icon}
+        {label}
+        <span className="n">{count}</span>
+        {extra ?? (hint ? <span className="hint">{hint}</span> : null)}
+      </h2>
+      {children}
+    </section>
+  );
+}
