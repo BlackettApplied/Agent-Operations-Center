@@ -1,14 +1,15 @@
 //! Fast, fail-open `aoc emit` hook ingress (`plans/protocol-v0.md` §1).
 //!
 //! Reads raw hook JSON from stdin, keeps ONLY the strict privacy allowlist,
-//! derives local repo/branch and host_app, computes local-only `corr_hash` for
-//! `PreToolUse` / `PermissionRequest`, and writes one row into `hook_inbox`
+//! derives local repo/branch, host_app, and attended status, computes local-only
+//! `corr_hash` for tool/permission correlation, and writes one row into `hook_inbox`
 //! with a ~150 ms busy timeout.
 //!
 //! Contract:
 //! - NEVER prints to stdout (Claude Code / Codex may parse hook stdout).
 //! - On any failure, records a dropped event and exits 0.
 
+use std::collections::HashSet;
 use std::io::{self, Read};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use super::cli::EmitArgs;
 use super::git_info::derive_git_info;
@@ -57,6 +59,10 @@ pub struct AllowlistedHookFields {
     /// Extracted from `PostToolBatch.tool_calls[].tool_use_id` only (inputs/responses stripped).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_use_ids: Vec<String>,
+    /// Local-only `(tool_use_id, corr_hash)` pairs extracted from `PostToolBatch.tool_calls[]`
+    /// for BL #6 unbound permission binding. Never leaves the observer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch_tool_hashes: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notification_type: Option<String>,
     /// Derived locally from `cwd` (repo/worktree dir name; never full path).
@@ -65,9 +71,13 @@ pub struct AllowlistedHookFields {
     /// Derived locally from `.git/HEAD` (no subprocess).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// Derived locally from provider env var (e.g. `CLAUDE_CODE_ENTRYPOINT`).
+    /// Derived locally from provider env var or process ancestry (`cli`, `vscode`, `desktop`, `unknown`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_app: Option<String>,
+    /// M2: `Some(false)` for headless runs (`claude -p`/SDK, `codex exec`), `Some(true)` for
+    /// interactive sessions, `None` if unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attended: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_version: Option<String>,
 }
@@ -145,16 +155,23 @@ pub fn build_inbox_record(
     };
 
     let tool_name = get_str(obj, "tool_name");
-    let corr_hash = if matches!(event.as_str(), "PreToolUse" | "PermissionRequest") {
+    // Compute local-only correlation hash on PreToolUse, PermissionRequest, AND terminal
+    // tool hooks (PostToolUse / PostToolUseFailure) to support BL #6 unbound permission binding.
+    let corr_hash = if matches!(
+        event.as_str(),
+        "PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
+    ) {
         compute_corr_hash(tool_name.as_deref(), obj.get("tool_input"))
     } else {
         None
     };
 
-    let tool_use_ids = extract_batch_tool_use_ids(obj);
+    let (tool_use_ids, batch_tool_hashes) = extract_batch_tool_calls(obj);
     let reason = get_str(obj, "reason").or_else(|| get_str(obj, "error_type"));
-    let host_app = Some(detect_host_app(&canonical_provider));
+    let (host_app, attended) = detect_host_app_and_attended(&canonical_provider, &event, obj);
     let provider_version = detect_provider_version(&canonical_provider, obj);
+    let agent_id = extract_agent_id(obj);
+    let agent_type = extract_agent_type(obj);
 
     let fields = AllowlistedHookFields {
         session_id: get_str(obj, "session_id"),
@@ -167,13 +184,15 @@ pub fn build_inbox_record(
         tool_name,
         tool_use_id: get_str(obj, "tool_use_id"),
         duration_ms: obj.get("duration_ms").and_then(Value::as_u64),
-        agent_id: get_str(obj, "agent_id"),
-        agent_type: get_str(obj, "agent_type"),
+        agent_id,
+        agent_type,
         tool_use_ids,
+        batch_tool_hashes,
         notification_type: get_str(obj, "notification_type"),
         project: git_info.as_ref().map(|g| g.project.clone()),
         branch: git_info.and_then(|g| g.branch),
-        host_app,
+        host_app: Some(host_app),
+        attended,
         provider_version,
     };
 
@@ -262,49 +281,380 @@ fn canonical_json_string(val: &Value) -> String {
     }
 }
 
-fn extract_batch_tool_use_ids(obj: &Map<String, Value>) -> Vec<String> {
+fn extract_batch_tool_calls(obj: &Map<String, Value>) -> (Vec<String>, Vec<(String, String)>) {
     let mut ids = Vec::new();
+    let mut hashes = Vec::new();
     if let Some(calls) = obj.get("tool_calls").and_then(Value::as_array) {
         for call in calls {
-            if let Some(id) = call.get("tool_use_id").and_then(Value::as_str) {
-                let trimmed = id.trim();
-                if !trimmed.is_empty() {
-                    ids.push(trimmed.to_string());
+            let Some(call_obj) = call.as_object() else {
+                continue;
+            };
+            if let Some(id) = get_str(call_obj, "tool_use_id") {
+                if let Some(h) = compute_corr_hash(
+                    get_str(call_obj, "tool_name").as_deref(),
+                    call_obj.get("tool_input"),
+                ) {
+                    hashes.push((id.clone(), h));
+                }
+                ids.push(id);
+            }
+        }
+    }
+    (ids, hashes)
+}
+
+fn extract_agent_id(obj: &Map<String, Value>) -> Option<String> {
+    get_str(obj, "agent_id")
+        .or_else(|| get_str(obj, "agentId"))
+        .or_else(|| get_str(obj, "subagent_id"))
+        .or_else(|| get_str(obj, "subagentId"))
+        .or_else(|| {
+            obj.get("agent")
+                .and_then(Value::as_object)
+                .and_then(|a| get_str(a, "id").or_else(|| get_str(a, "agent_id")))
+        })
+        .or_else(|| {
+            obj.get("tool_response")
+                .and_then(Value::as_object)
+                .and_then(|r| get_str(r, "agentId").or_else(|| get_str(r, "agent_id")))
+        })
+}
+
+fn extract_agent_type(obj: &Map<String, Value>) -> Option<String> {
+    get_str(obj, "agent_type")
+        .or_else(|| get_str(obj, "subagent_type"))
+        .or_else(|| get_str(obj, "agentType"))
+        .or_else(|| get_str(obj, "subagentType"))
+        .or_else(|| {
+            obj.get("agent").and_then(Value::as_object).and_then(|a| {
+                get_str(a, "agent_type")
+                    .or_else(|| get_str(a, "subagent_type"))
+                    .or_else(|| get_str(a, "type"))
+            })
+        })
+        .or_else(|| {
+            obj.get("tool_input")
+                .and_then(Value::as_object)
+                .and_then(|t| get_str(t, "subagent_type").or_else(|| get_str(t, "agent_type")))
+        })
+        .or_else(|| {
+            obj.get("tool_response")
+                .and_then(Value::as_object)
+                .and_then(|r| {
+                    get_str(r, "agentType")
+                        .or_else(|| get_str(r, "agent_type"))
+                        .or_else(|| get_str(r, "subagent_type"))
+                })
+        })
+}
+
+fn detect_host_app_and_attended(
+    provider: &str,
+    event: &str,
+    obj: &Map<String, Value>,
+) -> (String, Option<bool>) {
+    match provider {
+        "claude_code" => detect_claude_host_and_attended(),
+        "codex" => detect_codex_host_and_attended(event, obj),
+        _ => ("unknown".to_string(), None),
+    }
+}
+
+fn detect_claude_host_and_attended() -> (String, Option<bool>) {
+    let entrypoint = std::env::var("CLAUDE_CODE_ENTRYPOINT")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let host_app = match entrypoint.as_deref() {
+        Some(ep) if ep.contains("vscode") || ep.contains("ide") => "vscode",
+        Some(ep) if ep.contains("desktop") || ep.contains("app") => "desktop",
+        // Keep host_app = cli for `sdk-cli` per M2.md.
+        Some(ep) if ep == "cli" || ep.starts_with("sdk-cli") => "cli",
+        _ => "unknown",
+    };
+
+    let attended_env = std::env::var("CLAUDE_CODE_SESSION_ATTENDED")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase());
+
+    let attended = match attended_env.as_deref() {
+        Some("0") | Some("false") => Some(false),
+        Some("1") | Some("true") => Some(true),
+        _ => match entrypoint.as_deref() {
+            Some(ep) if ep.starts_with("sdk-") => Some(false),
+            Some(_) => Some(true),
+            None => None,
+        },
+    };
+
+    (host_app.to_string(), attended)
+}
+
+fn detect_codex_host_and_attended(event: &str, obj: &Map<String, Value>) -> (String, Option<bool>) {
+    let mut host_app: Option<String> = None;
+    let mut attended: Option<bool> = None;
+
+    // 1. Explicit attended override env var.
+    if let Some(val) = read_lower_env("CODEX_SESSION_ATTENDED")
+        .or_else(|| read_lower_env("AOC_CODEX_ATTENDED"))
+    {
+        match val.as_str() {
+            "0" | "false" => attended = Some(false),
+            "1" | "true" => attended = Some(true),
+            _ => {}
+        }
+    }
+
+    // 2. Explicit client/surface hints from payload or Codex environment.
+    let hints = [
+        get_str(obj, "client").map(|s| s.to_ascii_lowercase()),
+        read_lower_env("CODEX_CLIENT"),
+        read_lower_env("CODEX_SURFACE"),
+        read_lower_env("CODEX_INTERNAL_ORIGINATOR_OVERRIDE"),
+    ];
+    for hint in hints.into_iter().flatten() {
+        if hint.contains("vscode") || hint.contains("ide") {
+            host_app.get_or_insert_with(|| "vscode".to_string());
+        } else if hint.contains("desktop")
+            || hint.contains("aperitif")
+            || hint.contains("chatgpt")
+            || hint.contains("electron")
+            || hint.contains("app")
+        {
+            host_app.get_or_insert_with(|| "desktop".to_string());
+        } else if hint.contains("exec") {
+            host_app.get_or_insert_with(|| "cli".to_string());
+            attended.get_or_insert(false);
+        } else if hint.contains("cli") || hint.contains("tui") {
+            host_app.get_or_insert_with(|| "cli".to_string());
+        }
+    }
+
+    if attended.is_none() {
+        if let Some(ci) = read_lower_env("CODEX_CI") {
+            if ci == "1" || ci == "true" {
+                attended = Some(false);
+            }
+        }
+    }
+
+    // 3. Process ancestry probe (only on SessionStart / UserPromptSubmit so high-frequency
+    //    tool hooks stay well under the <20 ms latency budget).
+    if (host_app.is_none() || attended.is_none())
+        && matches!(event, "SessionStart" | "UserPromptSubmit")
+    {
+        let (anc_host, anc_attended) = probe_codex_ancestry();
+        if host_app.is_none() {
+            host_app = anc_host;
+        }
+        if attended.is_none() {
+            attended = anc_attended;
+        }
+    }
+
+    // 4. VS Code terminal / extension environment fallback.
+    if host_app.is_none() {
+        let is_vscode_env = read_lower_env("TERM_PROGRAM").as_deref() == Some("vscode")
+            || std::env::var_os("VSCODE_PID").is_some()
+            || std::env::var_os("VSCODE_IPC_HOOK_CLI").is_some();
+        if is_vscode_env {
+            host_app = Some("vscode".to_string());
+        }
+    }
+
+    (host_app.unwrap_or_else(|| "unknown".to_string()), attended)
+}
+
+/// Inspect ancestor processes of `aoc emit` to classify Codex surface (`cli`, `vscode`, `desktop`)
+/// and headless execution (`codex exec` / `codex e` / `codex review` -> `attended = false`).
+fn probe_codex_ancestry() -> (Option<String>, Option<bool>) {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+    );
+
+    let mut cur_pid = Pid::from_u32(std::process::id());
+    let mut visited = HashSet::new();
+    let mut saw_codex = false;
+    let mut saw_exec = false;
+    let mut saw_desktop = false;
+    let mut saw_vscode = false;
+
+    for _ in 0..16 {
+        let Some(proc_info) = sys.process(cur_pid) else {
+            break;
+        };
+        let Some(parent_pid) = proc_info.parent() else {
+            break;
+        };
+        if !visited.insert(parent_pid) {
+            break;
+        }
+        let Some(parent) = sys.process(parent_pid) else {
+            break;
+        };
+
+        let name_raw = parent.name().to_string_lossy().to_ascii_lowercase();
+        let name = name_raw.strip_suffix(".exe").unwrap_or(&name_raw);
+        let cmd_parts: Vec<String> = parent
+            .cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let cmd_joined_lower = cmd_parts.join(" ").to_ascii_lowercase();
+
+        // Check for Codex desktop app / Electron / ChatGPT Codex helper ancestors.
+        if name.contains("aperitif")
+            || name.contains("codex-desktop")
+            || name.contains("codex desktop")
+            || cmd_joined_lower.contains("codex.app")
+            || cmd_joined_lower.contains("codex framework.framework")
+            || cmd_joined_lower.contains("codex (aperitif)")
+            || cmd_joined_lower.contains("chatgpt.app")
+        {
+            saw_desktop = true;
+            saw_codex = true;
+        }
+
+        // Check for VS Code / Cursor host ancestors.
+        if matches!(name, "code" | "code helper" | "cursor" | "cursor helper")
+            || cmd_joined_lower.contains("visual studio code")
+            || cmd_joined_lower.contains("microsoft vs code")
+        {
+            saw_vscode = true;
+        }
+
+        // Check for codex CLI / node-wrapped codex process and its subcommand.
+        let is_codex_bin = name == "codex"
+            || name == "codex-cli"
+            || (matches!(name, "node" | "bun" | "deno")
+                && cmd_parts.iter().skip(1).take(3).any(|a| {
+                    let lower = a.to_ascii_lowercase();
+                    let base = lower
+                        .rsplit(|c| c == '/' || c == '\\')
+                        .next()
+                        .unwrap_or(&lower);
+                    base == "codex"
+                        || base == "codex.js"
+                        || base == "codex.mjs"
+                        || lower.contains("@openai/codex")
+                }));
+
+        if is_codex_bin {
+            saw_codex = true;
+            if let Some(sub) = extract_codex_subcommand(&cmd_parts) {
+                match sub.as_str() {
+                    "exec" | "e" | "review" => saw_exec = true,
+                    "app-server" | "remote-control" | "app" => saw_desktop = true,
+                    _ => {}
                 }
             }
         }
+
+        cur_pid = parent_pid;
     }
-    ids
+
+    let host_app = if saw_desktop {
+        Some("desktop".to_string())
+    } else if saw_vscode {
+        Some("vscode".to_string())
+    } else if saw_codex {
+        Some("cli".to_string())
+    } else {
+        None
+    };
+
+    let attended = if saw_exec {
+        Some(false)
+    } else if saw_codex {
+        Some(true)
+    } else {
+        None
+    };
+
+    (host_app, attended)
 }
 
-fn detect_host_app(provider: &str) -> String {
-    if provider == "claude_code" {
-        if let Ok(entrypoint) = std::env::var("CLAUDE_CODE_ENTRYPOINT") {
-            let lower = entrypoint.trim().to_ascii_lowercase();
-            if lower.contains("vscode") || lower.contains("ide") {
-                return "vscode".to_string();
-            }
-            if lower == "cli" || lower.starts_with("sdk-cli") {
-                return "cli".to_string();
-            }
-        }
+/// Extract the first Codex subcommand token from a `codex ...` or `node .../codex ...` argv.
+fn extract_codex_subcommand(cmd: &[String]) -> Option<String> {
+    if cmd.len() < 2 {
+        return None;
     }
-    "unknown".to_string()
+    let first_lower = cmd[0].to_ascii_lowercase();
+    let first_base = first_lower
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(&first_lower);
+    let first_base = first_base.strip_suffix(".exe").unwrap_or(first_base);
+
+    let mut idx = if matches!(first_base, "node" | "bun" | "deno") {
+        // Skip runtime + script path.
+        2
+    } else {
+        1
+    };
+
+    while idx < cmd.len() {
+        let arg = cmd[idx].as_str();
+        if arg == "--" {
+            return None;
+        }
+        if matches!(
+            arg,
+            "-c" | "--config"
+                | "-C"
+                | "--cd"
+                | "-m"
+                | "--model"
+                | "-p"
+                | "--profile"
+                | "-s"
+                | "--sandbox"
+                | "-a"
+                | "--ask-for-approval"
+                | "-i"
+                | "--image"
+                | "--add-dir"
+                | "--enable"
+                | "--disable"
+        ) {
+            idx += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        return Some(arg.to_ascii_lowercase());
+    }
+    None
+}
+
+fn read_lower_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
 }
 
 fn detect_provider_version(provider: &str, obj: &Map<String, Value>) -> Option<String> {
     if let Some(v) = get_str(obj, "provider_version").or_else(|| get_str(obj, "version")) {
         return Some(v);
     }
-    if provider == "claude_code" {
-        if let Ok(v) = std::env::var("CLAUDE_CODE_VERSION") {
-            let trimmed = v.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
+    match provider {
+        "claude_code" => std::env::var("CLAUDE_CODE_VERSION")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        "codex" => std::env::var("CODEX_VERSION")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        _ => None,
     }
-    None
 }
 
 fn get_str(obj: &Map<String, Value>, key: &str) -> Option<String> {

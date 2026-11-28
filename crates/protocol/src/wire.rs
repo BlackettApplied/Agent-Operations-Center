@@ -201,6 +201,10 @@ pub struct ToolCompletedPayload {
     pub tool_use_id: String,
     #[ts(type = "number | null")]
     pub duration_ms: Option<u64>,
+    /// M2 (BL #6): opaque `request_id` of an unbound `permission.requested` matched
+    /// unambiguously to this tool completion via local `(session, turn, corr_hash)`.
+    #[serde(default)]
+    pub resolved_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -209,12 +213,20 @@ pub struct ToolFailedPayload {
     pub tool_use_id: String,
     #[ts(type = "number | null")]
     pub duration_ms: Option<u64>,
+    /// M2 (BL #6): opaque `request_id` of an unbound `permission.requested` matched
+    /// unambiguously to this tool failure via local `(session, turn, corr_hash)`.
+    #[serde(default)]
+    pub resolved_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ToolBatchCompletedPayload {
     pub tool_use_ids: Vec<String>,
+    /// M2 (BL #6): opaque `request_id`s of unbound `permission.requested` entries matched
+    /// unambiguously to completed tools in this batch via local `(session, turn, corr_hash)`.
+    #[serde(default)]
+    pub resolved_request_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

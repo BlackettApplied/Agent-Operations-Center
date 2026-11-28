@@ -1,9 +1,10 @@
 //! Agent adapters: `aoc emit`, Claude/Codex normalization, hooks installer, `aoc signal`,
-//! and `aoc doctor` (Lane D).
+//! `aoc doctor`, and snapshot provider coverage (Lane D).
 //!
 //! Public entry points for Lane C's daemon & CLI:
 //! - `adapters::cli::{emit, hooks, signal, doctor}` (+ clap `Args` structs)
 //! - `adapters::process_inbox(conn: &rusqlite::Connection) -> Result<usize, String>`
+//! - `adapters::provider_coverage(data_dir: &Path) -> Vec<aoc_protocol::wire::ProviderCoverage>`
 
 #![allow(dead_code)]
 
@@ -17,9 +18,80 @@ pub mod hooks;
 pub mod signal;
 pub mod store;
 
-use rusqlite::Connection;
+use std::path::Path;
+
+use aoc_protocol::wire::ProviderCoverage;
+use aoc_protocol::Provider;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+
+use crate::outbox::schema::{
+    META_INBOX_DROPPED, META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX,
+};
 
 const INBOX_BATCH_LIMIT: usize = 128;
+
+/// Frozen C/D seam (`plans/milestones/M2.md`): compute per-provider hook coverage for
+/// periodic `TelemetrySnapshot.coverage[]`.
+///
+/// Strictly read-only: checks Claude Code (`~/.claude/settings.json`) and Codex
+/// (`$CODEX_HOME/hooks.json` / `~/.codex/hooks.json`) against `data_dir` (so hooks
+/// pointing at a different inbox are never reported as wired for this observer), and
+/// reads `last_event_at_*` and `inbox_dropped` from `<data_dir>/aoc.db` if present.
+pub fn provider_coverage(data_dir: &Path) -> Vec<ProviderCoverage> {
+    let claude_status = hooks::check_claude_hooks_status(None, data_dir);
+    let codex_status = hooks::check_codex_hooks_status(None, data_dir);
+
+    let (claude_last, codex_last, inbox_dropped) = read_coverage_meta_readonly(data_dir);
+
+    vec![
+        ProviderCoverage {
+            provider: Provider::ClaudeCode,
+            hooks_installed: claude_status.is_fully_wired(),
+            last_event_at: claude_last,
+            inbox_dropped,
+        },
+        ProviderCoverage {
+            provider: Provider::Codex,
+            hooks_installed: codex_status.is_fully_wired(),
+            last_event_at: codex_last,
+            inbox_dropped,
+        },
+    ]
+}
+
+fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<String>, u64) {
+    let db_path = data_dir.join("aoc.db");
+    if !db_path.exists() {
+        return (None, None, 0);
+    }
+
+    let Ok(conn) = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return (None, None, 0);
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
+
+    let read_key = |key: &str| -> Option<String> {
+        conn.query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    };
+
+    let claude_last = read_key(META_LAST_EVENT_AT_CLAUDE);
+    let codex_last = read_key(META_LAST_EVENT_AT_CODEX);
+    let inbox_dropped = read_key(META_INBOX_DROPPED)
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    (claude_last, codex_last, inbox_dropped)
+}
 
 /// Daemon loop entry point: drain up to one batch of rows from `hook_inbox`, normalize each
 /// row into v0 wire event(s), enqueue via `outbox_enqueue`, and acknowledge processed rows
@@ -70,13 +142,15 @@ pub fn process_inbox(conn: &Connection) -> Result<usize, String> {
 }
 
 // ---------------------------------------------------------------------------
-// M0 scaffold stubs kept compiling until Lane C's main.rs merges
+// M0 scaffold stubs kept compiling for compatibility
 // ---------------------------------------------------------------------------
 
 pub fn doctor_stub() {
     let args = cli::DoctorArgs {
         data_dir: None,
         claude_settings: None,
+        codex_hooks: None,
+        server: None,
     };
     if let Err(err) = cli::doctor(args) {
         eprintln!("aoc doctor error: {err}");

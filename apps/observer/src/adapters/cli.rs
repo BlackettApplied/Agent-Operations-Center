@@ -46,12 +46,15 @@ pub struct HooksTargetArgs {
     /// Agent provider: `claude_code` (alias: `claude`) or `codex`.
     #[arg(long, default_value = "claude_code")]
     pub provider: String,
-    /// Optional override path to the provider settings file (e.g. temp copy for testing).
+    /// Optional override path to the provider settings file (Claude `settings.json` or Codex `hooks.json`).
     #[arg(long)]
     pub settings: Option<PathBuf>,
     /// Optional override for the `aoc` binary path written into hook commands.
     #[arg(long)]
     pub aoc_bin: Option<PathBuf>,
+    /// Optional data directory bound into installed hook commands (also reads `AOC_DATA_DIR`).
+    #[arg(long)]
+    pub data_dir: Option<PathBuf>,
 }
 
 /// Arguments for `aoc signal --needs playtest|review|auth|input "message"` or `aoc signal --clear`.
@@ -80,6 +83,12 @@ pub struct DoctorArgs {
     /// Optional override path to Claude `settings.json` for read-only inspection.
     #[arg(long)]
     pub claude_settings: Option<PathBuf>,
+    /// Optional override path to Codex `hooks.json` for read-only inspection.
+    #[arg(long)]
+    pub codex_hooks: Option<PathBuf>,
+    /// Optional server URL override for reachability and clock skew checks.
+    #[arg(long)]
+    pub server: Option<String>,
 }
 
 /// Fast, fail-open hook emitter. Never prints to stdout and always returns `Ok(())`.
@@ -98,7 +107,8 @@ pub fn signal(args: SignalArgs) -> Result<(), String> {
     signal_impl::run_signal(args)
 }
 
-/// Read-only diagnostic check of hooks, data dir, queues, drops, and registration state.
+/// Read-only diagnostic check of hooks, data dir, server reachability, clock skew,
+/// registration, service state, queues, and drops.
 pub fn doctor(args: DoctorArgs) -> Result<(), String> {
     doctor_impl::run_doctor(args)
 }

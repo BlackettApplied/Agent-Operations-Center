@@ -1,4 +1,4 @@
-//! Claude Code inbox normalization and local correlation (`plans/protocol-v0.md` §3).
+//! Claude Code inbox normalization and local correlation (`plans/protocol-v0.md` §3, §10).
 //!
 //! Turns allowlisted `hook_inbox` rows for `provider = "claude_code"` into v0
 //! `WireEvent`s using per-session `adapter_state` for:
@@ -7,7 +7,13 @@
 //!   the same `corr_hash` → `tool_use_id` (`correlation = matched_pre_tool`), else `ambiguous`
 //! - Opaque `request_id` assignment on `permission.requested` with reuse across identical
 //!   repeated requests (M1 carryover #6)
-//! - `PostToolBatch` → `tool.batch_completed` (catches denied permissions)
+//! - Unbound permissions (BL #6): when a permission was raised without a matched `PreToolUse`,
+//!   bind it on `PostToolUse` / `PostToolUseFailure` / `PostToolBatch` if matched unambiguously
+//!   by `(session, turn, corr_hash)` (emits additive `resolved_request_id` / `resolved_request_ids`).
+//! - `attended` detection sent on both real `SessionStart` and synthesized `observed` starts.
+//! - Subagent type tracking across `PreToolUse(Agent)` / `SubagentStart` / `SubagentStop`.
+
+use std::collections::HashMap;
 
 use aoc_protocol::wire::{
     EmptyPayload, HostApp, PermissionCorrelation, PermissionRequestedPayload, SessionEndedPayload,
@@ -34,6 +40,10 @@ struct ClaudeSessionState {
     pending_tools: Vec<PendingTool>,
     #[serde(default)]
     open_permissions: Vec<OpenPermission>,
+    /// Map of active `agent_id` -> known `agent_type` so `SubagentStop` never falls back to `unknown`
+    /// when only `SubagentStart` or `PreToolUse(Agent)` carried the type.
+    #[serde(default)]
+    active_subagents: HashMap<String, String>,
     /// Whether a `session.started` (real or synthesized) has been emitted for this session.
     #[serde(default)]
     announced: bool,
@@ -48,6 +58,8 @@ struct PendingTool {
     started_at_ms: i64,
     #[serde(default)]
     matched_permission: bool,
+    #[serde(default)]
+    subagent_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,16 +96,19 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     let mut emitted: Vec<(WireEvent, Option<String>)> = Vec::new();
 
     // First sighting of a session that started before AOC was watching (hooks installed
-    // or observer started mid-session): announce it with the locally derived project and
-    // branch so the wall never shows an opaque session id as the project.
+    // or observer started mid-session): announce it with locally derived project, branch,
+    // host_app, and attended status so headless rules apply even on observed starts.
     if !state.announced && event_name != "SessionStart" && event_name != "SessionEnd" {
         emitted.push((
             WireEvent::SessionStarted(SessionStartedPayload {
-                project: fields.project.clone().unwrap_or_else(|| "unknown".to_string()),
+                project: fields
+                    .project
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string()),
                 branch: fields.branch.clone(),
                 host_app: parse_host_app(fields.host_app.as_deref()),
                 source: "observed".to_string(),
-                attended: None,
+                attended: fields.attended,
             }),
             None,
         ));
@@ -107,6 +122,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             state.current_turn_id = None;
             state.pending_tools.clear();
             state.open_permissions.clear();
+            state.active_subagents.clear();
             state_dirty = true;
 
             let payload = SessionStartedPayload {
@@ -114,7 +130,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 branch: fields.branch,
                 host_app: parse_host_app(fields.host_app.as_deref()),
                 source: fields.source.unwrap_or_else(|| "startup".to_string()),
-                attended: None,
+                attended: fields.attended,
             };
             emitted.push((WireEvent::SessionStarted(payload), None));
         }
@@ -123,6 +139,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             state.current_turn_id = None;
             state.pending_tools.clear();
             state.open_permissions.clear();
+            state.active_subagents.clear();
             state_dirty = true;
 
             let payload = SessionEndedPayload {
@@ -174,6 +191,11 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(tool_use_id) = fields.tool_use_id {
                 let tool_label = normalize_tool_label(fields.tool_name.as_deref());
+                let subagent_type = if tool_label == "Agent" {
+                    fields.agent_type.clone()
+                } else {
+                    None
+                };
                 state.pending_tools.push(PendingTool {
                     tool_use_id: tool_use_id.clone(),
                     tool_name: tool_label.clone(),
@@ -181,6 +203,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                     corr_hash: row.record.corr_hash.clone(),
                     started_at_ms: row.record.received_at_ms,
                     matched_permission: false,
+                    subagent_type,
                 });
                 if state.pending_tools.len() > MAX_PENDING_TOOLS {
                     let excess = state.pending_tools.len() - MAX_PENDING_TOOLS;
@@ -227,14 +250,20 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "PostToolUse" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(tool_use_id) = fields.tool_use_id {
-                let fallback_dur =
-                    remove_pending_tool(&mut state, &tool_use_id, row.record.received_at_ms);
+                let (fallback_dur, resolved_request_id) = resolve_terminal_tool(
+                    &mut state,
+                    &tool_use_id,
+                    turn_id.as_deref(),
+                    row.record.corr_hash.as_deref(),
+                    row.record.received_at_ms,
+                );
                 state_dirty = true;
 
                 emitted.push((
                     WireEvent::ToolCompleted(ToolCompletedPayload {
                         tool_use_id,
                         duration_ms: fields.duration_ms.or(fallback_dur),
+                        resolved_request_id,
                     }),
                     turn_id,
                 ));
@@ -244,14 +273,20 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "PostToolUseFailure" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(tool_use_id) = fields.tool_use_id {
-                let fallback_dur =
-                    remove_pending_tool(&mut state, &tool_use_id, row.record.received_at_ms);
+                let (fallback_dur, resolved_request_id) = resolve_terminal_tool(
+                    &mut state,
+                    &tool_use_id,
+                    turn_id.as_deref(),
+                    row.record.corr_hash.as_deref(),
+                    row.record.received_at_ms,
+                );
                 state_dirty = true;
 
                 emitted.push((
                     WireEvent::ToolFailed(ToolFailedPayload {
                         tool_use_id,
                         duration_ms: fields.duration_ms.or(fallback_dur),
+                        resolved_request_id,
                     }),
                     turn_id,
                 ));
@@ -261,14 +296,32 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "PostToolBatch" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if !fields.tool_use_ids.is_empty() {
+                let hash_by_id: HashMap<&str, &str> = fields
+                    .batch_tool_hashes
+                    .iter()
+                    .map(|(id, h)| (id.as_str(), h.as_str()))
+                    .collect();
+                let mut resolved_request_ids = Vec::new();
                 for id in &fields.tool_use_ids {
-                    let _ = remove_pending_tool(&mut state, id, row.record.received_at_ms);
+                    let (_, req_id) = resolve_terminal_tool(
+                        &mut state,
+                        id,
+                        turn_id.as_deref(),
+                        hash_by_id.get(id.as_str()).copied(),
+                        row.record.received_at_ms,
+                    );
+                    if let Some(rid) = req_id {
+                        if !resolved_request_ids.contains(&rid) {
+                            resolved_request_ids.push(rid);
+                        }
+                    }
                 }
                 state_dirty = true;
 
                 emitted.push((
                     WireEvent::ToolBatchCompleted(ToolBatchCompletedPayload {
                         tool_use_ids: fields.tool_use_ids,
+                        resolved_request_ids,
                     }),
                     turn_id,
                 ));
@@ -278,10 +331,27 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "SubagentStart" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(agent_id) = fields.agent_id {
+                let resolved_type = fields
+                    .agent_type
+                    .or_else(|| {
+                        state
+                            .pending_tools
+                            .iter()
+                            .rev()
+                            .find(|pt| pt.tool_name == "Agent" && pt.subagent_type.is_some())
+                            .and_then(|pt| pt.subagent_type.clone())
+                    })
+                    .unwrap_or_else(|| "unknown".to_string());
+                if resolved_type != "unknown" {
+                    state
+                        .active_subagents
+                        .insert(agent_id.clone(), resolved_type.clone());
+                    state_dirty = true;
+                }
                 emitted.push((
                     WireEvent::SubagentStarted(SubagentPayload {
                         agent_id,
-                        agent_type: fields.agent_type.unwrap_or_else(|| "unknown".to_string()),
+                        agent_type: resolved_type,
                     }),
                     turn_id,
                 ));
@@ -291,10 +361,18 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "SubagentStop" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(agent_id) = fields.agent_id {
+                let remembered = state.active_subagents.remove(&agent_id);
+                if remembered.is_some() {
+                    state_dirty = true;
+                }
+                let resolved_type = fields
+                    .agent_type
+                    .or(remembered)
+                    .unwrap_or_else(|| "unknown".to_string());
                 emitted.push((
                     WireEvent::SubagentCompleted(SubagentPayload {
                         agent_id,
-                        agent_type: fields.agent_type.unwrap_or_else(|| "unknown".to_string()),
+                        agent_type: resolved_type,
                     }),
                     turn_id,
                 ));
@@ -356,7 +434,7 @@ fn resolve_turn_id(
 /// 2. Latest unmatched `PreToolUse` in the same session/turn with matching `corr_hash` -> `MatchedPreTool`.
 /// 3. Identical repeated open permission in the same turn with matching `(tool_name, corr_hash)` ->
 ///    reuses its `request_id` (and `tool_use_id` if previously matched).
-/// 4. Otherwise -> `Ambiguous` with deterministic opaque `request_id` stored for dedupe.
+/// 4. Otherwise -> `Ambiguous` with deterministic opaque `request_id` stored for dedupe and BL #6.
 fn correlate_permission(
     state: &mut ClaudeSessionState,
     session_id: &str,
@@ -446,7 +524,11 @@ fn correlate_permission(
         } else {
             PermissionCorrelation::Ambiguous
         };
-        return (existing.tool_use_id.clone(), corr, existing.request_id.clone());
+        return (
+            existing.tool_use_id.clone(),
+            corr,
+            existing.request_id.clone(),
+        );
     }
 
     // 4. Unmatched -> Ambiguous, with deterministic opaque request_id for fallback condition key.
@@ -472,12 +554,22 @@ fn push_open_permission(state: &mut ClaudeSessionState, perm: OpenPermission) {
     }
 }
 
-fn remove_pending_tool(
+/// Remove a completed/failed pending tool and resolve any matching permission.
+///
+/// For BL #6: if no permission was bound to `tool_use_id` at raise time, check whether
+/// there is a unique unbound `OpenPermission` in the same `(turn_id, corr_hash)` with no
+/// other concurrent pending tool sharing that `(turn_id, corr_hash)`. If unambiguous,
+/// consume it and return its `request_id` so the server can clear the unbound condition.
+fn resolve_terminal_tool(
     state: &mut ClaudeSessionState,
     tool_use_id: &str,
+    turn_id: Option<&str>,
+    corr_hash: Option<&str>,
     completed_at_ms: i64,
-) -> Option<u64> {
+) -> (Option<u64>, Option<String>) {
     let mut duration_ms = None;
+    let mut effective_hash = corr_hash.map(String::from);
+
     if let Some(pos) = state
         .pending_tools
         .iter()
@@ -487,15 +579,53 @@ fn remove_pending_tool(
         if completed_at_ms >= pt.started_at_ms {
             duration_ms = Some((completed_at_ms - pt.started_at_ms) as u64);
         }
+        if effective_hash.is_none() {
+            effective_hash = pt.corr_hash;
+        }
     }
+
+    let before_perms = state.open_permissions.len();
     state
         .open_permissions
         .retain(|p| p.tool_use_id.as_deref() != Some(tool_use_id));
-    duration_ms
+    let cleared_bound = state.open_permissions.len() < before_perms;
+
+    if cleared_bound {
+        return (duration_ms, None);
+    }
+
+    // BL #6: attempt unambiguous late binding by (turn_id, corr_hash).
+    if let Some(hash) = effective_hash.as_deref() {
+        let other_pending_same_hash = state
+            .pending_tools
+            .iter()
+            .any(|pt| pt.turn_id.as_deref() == turn_id && pt.corr_hash.as_deref() == Some(hash));
+
+        if !other_pending_same_hash {
+            let matching_indices: Vec<usize> = state
+                .open_permissions
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    p.tool_use_id.is_none()
+                        && p.turn_id.as_deref() == turn_id
+                        && p.corr_hash.as_deref() == Some(hash)
+                })
+                .map(|(i, _)| i)
+                .collect();
+
+            if matching_indices.len() == 1 {
+                let perm = state.open_permissions.remove(matching_indices[0]);
+                return (duration_ms, Some(perm.request_id));
+            }
+        }
+    }
+
+    (duration_ms, None)
 }
 
 /// Produce an opaque, stable request ID (`pr_<16-hex>`).
-fn make_request_id(
+pub(crate) fn make_request_id(
     session_id: &str,
     turn_id: Option<&str>,
     tool_use_id: Option<&str>,
@@ -523,10 +653,11 @@ fn make_request_id(
     out
 }
 
-fn parse_host_app(raw: Option<&str>) -> HostApp {
+pub(crate) fn parse_host_app(raw: Option<&str>) -> HostApp {
     match raw.map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("cli") => HostApp::Cli,
         Some("vscode") => HostApp::Vscode,
+        Some("desktop") => HostApp::Desktop,
         _ => HostApp::Unknown,
     }
 }

@@ -170,6 +170,7 @@ fn build_wire_batch() -> EventBatchRequest {
                 event: WireEvent::ToolCompleted(ToolCompletedPayload {
                     tool_use_id: "toolu_01ABC".to_string(),
                     duration_ms: Some(35_000),
+                    resolved_request_id: None,
                 }),
             },
             EventEnvelope {
