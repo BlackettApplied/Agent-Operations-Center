@@ -1,0 +1,198 @@
+import type { FleetMetrics, MachineMetricsHistory, MetricsRange } from "@aoc/protocol";
+import { useEffect, useRef, useState } from "react";
+import {
+  createFleetMetricsFixture,
+  createMachineHistoryFixture,
+} from "../fixtures/metricsFixtures";
+
+/** History is refetched at most this often while a view is open. */
+const REFRESH_MS = 60_000;
+
+export const METRICS_RANGES: readonly MetricsRange[] = ["24h", "7d", "30d"];
+
+export function parseMetricsRange(raw: string | null): MetricsRange | null {
+  return raw === "24h" || raw === "7d" || raw === "30d" ? raw : null;
+}
+
+class UnauthorizedError extends Error {}
+
+function viewerTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+async function getJson<T>(path: string, range: MetricsRange, signal: AbortSignal): Promise<T> {
+  const query = new URLSearchParams({ range, tz: viewerTimeZone() });
+  const res = await fetch(`${path}?${query.toString()}`, { credentials: "same-origin", signal });
+  if (res.status === 401) throw new UnauthorizedError();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+/** Fixture answers arrive a beat later, like the real ones, so loading states get exercised. */
+function fromFixture<T>(build: () => T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    window.setTimeout(() => {
+      // `?metricsFail` previews the "history unavailable" state.
+      if (new URLSearchParams(window.location.search).has("metricsFail")) {
+        reject(new Error("fixture failure"));
+      } else {
+        resolve(build());
+      }
+    }, 160);
+  });
+}
+
+interface CacheEntry {
+  at: number;
+  data: unknown;
+}
+const cache = new Map<string, CacheEntry>();
+
+export interface MetricsQuery<T> {
+  /** Latest answer for this subject. While `stale`, it is the previous range's answer. */
+  data: T | null;
+  stale: boolean;
+  loading: boolean;
+  error: boolean;
+  retry: () => void;
+}
+
+interface QueryState<T> {
+  data: T | null;
+  dataKey: string | null;
+  subject: string;
+  loading: boolean;
+  error: boolean;
+}
+
+/**
+ * One metrics request kept current: cached for a minute, refetched each minute while mounted
+ * and visible. A new range keeps the old answer on screen (flagged stale) until the new one
+ * lands; a new subject (another machine) drops it.
+ */
+function useMetricsQuery<T>(
+  subject: string,
+  range: MetricsRange,
+  load: (signal: AbortSignal) => Promise<T>,
+  onUnauthorized: () => void,
+): MetricsQuery<T> {
+  const key = `${subject}|${range}`;
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const onUnauthorizedRef = useRef(onUnauthorized);
+  onUnauthorizedRef.current = onUnauthorized;
+
+  const [state, setState] = useState<QueryState<T>>(() => {
+    const hit = cache.get(key);
+    return {
+      data: hit ? (hit.data as T) : null,
+      dataKey: hit ? key : null,
+      subject,
+      loading: !hit,
+      error: false,
+    };
+  });
+  const [retryCount, setRetryCount] = useState(0);
+  const handledRetry = useRef(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const ctrl = new AbortController();
+
+    const run = (force: boolean) => {
+      const hit = cache.get(key);
+      if (!force && hit && Date.now() - hit.at < REFRESH_MS) {
+        setState({ data: hit.data as T, dataKey: key, subject, loading: false, error: false });
+        return;
+      }
+      setState((prev) => {
+        const keep = prev.subject === subject;
+        return {
+          data: keep ? prev.data : null,
+          dataKey: keep ? prev.dataKey : null,
+          subject,
+          loading: true,
+          error: keep ? prev.error : false,
+        };
+      });
+      loadRef
+        .current(ctrl.signal)
+        .then((data) => {
+          cache.set(key, { at: Date.now(), data });
+          if (!cancelled) setState({ data, dataKey: key, subject, loading: false, error: false });
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          if (err instanceof UnauthorizedError) onUnauthorizedRef.current();
+          setState((prev) => ({ ...prev, loading: false, error: true }));
+        });
+    };
+
+    run(retryCount !== handledRetry.current);
+    handledRetry.current = retryCount;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") run(true);
+    }, REFRESH_MS);
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      window.clearInterval(timer);
+    };
+    // retryCount re-runs the effect; `load` is read through a ref.
+  }, [key, subject, retryCount]);
+
+  const current = state.subject === subject;
+  const data = current ? state.data : null;
+  return {
+    data,
+    stale: data !== null && state.dataKey !== key,
+    loading: current ? state.loading : true,
+    error: current ? state.error : false,
+    retry: () => setRetryCount((n) => n + 1),
+  };
+}
+
+export interface MetricsQueryOptions {
+  fixtureMode: boolean;
+  onUnauthorized: () => void;
+}
+
+export function useMachineHistory(
+  machineId: string,
+  range: MetricsRange,
+  { fixtureMode, onUnauthorized }: MetricsQueryOptions,
+): MetricsQuery<MachineMetricsHistory> {
+  return useMetricsQuery(
+    `${fixtureMode ? "fixture:" : ""}machine:${machineId}`,
+    range,
+    (signal) =>
+      fixtureMode
+        ? fromFixture(() => createMachineHistoryFixture(machineId, range))
+        : getJson<MachineMetricsHistory>(
+            `/api/v1/metrics/machines/${encodeURIComponent(machineId)}`,
+            range,
+            signal,
+          ),
+    onUnauthorized,
+  );
+}
+
+export function useFleetMetrics(
+  range: MetricsRange,
+  { fixtureMode, onUnauthorized }: MetricsQueryOptions,
+): MetricsQuery<FleetMetrics> {
+  return useMetricsQuery(
+    fixtureMode ? "fixture:fleet" : "fleet",
+    range,
+    (signal) =>
+      fixtureMode
+        ? fromFixture(() => createFleetMetricsFixture(range))
+        : getJson<FleetMetrics>("/api/v1/metrics/fleet", range, signal),
+    onUnauthorized,
+  );
+}

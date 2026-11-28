@@ -1,12 +1,10 @@
-import type { Machine, MachineCoverage } from "@aoc/protocol";
+import type { Machine, MachineCoverage, MetricsRange } from "@aoc/protocol";
 import { type FormEvent, useEffect, useState } from "react";
 import {
   fmtAge,
   fmtClock,
   fmtDiskCompactMb,
-  fmtDiskMb,
   fmtMemoryCompactPair,
-  fmtMemoryMb,
   fmtRustdeskId,
   isValidRustdeskId,
   normalizeRustdeskInput,
@@ -24,6 +22,7 @@ import {
   WarnIcon,
   WorkingIcon,
 } from "./Icons";
+import { MachineUtilization } from "./metrics/MachineUtilization";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
 export interface MachinePatch {
@@ -215,12 +214,28 @@ export function MachineStrip({
   );
 }
 
+const NO_WORK: MachineWork = { working: 0, waiting: 0 };
+
+/** Where the fleet metrics page lives, for links that also work as plain hrefs. */
+function metricsHref(fixtureMode: boolean, machineId?: string, range?: MetricsRange): string {
+  const query = new URLSearchParams();
+  if (machineId) query.set("machine", machineId);
+  if (range) query.set("range", range);
+  if (fixtureMode) query.set("fixture", "metrics");
+  const qs = query.toString();
+  return qs ? `/metrics?${qs}` : "/metrics";
+}
+
 export interface MachinePanelProps {
   machines: Machine[];
   selectedMachineId: string;
   boardNow: number;
   fixtureMode: boolean;
+  /** Agents on each machine right now, as the wall counts them. */
+  work?: Record<string, MachineWork>;
   onSelectMachine: (machineId: string) => void;
+  /** Go to the fleet metrics page, optionally with one machine expanded. */
+  onOpenMetrics: (machineId?: string, range?: MetricsRange) => void;
   onClose: () => void;
   onMachinePatched: (machineId: string, patch: MachinePatch) => void;
   onUnauthorized: () => void;
@@ -231,12 +246,16 @@ export function MachinePanel({
   selectedMachineId,
   boardNow,
   fixtureMode,
+  work: workByMachine,
   onSelectMachine,
+  onOpenMetrics,
   onClose,
   onMachinePatched,
   onUnauthorized,
 }: MachinePanelProps) {
   const machine = machines.find((m) => m.machineId === selectedMachineId) ?? machines[0] ?? null;
+  const work = machine ? workByMachine?.[machine.machineId] : undefined;
+  const [range, setRange] = useState<MetricsRange>("24h");
 
   const [nameInput, setNameInput] = useState(machine?.name ?? "");
   const [rustdeskInput, setRustdeskInput] = useState(
@@ -344,10 +363,6 @@ export function MachinePanel({
     }
   };
 
-  const mtr = machine.metrics;
-  const memPct =
-    mtr && mtr.memTotalMb > 0 ? Math.min(100, Math.round((mtr.memUsedMb / mtr.memTotalMb) * 100)) : 0;
-
   return (
     <div
       className="mp-backdrop"
@@ -365,6 +380,18 @@ export function MachinePanel({
             <h2>Machines</h2>
             <span className="mp-count">{machines.length}</span>
           </div>
+          <a
+            className="mp-fleet"
+            href={metricsHref(fixtureMode)}
+            title="Utilization history for every machine"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpenMetrics();
+            }}
+          >
+            <span>Fleet metrics</span>
+            <span aria-hidden="true">→</span>
+          </a>
           <button
             type="button"
             className="mp-close"
@@ -423,6 +450,33 @@ export function MachinePanel({
             </div>
           </section>
 
+          {/* Utilization: verdict, history strips, live readouts */}
+          <section className="mp-section mp-util">
+            <MachineUtilization
+              title="Utilization"
+              machineId={machine.machineId}
+              live={machine.connectivity === "online" ? machine.metrics : null}
+              work={machine.connectivity === "online" ? (work ?? NO_WORK) : null}
+              range={range}
+              onRangeChange={setRange}
+              boardNow={boardNow}
+              fixtureMode={fixtureMode}
+              onUnauthorized={onUnauthorized}
+              footer={
+                <a
+                  className="mx-more"
+                  href={metricsHref(fixtureMode, machine.machineId, range)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenMetrics(machine.machineId, range);
+                  }}
+                >
+                  Open in fleet metrics →
+                </a>
+              }
+            />
+          </section>
+
           {/* RustDesk quick actions */}
           <section className="mp-section">
             <h4 className="mp-sec-title">RustDesk</h4>
@@ -435,58 +489,6 @@ export function MachinePanel({
               <p className="mp-empty">
                 No RustDesk ID configured. Set one below to enable one-click Connect on the wall.
               </p>
-            )}
-          </section>
-
-          {/* Host metrics */}
-          <section className="mp-section">
-            <div className="mp-sec-head">
-              <h4 className="mp-sec-title">Host metrics</h4>
-              {mtr && (
-                <span className="mp-sec-sub">
-                  {`sampled ${fmtAge((boardNow - mtr.at) / 1000)} ago`}
-                </span>
-              )}
-            </div>
-
-            {mtr ? (
-              <div className="mp-metrics-grid">
-                <div className="mp-metric">
-                  <div className="mp-metric-top">
-                    <span className="mp-metric-lbl">CPU</span>
-                    <b className={`mp-metric-val ${metricSeverity(mtr.cpuPct)}`}>{mtr.cpuPct}%</b>
-                  </div>
-                  <div className="mp-bar">
-                    <i
-                      className={metricSeverity(mtr.cpuPct)}
-                      style={{ width: `${Math.min(100, Math.max(0, mtr.cpuPct))}%` }}
-                    />
-                  </div>
-                </div>
-
-                <div className="mp-metric">
-                  <div className="mp-metric-top">
-                    <span className="mp-metric-lbl">RAM</span>
-                    <b className={`mp-metric-val ${metricSeverity(memPct)}`}>
-                      {fmtMemoryMb(mtr.memUsedMb)} / {fmtMemoryMb(mtr.memTotalMb)}
-                    </b>
-                  </div>
-                  <div className="mp-bar">
-                    <i className={metricSeverity(memPct)} style={{ width: `${memPct}%` }} />
-                  </div>
-                  <span className="mp-metric-note">{memPct}% used</span>
-                </div>
-
-                <div className="mp-metric">
-                  <div className="mp-metric-top">
-                    <span className="mp-metric-lbl">Disk free</span>
-                    <b className="mp-metric-val">{fmtDiskMb(mtr.diskFreeMb)}</b>
-                  </div>
-                  <span className="mp-metric-note">data-dir volume</span>
-                </div>
-              </div>
-            ) : (
-              <p className="mp-empty">No host metrics reported yet.</p>
             )}
           </section>
 

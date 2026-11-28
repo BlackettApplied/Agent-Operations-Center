@@ -1,4 +1,10 @@
-import type { AttentionItem, Machine, SessionRow, WallSnapshot } from "@aoc/protocol";
+import type {
+  AttentionItem,
+  Machine,
+  MetricsRange,
+  SessionRow,
+  WallSnapshot,
+} from "@aoc/protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
@@ -99,6 +105,7 @@ export interface WallProps {
   machineById: Record<string, Machine>;
   chime: ChimeControls;
   onOpenPending: () => void;
+  onOpenMetrics: (machineId?: string, range?: MetricsRange) => void;
   activeFixture: FixtureName | null;
   onSelectFixture?: (name: FixtureName) => void;
   onPatchMachine: (machineId: string, patch: MachineLocalPatch) => void;
@@ -116,6 +123,7 @@ export function Wall({
   machineById,
   chime,
   onOpenPending,
+  onOpenMetrics,
   activeFixture,
   onSelectFixture,
   onPatchMachine,
@@ -129,12 +137,13 @@ export function Wall({
     if (params.get("panel") === "machines" || activeFixture === "machines") {
       return "m-desk";
     }
+    if (activeFixture === "metrics") return "m-mini";
     return null;
   });
 
   // Sync panel default when switching between demo fixtures
   useEffect(() => {
-    if (activeFixture === "machines") {
+    if (activeFixture === "machines" || activeFixture === "metrics") {
       setSelectedMachineId((prev) => prev ?? snapshot?.machines[0]?.machineId ?? "m-desk");
     } else if (activeFixture) {
       const params = new URLSearchParams(window.location.search);
@@ -694,7 +703,9 @@ export function Wall({
           selectedMachineId={selectedMachineId}
           boardNow={boardNow}
           fixtureMode={Boolean(activeFixture)}
+          work={machineWork}
           onSelectMachine={(id) => setSelectedMachineId(id)}
+          onOpenMetrics={onOpenMetrics}
           onClose={() => setSelectedMachineId(null)}
           onMachinePatched={onPatchMachine}
           onUnauthorized={onUnauthorized}

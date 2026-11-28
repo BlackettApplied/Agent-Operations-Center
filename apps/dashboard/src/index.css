@@ -2577,7 +2577,8 @@
 }
 
 .mp-drawer {
-  width: min(46rem, 100vw);
+  --mx-surface: #0a0e13;
+  width: min(76rem, 100vw);
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -3676,5 +3677,1111 @@
 
   .auth-card {
     padding: 2rem;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Utilization history: verdict, strips on one time axis, saturation rug,
+ * typical-day cells. Used by the machine drawer and the /metrics page.
+ * Charts are SVG geometry under HTML labels; sizes are rem so they scale with the wall.
+ * ------------------------------------------------------------------------- */
+
+.mp-fleet {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-left: auto;
+  margin-right: 0.8rem;
+  padding: 0.4rem 0.9rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--rule);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  white-space: nowrap;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.mp-fleet:hover {
+  color: var(--ink-1);
+  border-color: var(--ink-4);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.mx-util {
+  /* plot height, left scale width, right gutter (threshold labels) */
+  --mx-h: 9rem;
+  --mx-yw: 3rem;
+  --mx-rw: 2.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.3rem;
+  min-width: 0;
+}
+
+.mx-util-head {
+  display: flex;
+  align-items: center;
+  gap: 1.2rem;
+  min-height: 2.6rem;
+}
+
+.mx-util-head .mx-range {
+  margin-left: auto;
+}
+
+.mx-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--mono);
+  font-size: 1rem;
+  color: var(--ink-4);
+}
+
+.mx-status.err {
+  color: var(--ink-2);
+}
+
+.mx-status.err svg {
+  font-size: 1.2rem;
+  color: var(--coral);
+}
+
+.mx-status button,
+.mxp-err button {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.mx-range {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--rule);
+  border-radius: 0.5rem;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 1.1rem;
+}
+
+.mx-range button {
+  padding: 0.4rem 1.1rem;
+  color: var(--ink-3);
+  transition: color 0.14s, background 0.14s;
+}
+
+.mx-range button + button {
+  border-left: 1px solid var(--rule);
+}
+
+.mx-range button:hover {
+  color: var(--ink-1);
+}
+
+.mx-range button[aria-pressed="true"] {
+  color: var(--ink-1);
+  background: rgba(140, 200, 255, 0.13);
+  box-shadow: inset 0 -0.16rem 0 rgba(140, 200, 255, 0.7);
+}
+
+.mx-range button.sparse:not([aria-pressed="true"]) {
+  color: var(--ink-4);
+  opacity: 0.55;
+}
+
+.mx-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.4rem;
+  min-width: 0;
+  transition: opacity 0.18s ease;
+}
+
+/* A new range is on its way: the old chart holds its place, dimmed. */
+.mx-body.stale,
+.mxp-main.stale {
+  opacity: 0.4;
+}
+
+.mx-util .quiet,
+.mxp .quiet {
+  color: var(--ink-4);
+}
+
+.mx-verdict {
+  display: flex;
+  align-items: flex-start;
+  gap: 1.3rem;
+  min-height: 4rem;
+}
+
+.mx-chip {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 0.55rem;
+  flex: none;
+  padding: 0.32rem 0.8rem;
+  border-radius: 0.45rem;
+  border: 1px solid #2a323c;
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  line-height: 1.25;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+
+/* level mark, as on the rug: full height = saturated, half = warm */
+.mx-chip i {
+  width: 0.42rem;
+  height: 1.3rem;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.mx-chip.high {
+  color: var(--coral);
+  border-color: rgba(255, 117, 102, 0.4);
+  background: rgba(255, 117, 102, 0.1);
+}
+
+.mx-chip.warn {
+  color: var(--amber);
+  border-color: rgba(255, 182, 46, 0.4);
+  background: rgba(255, 182, 46, 0.08);
+}
+
+.mx-chip.warn i {
+  height: 0.65rem;
+}
+
+.mx-chip.low {
+  color: var(--ink-3);
+  border-color: var(--rule);
+}
+
+.mx-chip.none {
+  color: var(--ink-3);
+  border-style: dashed;
+}
+
+.mx-claim {
+  min-width: 0;
+}
+
+.mx-claim p {
+  font-size: 1.5rem;
+  line-height: 1.3;
+  color: var(--ink-1);
+}
+
+.mx-claim .mx-evidence {
+  margin-top: 0.35rem;
+  font-family: var(--mono);
+  font-size: 1.02rem;
+  color: var(--ink-3);
+}
+
+.mx-strips {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  min-width: 0;
+  border-radius: 0.4rem;
+  outline: none;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.mx-strips:focus-visible {
+  outline: 1px solid rgba(140, 200, 255, 0.55);
+  outline-offset: 0.5rem;
+}
+
+.mx-strip {
+  display: grid;
+  grid-template-columns: var(--mx-yw) minmax(0, 1fr) var(--mx-rw);
+  grid-template-areas:
+    "head head head"
+    "scale plot marks"
+    ". rug .";
+  row-gap: 0.3rem;
+}
+
+.mx-head {
+  grid-area: head;
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  min-height: 1.9rem;
+  padding: 0 var(--mx-rw) 0 var(--mx-yw);
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  color: var(--ink-3);
+}
+
+.mx-name {
+  font-family: var(--sans);
+  font-size: 1.02rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.mx-note,
+.mx-stat {
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+.mx-stat {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mx-read {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.mx-read em {
+  font-style: normal;
+  color: var(--ink-4);
+}
+
+.mx-read b {
+  font-size: 1.35rem;
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
+.mx-read b.warn {
+  color: var(--amber);
+}
+
+.mx-read b.high {
+  color: var(--coral);
+}
+
+.mx-key {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
+.mx-key i {
+  align-self: center;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 2px;
+}
+
+.k-work {
+  background: rgba(140, 200, 255, 0.6);
+}
+
+.k-wait {
+  background: rgba(255, 182, 46, 0.75);
+}
+
+.mx-scale,
+.mx-marks {
+  position: relative;
+  font-family: var(--mono);
+  font-size: 0.92rem;
+  line-height: 1;
+  color: var(--ink-4);
+}
+
+.mx-scale {
+  grid-area: scale;
+}
+
+.mx-marks {
+  grid-area: marks;
+}
+
+.mx-scale span,
+.mx-marks span {
+  position: absolute;
+  transform: translateY(50%);
+}
+
+.mx-scale span {
+  right: 0.7rem;
+}
+
+.mx-marks span {
+  left: 0.6rem;
+}
+
+.mx-plot {
+  grid-area: plot;
+  position: relative;
+  height: var(--mx-h);
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid #2a323c;
+}
+
+.mx-strip.short .mx-plot {
+  height: calc(var(--mx-h) * 0.66);
+}
+
+/* The base layer styles a bare svg as a 1em stroked icon; charts opt out here. */
+.mx-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: none;
+  stroke-linecap: butt;
+  stroke-linejoin: round;
+}
+
+.mx-svg * {
+  vector-effect: non-scaling-stroke;
+}
+
+.mx-grid {
+  stroke: var(--rule);
+  stroke-width: 1px;
+}
+
+.mx-before {
+  fill: rgba(255, 255, 255, 0.03);
+}
+
+.mx-area {
+  fill: rgba(140, 200, 255, 0.07);
+}
+
+.mx-band {
+  fill: rgba(140, 200, 255, 0.2);
+}
+
+.mx-line {
+  stroke: var(--blue);
+  stroke-width: 0.14rem;
+}
+
+.mx-thr {
+  stroke-width: 1px;
+}
+
+.mx-thr.sat {
+  stroke: rgba(255, 117, 102, 0.55);
+}
+
+.mx-thr.warm {
+  stroke: rgba(255, 182, 46, 0.3);
+}
+
+.mx-work {
+  fill: rgba(140, 200, 255, 0.24);
+}
+
+.mx-wait {
+  fill: rgba(255, 182, 46, 0.62);
+}
+
+.mx-hair {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--ink-2);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.mx-dot {
+  position: absolute;
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  background: var(--blue);
+  box-shadow: 0 0 0 0.18rem var(--mx-surface, var(--bg));
+  transform: translate(-50%, 50%);
+  pointer-events: none;
+}
+
+.mx-rug {
+  grid-area: rug;
+  position: relative;
+  height: 0.9rem;
+}
+
+.mx-rug-sat {
+  fill: var(--coral);
+}
+
+.mx-rug-warm {
+  fill: var(--amber);
+}
+
+.mx-axis {
+  display: grid;
+  grid-template-columns: var(--mx-yw) minmax(0, 1fr) var(--mx-rw);
+  margin-top: -0.7rem;
+}
+
+.mx-axis-track {
+  grid-column: 2;
+  position: relative;
+  height: 1.6rem;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  color: var(--ink-4);
+}
+
+.mx-axis-track span,
+.mx-axis-track b {
+  position: absolute;
+  top: 0.25rem;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.mx-axis.hovering span {
+  opacity: 0.3;
+}
+
+.mx-axis-track b {
+  padding: 0 0.5rem;
+  font-weight: 500;
+  color: var(--ink-1);
+  background: var(--mx-surface, var(--bg));
+}
+
+.mx-legend,
+.mx-disk {
+  display: flex;
+  flex-wrap: wrap;
+  padding-left: var(--mx-yw);
+  font-family: var(--mono);
+}
+
+.mx-legend {
+  gap: 0.4rem 1.6rem;
+  font-size: 0.95rem;
+  color: var(--ink-4);
+}
+
+.mx-legend span {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  line-height: 1.1;
+}
+
+.mx-legend i {
+  flex: none;
+  width: 0.5rem;
+}
+
+.mx-legend .k-line {
+  width: 1.4rem;
+  height: 0.14rem;
+  margin-bottom: 0.42rem;
+  background: var(--blue);
+}
+
+.mx-legend .k-band {
+  width: 1.2rem;
+  height: 0.95rem;
+  background: rgba(140, 200, 255, 0.2);
+}
+
+.mx-legend .k-sat {
+  height: 0.95rem;
+  background: var(--coral);
+}
+
+.mx-legend .k-warm {
+  height: 0.48rem;
+  background: var(--amber);
+}
+
+.mx-disk {
+  align-items: baseline;
+  gap: 0.6rem;
+  font-size: 1.12rem;
+  color: var(--ink-3);
+}
+
+.mx-disk .mx-name {
+  margin-right: 0.6rem;
+}
+
+.mx-disk b {
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
+.mx-disk .sepdot {
+  color: var(--ink-4);
+}
+
+.mx-disk .soon {
+  color: var(--amber);
+}
+
+.mx-more {
+  align-self: flex-end;
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  color: var(--ink-3);
+  transition: color 0.14s;
+}
+
+.mx-more:hover {
+  color: var(--blue);
+}
+
+/* Typical day: 24 cells, one per local hour. Height steps with the state, so the four states
+ * read without colour: blank = off, low = idle, half = busy, three-quarter = warm, full = saturated. */
+.mx-day {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  height: 1.9rem;
+}
+
+.mx-day i,
+.mx-day-key {
+  flex: 1;
+  min-width: 0;
+  height: 1px;
+  border-radius: 1px;
+  background: var(--rule);
+}
+
+.mx-day i.idle,
+.mx-day-key.idle {
+  height: 20%;
+  background: #2a323c;
+}
+
+.mx-day i.busy,
+.mx-day-key.busy {
+  height: 50%;
+  background: rgba(140, 200, 255, 0.55);
+}
+
+.mx-day i.warm,
+.mx-day-key.warm {
+  height: 75%;
+  background: var(--amber);
+}
+
+.mx-day i.saturated,
+.mx-day-key.saturated {
+  height: 100%;
+  background: var(--coral);
+}
+
+.mx-day i:hover {
+  box-shadow: 0 0 0 1px var(--ink-1);
+}
+
+.mx-day-scale {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  column-gap: 2px;
+}
+
+/* /metrics: the fleet page */
+.mxp {
+  --mx-surface: var(--bg);
+}
+
+.mxp-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.4rem 2rem;
+  margin-top: 1.9rem;
+}
+
+.mxp-title h1 {
+  font-size: 3.4rem;
+  font-weight: 300;
+  line-height: 1.12;
+  letter-spacing: -0.018em;
+  color: var(--ink-1);
+}
+
+.mxp-title p {
+  min-height: 1.5rem;
+  font-family: var(--mono);
+  font-size: 1.15rem;
+  color: var(--ink-3);
+}
+
+.mxp-err button {
+  margin-left: auto;
+}
+
+.mxp-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3rem;
+  margin-top: 2.4rem;
+  transition: opacity 0.18s ease;
+}
+
+.mxp-sec {
+  min-width: 0;
+}
+
+.mxp-sec > h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0 1.6rem 0.7rem;
+  border-bottom: 1px solid var(--rule);
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.mxp-sec > h2 .n {
+  font-family: var(--mono);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink-4);
+}
+
+.mxp-sec > h2 .hint {
+  margin-left: auto;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  text-transform: none;
+  color: var(--ink-4);
+}
+
+.mxp-findings {
+  display: flex;
+  flex-direction: column;
+}
+
+.mxp-finding {
+  display: flex;
+  align-items: center;
+  gap: 1.4rem;
+  padding: 1.05rem 1.6rem;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  transition: background 0.14s;
+}
+
+.mxp-finding:hover,
+.mxp-row-btn:hover {
+  background: rgba(255, 255, 255, 0.028);
+}
+
+/* same level mark as the rug and the chip */
+.mxp-mark {
+  flex: none;
+  align-self: stretch;
+  position: relative;
+  width: 0.45rem;
+  min-height: 2.2rem;
+}
+
+.mxp-mark::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--coral);
+}
+
+.tone-warn .mxp-mark::after {
+  height: 50%;
+  background: var(--amber);
+}
+
+.mxp-finding-name {
+  flex: none;
+  min-width: 15rem;
+  font-size: 1.9rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--ink-1);
+}
+
+.mxp-finding .mx-chip {
+  min-width: 12rem;
+}
+
+.mxp-finding-claim {
+  min-width: 0;
+  font-size: 1.55rem;
+  color: var(--ink-2);
+}
+
+.mxp-none {
+  padding: 1.3rem 1.6rem;
+  font-family: var(--mono);
+  font-size: 1.15rem;
+  color: var(--ink-3);
+}
+
+.mxp-agents {
+  --mx-h: 13rem;
+  --mx-yw: 3rem;
+  --mx-rw: 2.6rem;
+}
+
+.mxp-table {
+  display: grid;
+  grid-template-columns:
+    minmax(14rem, 1fr) 13rem 17rem 12rem 19rem 9rem
+    minmax(30rem, 2.2fr) 2rem;
+  column-gap: 1.8rem;
+}
+
+.mxp-cols,
+.mxp-row,
+.mxp-row-btn {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+}
+
+.mxp-cols {
+  align-items: end;
+  padding: 0.9rem 1.6rem 0.6rem;
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  color: var(--ink-4);
+}
+
+.mxp-daycol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.mxp-daycol em {
+  font-style: normal;
+}
+
+.mxp-row {
+  border-bottom: 1px solid var(--rule);
+}
+
+.mxp-row-btn {
+  align-items: center;
+  padding: 1.15rem 1.6rem;
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 1.2rem;
+  color: var(--ink-2);
+  transition: background 0.14s;
+}
+
+.mxp-nums {
+  display: contents;
+}
+
+.mxp-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-width: 0;
+  font-family: var(--sans);
+  font-size: 1.9rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--ink-1);
+}
+
+.mxp-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mxp-row.tone-low .mxp-name,
+.mxp-row.tone-none .mxp-name {
+  color: var(--ink-2);
+}
+
+.mxp-num {
+  white-space: nowrap;
+}
+
+.mxp-num b {
+  font-size: 1.35rem;
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
+.mxp-num i {
+  font-style: normal;
+  color: var(--ink-4);
+}
+
+.mxp-chev {
+  font-size: 1.6rem;
+  text-align: center;
+  color: var(--ink-4);
+}
+
+.mxp-row.open .mxp-row-btn {
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.mxp-expand {
+  --mx-surface: #0a0d12;
+  --mx-h: 8.5rem;
+  grid-column: 1 / -1;
+  padding: 1.6rem 1.6rem 2rem;
+  border-top: 1px solid var(--rule);
+  background: #0a0d12;
+}
+
+.mxp-daykey {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.4rem 1.6rem;
+  padding: 0.9rem 1.6rem 0;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  color: var(--ink-4);
+}
+
+.mxp-daykey span {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  height: 1.2rem;
+  line-height: 1;
+}
+
+.mxp-daykey .mx-day-key {
+  flex: none;
+  width: 0.5rem;
+}
+
+@media (max-width: 600px) {
+  .mp-fleet {
+    min-height: 3.8rem;
+    font-size: 1.2rem;
+  }
+
+  .mx-util,
+  .mxp-agents {
+    --mx-h: 6.4rem;
+    --mx-yw: 2.5rem;
+    --mx-rw: 2.1rem;
+  }
+
+  .mx-util-head {
+    flex-wrap: wrap;
+  }
+
+  .mx-util-head .mx-status {
+    margin-left: auto;
+  }
+
+  .mx-range {
+    font-size: 1.3rem;
+  }
+
+  .mx-util-head .mx-range {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .mx-range button {
+    flex: 1;
+    min-height: 3.8rem;
+  }
+
+  .mx-verdict {
+    flex-direction: column;
+    gap: 0.8rem;
+  }
+
+  .mx-head {
+    flex-wrap: wrap;
+    row-gap: 0.2rem;
+    padding: 0;
+    font-size: 1.15rem;
+  }
+
+  .mx-name {
+    font-size: 1.1rem;
+  }
+
+  /* The readout stays in the strip header, clear of the finger; range stats give way. */
+  .mx-stat {
+    display: none;
+  }
+
+  .mx-scale,
+  .mx-marks,
+  .mx-axis-track {
+    font-size: 1rem;
+  }
+
+  .mx-marks .at-80,
+  .mx-axis-track span.minor {
+    display: none;
+  }
+
+  .mx-legend,
+  .mx-disk {
+    padding-left: 0;
+  }
+
+  .mx-legend {
+    font-size: 1.05rem;
+  }
+
+  .mx-disk,
+  .mx-more {
+    font-size: 1.2rem;
+  }
+
+  .mxp .link {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .mxp .link .mx-range {
+    flex: 1;
+  }
+
+  .mxp .clock {
+    display: none;
+  }
+
+  .mxp-title h1 {
+    font-size: 2.6rem;
+  }
+
+  .mxp-sec > h2 {
+    padding: 0 0.2rem 0.65rem;
+    font-size: 1.1rem;
+  }
+
+  .mxp-sec > h2 .hint {
+    display: none;
+  }
+
+  .mxp-finding {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 0.5rem 1rem;
+    padding: 1.2rem 0.2rem;
+  }
+
+  .mxp-mark {
+    grid-row: 1 / span 2;
+  }
+
+  .mxp-finding-name {
+    min-width: 0;
+    font-size: 1.8rem;
+  }
+
+  .mxp-finding .mx-chip {
+    min-width: 0;
+  }
+
+  .mxp-finding-claim {
+    grid-column: 2 / -1;
+    font-size: 1.4rem;
+  }
+
+  /* Rows collapse to cards: name and chip, the typical day, then the numbers. */
+  .mxp-table {
+    display: block;
+  }
+
+  .mxp-cols {
+    display: none;
+  }
+
+  .mxp-row {
+    display: block;
+  }
+
+  .mxp-row-btn {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "name verdict chev"
+      "day day day"
+      "nums nums nums";
+    gap: 0.9rem 1rem;
+    width: 100%;
+    padding: 1.4rem 0.2rem;
+    font-size: 1.2rem;
+  }
+
+  .mxp-name {
+    grid-area: name;
+  }
+
+  .mxp-verdict {
+    grid-area: verdict;
+  }
+
+  .mxp-daycell {
+    grid-area: day;
+  }
+
+  .mxp-nums {
+    grid-area: nums;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.4rem;
+  }
+
+  .mxp-num::before {
+    content: attr(data-label) " ";
+    color: var(--ink-4);
+  }
+
+  .mxp-chev {
+    grid-area: chev;
+    min-width: 2rem;
+    font-size: 2rem;
+  }
+
+  .mx-day {
+    height: 2.4rem;
+  }
+
+  .mxp-expand {
+    padding: 1.4rem 0.2rem 1.8rem;
+    background: none;
+  }
+
+  .mxp-daykey {
+    justify-content: flex-start;
+    padding: 1rem 0.2rem 0;
+    font-size: 1.05rem;
   }
 }

@@ -31,6 +31,10 @@ export const METRICS_RANGE_MS: Record<MetricsRange, number> = {
 export const SATURATED_PCT = 92;
 /** At or above this a resource counts as warm (the panel's amber threshold). */
 export const WARM_PCT = 80;
+/** A bucket (or typical-day hour) is saturated when this share of it was at/above SATURATED_PCT. */
+export const SATURATED_SHARE = 50;
+/** ...and warm from this share. */
+export const WARM_SHARE = 20;
 
 /**
  * One time bucket. Buckets with no samples (machine off, observer down, before recording) are
@@ -51,6 +55,11 @@ export interface MetricsPoint {
   gpuAvg: number | null;
   gpuMax: number | null;
   vramPctMax: number | null;
+  /** Share (0-100) of this bucket's samples at or above SATURATED_PCT, per resource. The rug
+   *  marks a bucket saturated at >= 50% and warm at >= 20% (same rule as the typical-day cells). */
+  cpuSatPct: number | null;
+  memSatPct: number | null;
+  gpuSatPct: number | null;
   workingAvg: number;
   workingMax: number;
   /** Agents waiting on the owner (Needs you + Your move). */
@@ -93,6 +102,8 @@ export interface MetricsSummary {
   gpuAvg: number | null;
   gpuMax: number | null;
   vramTotalMb: number | null;
+  /** Latest reported GPU model, if any (also when the machine is offline). */
+  gpuName: string | null;
   /** Agent-hours worked / spent waiting on the owner in range. */
   agentHours: number;
   waitingHours: number;
@@ -100,7 +111,8 @@ export interface MetricsSummary {
   workingPeak: number;
   diskFreeMinMb: number | null;
   diskFreeLatestMb: number | null;
-  /** Least-squares slope over the range; negative means filling up. Null with < 2 days of data. */
+  /** Least-squares slope over the last 7 days (whatever the range); negative means filling up.
+   *  Null with < 2 days of disk readings. */
   diskTrendMbPerDay: number | null;
   /** First sample ever recorded for this machine (epoch ms), null if none yet. */
   recordingSince: number | null;

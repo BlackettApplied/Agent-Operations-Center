@@ -1,7 +1,8 @@
-import type { Machine } from "@aoc/protocol";
+import type { Machine, MetricsRange } from "@aoc/protocol";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { BeaconIcon } from "./components/Icons";
 import { LoginPage } from "./components/LoginPage";
+import { MetricsPage } from "./components/MetricsPage";
 import { PendingPage } from "./components/PendingPage";
 import { Wall } from "./components/Wall";
 import {
@@ -14,11 +15,16 @@ import { useNeedsYouChime } from "./hooks/useNeedsYouChime";
 import { useTabStatus } from "./hooks/useTabStatus";
 import { useWallStream } from "./hooks/useWallStream";
 
-type Route = "wall" | "pending";
+type Route = "wall" | "pending" | "metrics";
+
+const ROUTE_PATH: Record<Route, string> = { wall: "/", pending: "/pending", metrics: "/metrics" };
 type AuthState = "checking" | "authenticated" | "unauthenticated" | "error";
 
 function parseRoute(pathname: string): Route {
-  return pathname.replace(/\/+$/, "") === "/pending" ? "pending" : "wall";
+  const path = pathname.replace(/\/+$/, "");
+  if (path === "/pending") return "pending";
+  if (path === "/metrics") return "metrics";
+  return "wall";
 }
 
 export function App() {
@@ -54,20 +60,36 @@ export function App() {
     void checkAuth();
   }, [fixture, checkAuth]);
 
-  const navigate = useCallback((nextRoute: Route, nextFixture?: FixtureName | null) => {
-    const url = new URL(window.location.href);
-    url.pathname = nextRoute === "pending" ? "/pending" : "/";
-    if (nextFixture !== undefined) {
-      if (nextFixture === null) {
-        url.searchParams.delete("fixture");
-      } else {
-        url.searchParams.set("fixture", nextFixture);
+  const navigate = useCallback(
+    (
+      nextRoute: Route,
+      nextFixture?: FixtureName | null,
+      metricsLink?: { machineId?: string; range?: MetricsRange },
+    ) => {
+      const url = new URL(window.location.href);
+      url.pathname = ROUTE_PATH[nextRoute];
+      // `machine` and `range` are the metrics page's deep link; they do not follow you elsewhere.
+      if (nextRoute === "metrics" || parseRoute(window.location.pathname) === "metrics") {
+        url.searchParams.delete("machine");
+        url.searchParams.delete("range");
       }
-      setFixture(nextFixture);
-    }
-    window.history.pushState(null, "", url.toString());
-    setRoute(nextRoute);
-  }, []);
+      if (nextRoute === "metrics") {
+        if (metricsLink?.machineId) url.searchParams.set("machine", metricsLink.machineId);
+        if (metricsLink?.range) url.searchParams.set("range", metricsLink.range);
+      }
+      if (nextFixture !== undefined) {
+        if (nextFixture === null) {
+          url.searchParams.delete("fixture");
+        } else {
+          url.searchParams.set("fixture", nextFixture);
+        }
+        setFixture(nextFixture);
+      }
+      window.history.pushState(null, "", url.toString());
+      setRoute(nextRoute);
+    },
+    [],
+  );
 
   const selectFixture = useCallback(
     (next: FixtureName) => {
@@ -109,14 +131,21 @@ export function App() {
   const showingPending =
     !showingLogin &&
     (fixture === "pending" || (!fixture && authState === "authenticated" && route === "pending"));
+  const showingMetrics =
+    !showingLogin &&
+    !showingPending &&
+    route === "metrics" &&
+    (isWallFixture(fixture) || (!fixture && authState === "authenticated"));
   const showingWall =
     !showingLogin &&
     !showingPending &&
+    !showingMetrics &&
     (isWallFixture(fixture) || (!fixture && authState === "authenticated" && route === "wall"));
 
   const wallFixture = isWallFixture(fixture) ? fixture : null;
   const stream = useWallStream(wallFixture, {
-    enabled: showingWall,
+    // The metrics page reads live values and machine names from the same stream.
+    enabled: showingWall || showingMetrics,
     onUnauthorized: handleUnauthorized,
   });
 
@@ -191,6 +220,18 @@ export function App() {
     );
   }
 
+  if (showingMetrics) {
+    return (
+      <MetricsPage
+        fixtureMode={Boolean(fixture)}
+        machineById={machineById}
+        boardNow={stream.boardNow}
+        onBackToWall={() => navigate("wall")}
+        onUnauthorized={handleUnauthorized}
+      />
+    );
+  }
+
   return (
     <Wall
       snapshot={stream.snapshot}
@@ -209,6 +250,7 @@ export function App() {
           navigate("pending");
         }
       }}
+      onOpenMetrics={(machineId, range) => navigate("metrics", undefined, { machineId, range })}
       activeFixture={fixture}
       onSelectFixture={fixture ? selectFixture : undefined}
       onPatchMachine={stream.patchMachine}

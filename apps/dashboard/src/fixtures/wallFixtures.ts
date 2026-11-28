@@ -8,6 +8,7 @@ import type {
   SessionRow,
   WallSnapshot,
 } from "@aoc/protocol";
+import { createMetricsFixtureMachines } from "./metricsFixtures";
 
 export type WallFixtureName =
   | "calm"
@@ -18,7 +19,8 @@ export type WallFixtureName =
   | "phone"
   | "dropped"
   | "missing"
-  | "overflow";
+  | "overflow"
+  | "metrics";
 export type FixtureName = WallFixtureName | "pending" | "login";
 
 export const DEMO_FIXTURES: ReadonlyArray<{ id: FixtureName; keyNum: string; label: string }> = [
@@ -31,6 +33,7 @@ export const DEMO_FIXTURES: ReadonlyArray<{ id: FixtureName; keyNum: string; lab
   { id: "missing", keyNum: "7", label: "Missing" },
   { id: "dropped", keyNum: "8", label: "Dropped" },
   { id: "pending", keyNum: "9", label: "Pending" },
+  { id: "metrics", keyNum: "0", label: "Metrics" },
 ];
 
 export function isWallFixture(name: FixtureName | null): name is WallFixtureName {
@@ -43,7 +46,8 @@ export function isWallFixture(name: FixtureName | null): name is WallFixtureName
     name === "phone" ||
     name === "dropped" ||
     name === "missing" ||
-    name === "overflow"
+    name === "overflow" ||
+    name === "metrics"
   );
 }
 
@@ -59,6 +63,7 @@ export function parseFixtureParam(search: string): FixtureName | null {
     raw === "dropped" ||
     raw === "missing" ||
     raw === "overflow" ||
+    raw === "metrics" ||
     raw === "pending" ||
     raw === "login"
   ) {
@@ -118,6 +123,13 @@ function baseMachines(ago: (s: number) => number): Machine[] {
         memUsedMb: 28_672,
         memTotalMb: 65_536,
         diskFreeMb: 219_136,
+        coreMaxPct: 86,
+        swapUsedMb: 2_150,
+        swapTotalMb: 16_384,
+        gpuPct: 71,
+        vramUsedMb: 11469,
+        vramTotalMb: 16_384,
+        gpuName: "NVIDIA GeForce RTX 4080",
         at: ago(4),
       },
       coverage: [
@@ -151,6 +163,13 @@ function baseMachines(ago: (s: number) => number): Machine[] {
         memUsedMb: 36_864,
         memTotalMb: 131_072,
         diskFreeMb: 962_560,
+        coreMaxPct: 58,
+        swapUsedMb: 0,
+        swapTotalMb: 32_768,
+        gpuPct: 6,
+        vramUsedMb: 1843,
+        vramTotalMb: 24_576,
+        gpuName: "NVIDIA GeForce RTX 3090",
         at: ago(6),
       },
       coverage: [
@@ -184,6 +203,13 @@ function baseMachines(ago: (s: number) => number): Machine[] {
         memUsedMb: 18_432,
         memTotalMb: 36_864,
         diskFreeMb: 147_456,
+        coreMaxPct: 49,
+        swapUsedMb: 0,
+        swapTotalMb: 0,
+        gpuPct: null,
+        vramUsedMb: null,
+        vramTotalMb: null,
+        gpuName: null,
         at: ago(3),
       },
       coverage: [
@@ -217,6 +243,13 @@ function baseMachines(ago: (s: number) => number): Machine[] {
         memUsedMb: 21_504,
         memTotalMb: 32_768,
         diskFreeMb: 114_688,
+        coreMaxPct: 100,
+        swapUsedMb: 7_578,
+        swapTotalMb: 9_216,
+        gpuPct: null,
+        vramUsedMb: null,
+        vramTotalMb: null,
+        gpuName: null,
         at: ago(5),
       },
       coverage: [
@@ -250,6 +283,13 @@ function baseMachines(ago: (s: number) => number): Machine[] {
         memUsedMb: 10_240,
         memTotalMb: 24_576,
         diskFreeMb: 90_112,
+        coreMaxPct: 41,
+        swapUsedMb: 410,
+        swapTotalMb: 2_048,
+        gpuPct: null,
+        vramUsedMb: null,
+        vramTotalMb: null,
+        gpuName: null,
         at: ago(4),
       },
       coverage: [
@@ -1169,6 +1209,13 @@ function buildMachines(now: number): WallSnapshot {
         memUsedMb: 42_188,
         memTotalMb: 65_536,
         diskFreeMb: 188_416,
+        coreMaxPct: 100,
+        swapUsedMb: 2_150,
+        swapTotalMb: 16_384,
+        gpuPct: 71,
+        vramUsedMb: 11469,
+        vramTotalMb: 16_384,
+        gpuName: "NVIDIA GeForce RTX 4080",
         at: ago(3),
       },
       coverage: [
@@ -1190,6 +1237,13 @@ function buildMachines(now: number): WallSnapshot {
         memUsedMb: 20_275,
         memTotalMb: 131_072,
         diskFreeMb: 1_258_291,
+        coreMaxPct: 51,
+        swapUsedMb: 0,
+        swapTotalMb: 32_768,
+        gpuPct: 6,
+        vramUsedMb: 1843,
+        vramTotalMb: 24_576,
+        gpuName: "NVIDIA GeForce RTX 3090",
         at: ago(5),
       },
       coverage: [
@@ -1211,6 +1265,13 @@ function buildMachines(now: number): WallSnapshot {
         memUsedMb: 27_648,
         memTotalMb: 32_768,
         diskFreeMb: 46_080,
+        coreMaxPct: 100,
+        swapUsedMb: 7_578,
+        swapTotalMb: 9_216,
+        gpuPct: null,
+        vramUsedMb: null,
+        vramTotalMb: null,
+        gpuName: null,
         at: ago(3),
       },
       coverage: [
@@ -1232,6 +1293,13 @@ function buildMachines(now: number): WallSnapshot {
         memUsedMb: 9_625,
         memTotalMb: 24_576,
         diskFreeMb: 90_112,
+        coreMaxPct: 39,
+        swapUsedMb: 410,
+        swapTotalMb: 2_048,
+        gpuPct: null,
+        vramUsedMb: null,
+        vramTotalMb: null,
+        gpuName: null,
         at: ago(4),
       },
       coverage: [
@@ -1535,6 +1603,16 @@ function buildPhone(now: number): WallSnapshot {
   };
 }
 
+/** The calm wall on the fleet whose utilization history `metricsFixtures` generates. */
+function buildMetrics(now: number): WallSnapshot {
+  return {
+    ...buildCalm(now),
+    streamId: "st_fixture_metrics",
+    seq: 5100,
+    machines: createMetricsFixtureMachines(now),
+  };
+}
+
 export function createFixtureBundle(name: WallFixtureName, now = Date.now()): FixtureBundle {
   switch (name) {
     case "calm":
@@ -1604,6 +1682,14 @@ export function createFixtureBundle(name: WallFixtureName, now = Date.now()): Fi
     case "overflow":
       return {
         snapshot: buildOverflow(now),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
+    case "metrics":
+      return {
+        snapshot: buildMetrics(now),
         streamStatus: "live",
         lastMessageAt: now - 1000,
         droppedAt: null,

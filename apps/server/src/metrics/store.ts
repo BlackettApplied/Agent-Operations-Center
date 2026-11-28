@@ -16,7 +16,9 @@ import {
   METRICS_RANGE_MS,
   METRICS_RANGE_STEP_SEC,
   SATURATED_PCT,
+  SATURATED_SHARE,
   WARM_PCT,
+  WARM_SHARE,
   type FleetAgentsPoint,
   type FleetMachineMetrics,
   type FleetMetrics,
@@ -324,6 +326,7 @@ async function queryPoints(ex: Exec, machineId: string, fromIso: string, toIso: 
       sum(mem_n) AS mem_n, sum(mem_pct_sum) AS mem_pct_sum, max(mem_pct_max) AS mem_pct_max,
       max(swap_used_max_mb) AS swap_used_max_mb,
       sum(gpu_n) AS gpu_n, sum(gpu_sum) AS gpu_sum, max(gpu_max) AS gpu_max, max(vram_pct_max) AS vram_pct_max,
+      sum(cpu_sat) AS cpu_sat, sum(mem_sat) AS mem_sat, sum(gpu_sat) AS gpu_sat,
       sum(working_sum) AS working_sum, max(working_max) AS working_max,
       sum(waiting_sum) AS waiting_sum, max(waiting_max) AS waiting_max
     FROM machine_metric_minutes
@@ -348,6 +351,9 @@ async function queryPoints(ex: Exec, machineId: string, fromIso: string, toIso: 
       gpuAvg: gpuN > 0 ? round1(num0(r.gpu_sum) / gpuN) : null,
       gpuMax: round1(num(r.gpu_max)),
       vramPctMax: round1(num(r.vram_pct_max)),
+      cpuSatPct: round1(share(num0(r.cpu_sat), cpuN)),
+      memSatPct: round1(share(num0(r.mem_sat), memN)),
+      gpuSatPct: round1(share(num0(r.gpu_sat), gpuN)),
       workingAvg: samples > 0 ? round1(num0(r.working_sum) / samples)! : 0,
       workingMax: num0(r.working_max),
       waitingAvg: samples > 0 ? round1(num0(r.waiting_sum) / samples)! : 0,
@@ -377,15 +383,43 @@ async function querySummaryRows(ex: Exec, machineId: string | null, fromIso: str
       max(vram_total_mb) AS vram_total_mb,
       min(disk_free_min_mb) AS disk_free_min_mb,
       (array_agg(disk_free_last_mb ORDER BY bucket_at DESC) FILTER (WHERE disk_free_last_mb IS NOT NULL))[1] AS disk_free_latest_mb,
-      regr_slope(disk_free_last_mb, extract(epoch FROM bucket_at)) AS disk_slope,
-      extract(epoch FROM max(bucket_at) FILTER (WHERE disk_free_last_mb IS NOT NULL)
-                       - min(bucket_at) FILTER (WHERE disk_free_last_mb IS NOT NULL)) AS disk_span_sec
+      NULL AS _end
     FROM machine_metric_minutes
     WHERE ${machineFilter(machineId)}
       AND bucket_at >= ${fromIso}::timestamptz AND bucket_at < ${toIso}::timestamptz
     GROUP BY machine_id
   `);
   return new Map(rs.map((r) => [String(r.machine_id), r]));
+}
+
+/** Disk-fill trend per machine over the last 7 days, whatever range is being viewed. */
+async function queryDiskTrend(ex: Exec, machineId: string | null): Promise<Map<string, number>> {
+  const rs = await rows(ex, sql`
+    SELECT machine_id,
+      regr_slope(disk_free_last_mb, extract(epoch FROM bucket_at)) AS slope,
+      extract(epoch FROM max(bucket_at) - min(bucket_at)) AS span_sec
+    FROM machine_metric_minutes
+    WHERE ${machineFilter(machineId)}
+      AND disk_free_last_mb IS NOT NULL
+      AND bucket_at >= now() - interval '7 days'
+    GROUP BY machine_id
+  `);
+  const out = new Map<string, number>();
+  for (const r of rs) {
+    const slope = num(r.slope);
+    if (slope !== null && num0(r.span_sec) >= 2 * 86400) out.set(String(r.machine_id), Math.round(slope * 86400));
+  }
+  return out;
+}
+
+/** Latest reported GPU model per machine (from its last snapshot). */
+async function queryGpuNames(ex: Exec, machineId: string | null): Promise<Map<string, string>> {
+  const rs = await rows(ex, sql`
+    SELECT id AS machine_id, latest_snapshot -> 'metrics' ->> 'gpu_name' AS gpu_name FROM machines
+    WHERE latest_snapshot -> 'metrics' ->> 'gpu_name' IS NOT NULL
+      AND ${machineId === null ? sql`TRUE` : sql`id = ${machineId}::uuid`}
+  `);
+  return new Map(rs.map((r) => [String(r.machine_id), String(r.gpu_name).trim().slice(0, 80)]));
 }
 
 async function queryRecordingSince(ex: Exec, machineId: string | null): Promise<Map<string, number>> {
@@ -424,7 +458,7 @@ async function queryHours(ex: Exec, machineId: string | null, fromIso: string, t
     );
     const busyPct = samples > 0 ? (busy / samples) * 100 : 0;
     const state: HourCell["state"] =
-      samples === 0 ? "off" : busyPct < 10 ? "idle" : sat >= 50 ? "saturated" : sat >= 20 ? "warm" : "busy";
+      samples === 0 ? "off" : busyPct < 10 ? "idle" : sat >= SATURATED_SHARE ? "saturated" : sat >= WARM_SHARE ? "warm" : "busy";
     out.get(id)![num0(r.hour)] = { hour: num0(r.hour), state, busyPct: Math.round(busyPct), satPct: Math.round(sat) };
   }
   return out;
@@ -460,7 +494,13 @@ interface Measured {
   satN: number;
 }
 
-function summarize(r: Row | undefined, recordingSince: number | null): MetricsSummary {
+interface Extras {
+  recordingSince: number | null;
+  diskTrendMbPerDay: number | null;
+  gpuName: string | null;
+}
+
+function summarize(r: Row | undefined, x: Extras): MetricsSummary {
   const samples = num0(r?.samples);
   const busySamples = num0(r?.busy_samples);
   const onlineHours = sampleHours(samples);
@@ -477,8 +517,6 @@ function summarize(r: Row | undefined, recordingSince: number | null): MetricsSu
   const cpuWarm = share(num0(r?.busy_cpu_warm), cpu.n);
   const memTotalMb = num(r?.mem_total_mb);
   const swapUsedMaxMb = num(r?.swap_used_max_mb);
-  const diskSpanDays = num0(r?.disk_span_sec) / 86400;
-  const slope = num(r?.disk_slope);
 
   const evidence = (m: Measured) =>
     `${m.what} at or above ${SATURATED_PCT}% for ${Math.round(m.sat!)}% of busy time (${hrs(sampleHours(m.satN))} of ${hrs(sampleHours(m.n))} busy h)`;
@@ -486,12 +524,13 @@ function summarize(r: Row | undefined, recordingSince: number | null): MetricsSu
 
   let verdict: MetricsVerdict;
   let sentence: string;
-  if (samples === 0 || busyHours < COLLECTING_BUSY_HOURS) {
+  const busyShare = samples > 0 ? busySamples / samples : 0;
+  if (samples === 0 || onlineHours < COLLECTING_BUSY_HOURS) {
     verdict = "collecting";
     sentence =
       samples === 0
         ? "No history in this range yet"
-        : `Collecting: ${hrs(busyHours)} of ${COLLECTING_BUSY_HOURS} busy hours needed`;
+        : `${hrs(onlineHours)} of ${COLLECTING_BUSY_HOURS} observed hours so far`;
   } else if (bound && bound.sat! >= 50) {
     verdict = bound.what === "GPU" ? "gpu_bound" : "cpu_bound";
     sentence = evidence(bound);
@@ -503,9 +542,12 @@ function summarize(r: Row | undefined, recordingSince: number | null): MetricsSu
     const memScore = enough(mem) ? mem.sat! / 25 : 0;
     const boundScore = bound ? bound.sat! / 50 : 0;
     sentence = evidence(memScore > boundScore ? mem : bound!);
-  } else if (busySamples / samples < 0.1) {
+  } else if (busyShare < 0.1) {
     verdict = "underused";
-    sentence = `Agents working ${Math.round((busySamples / samples) * 100)}% of observed time (${hrs(busyHours)} of ${hrs(onlineHours)} h)`;
+    sentence = `Agents working ${Math.round(busyShare * 100)}% of observed time (${hrs(busyHours)} of ${hrs(onlineHours)} h)`;
+  } else if (busyHours < COLLECTING_BUSY_HOURS) {
+    verdict = "collecting";
+    sentence = `${hrs(busyHours)} of ${COLLECTING_BUSY_HOURS} busy hours needed for a verdict`;
   } else {
     verdict = "headroom";
     sentence = `CPU at or above ${SATURATED_PCT}% for ${Math.round(cpu.sat ?? 0)}% of busy time · RAM peak ${Math.round(num0(r?.mem_pct_max))}%`;
@@ -535,14 +577,15 @@ function summarize(r: Row | undefined, recordingSince: number | null): MetricsSu
     gpuAvg: gpuN > 0 ? round1(num0(r?.gpu_sum) / gpuN) : null,
     gpuMax: round1(num(r?.gpu_max)),
     vramTotalMb: num(r?.vram_total_mb),
+    gpuName: x.gpuName,
     agentHours: round1(sampleHours(num0(r?.working_sum)))!,
     waitingHours: round1(sampleHours(num0(r?.waiting_sum)))!,
     workingAvg: round1(samples > 0 ? num0(r?.working_sum) / samples : 0)!,
     workingPeak: num0(r?.working_peak),
     diskFreeMinMb: num(r?.disk_free_min_mb),
     diskFreeLatestMb: num(r?.disk_free_latest_mb),
-    diskTrendMbPerDay: diskSpanDays >= 2 && slope !== null ? Math.round(slope * 86400) : null,
-    recordingSince,
+    diskTrendMbPerDay: x.diskTrendMbPerDay,
+    recordingSince: x.recordingSince,
   };
 }
 
@@ -558,13 +601,19 @@ export async function machineHistory(machineId: string, range: MetricsRange, tz:
     const summaries = await querySummaryRows(tx, machineId, w.fromIso, w.toIso);
     const since = await queryRecordingSince(tx, machineId);
     const hours = await queryHours(tx, machineId, w.fromIso, w.toIso, tz);
+    const disk = await queryDiskTrend(tx, machineId);
+    const gpuNames = await queryGpuNames(tx, machineId);
     return {
       machineId,
       range,
       stepSec: w.stepSec,
       from: w.from,
       to: w.to,
-      summary: summarize(summaries.get(machineId), since.get(machineId) ?? null),
+      summary: summarize(summaries.get(machineId), {
+        recordingSince: since.get(machineId) ?? null,
+        diskTrendMbPerDay: disk.get(machineId) ?? null,
+        gpuName: gpuNames.get(machineId) ?? null,
+      }),
       points,
       hours: hours.get(machineId) ?? emptyHours(),
     };
@@ -593,6 +642,8 @@ export async function fleetMetrics(range: MetricsRange, tz: string): Promise<Fle
     const summaries = await querySummaryRows(tx, null, w.fromIso, w.toIso);
     const since = await queryRecordingSince(tx, null);
     const hours = await queryHours(tx, null, w.fromIso, w.toIso, tz);
+    const disk = await queryDiskTrend(tx, null);
+    const gpuNames = await queryGpuNames(tx, null);
     const agentRows = await rows(tx, sql`
       SELECT
         date_bin(make_interval(secs => ${w.stepSec}), bucket_at, ${BIN_ORIGIN}) AS t,
@@ -607,7 +658,11 @@ export async function fleetMetrics(range: MetricsRange, tz: string): Promise<Fle
     const list: FleetMachineMetrics[] = wall.machines.map((m) => ({
       machineId: m.machineId,
       name: m.name,
-      summary: summarize(summaries.get(m.machineId), since.get(m.machineId) ?? null),
+      summary: summarize(summaries.get(m.machineId), {
+        recordingSince: since.get(m.machineId) ?? null,
+        diskTrendMbPerDay: disk.get(m.machineId) ?? null,
+        gpuName: gpuNames.get(m.machineId) ?? null,
+      }),
       hours: hours.get(m.machineId) ?? emptyHours(),
     }));
     list.sort(
