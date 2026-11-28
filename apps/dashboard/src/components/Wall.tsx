@@ -1,14 +1,16 @@
-import type { AttentionItem, Machine, WallSnapshot } from "@aoc/protocol";
-import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
+import type { AttentionItem, Machine, SessionRow, WallSnapshot } from "@aoc/protocol";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
-import type { StreamStatus } from "../hooks/useWallStream";
+import type { MachineLocalPatch, StreamStatus } from "../hooks/useWallStream";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import {
   BeaconIcon,
   EyeOffIcon,
+  FinishedIcon,
   IdleIcon,
   LastKnownIcon,
+  MachineIcon,
   MachineOffIcon,
   OkIcon,
   PendingMachineIcon,
@@ -19,6 +21,7 @@ import {
   WarnIcon,
   WorkingIcon,
 } from "./Icons";
+import { MachinePanel, MachineStrip } from "./MachinePanel";
 import {
   ConfBadge,
   HeartbeatRail,
@@ -107,6 +110,8 @@ export interface WallProps {
   onOpenPending: () => void;
   activeFixture: FixtureName | null;
   onSelectFixture?: (name: FixtureName) => void;
+  onPatchMachine: (machineId: string, patch: MachineLocalPatch) => void;
+  onUnauthorized: () => void;
 }
 
 export function Wall({
@@ -122,8 +127,36 @@ export function Wall({
   onOpenPending,
   activeFixture,
   onSelectFixture,
+  onPatchMachine,
+  onUnauthorized,
 }: WallProps) {
   const boardRef = useRef<HTMLElement | null>(null);
+  const [selectedMachineId, setSelectedMachineId] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const explicit = params.get("machine");
+    if (explicit) return explicit;
+    if (params.get("panel") === "machines" || activeFixture === "machines") {
+      return "m-desk";
+    }
+    return null;
+  });
+
+  // Sync panel default when switching between demo fixtures
+  useEffect(() => {
+    if (activeFixture === "machines") {
+      setSelectedMachineId((prev) => prev ?? snapshot?.machines[0]?.machineId ?? "m-desk");
+    } else if (activeFixture) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("panel") !== "machines" && !params.get("machine")) {
+        setSelectedMachineId(null);
+      }
+    }
+  }, [activeFixture, snapshot?.machines]);
+
+  const sessionById = useMemo<Record<string, SessionRow>>(() => {
+    if (!snapshot) return {};
+    return Object.fromEntries(snapshot.sessions.map((s) => [s.sessionId, s]));
+  }, [snapshot]);
 
   const { ny, ym } = snapshot
     ? selectRepresentativeAttention(snapshot.attention)
@@ -140,6 +173,9 @@ export function Wall({
   const idle = snapshot
     ? snapshot.sessions.filter((s) => s.state === "idle" && s.freshness === "live")
     : [];
+  const finished = snapshot
+    ? snapshot.sessions.filter((s) => s.state === "finished" && s.freshness === "live")
+    : [];
   const lastKnown = snapshot
     ? snapshot.sessions.filter((s) => s.freshness === "last_known")
     : [];
@@ -149,12 +185,12 @@ export function Wall({
 
   const visualState = deriveVisualState(snapshot, status, liveMachineAttention.length > 0);
 
-  // Density stepping: d0 comfortable -> d1 compact -> d2 drop plain Working & Idle evidence ->
-  // d3 drop Your move evidence -> d4 fold Working & Idle rows into compact count summaries.
-  // Needs you rows are never reduced.
-  const hasFoldableRows = working.length > 0 || idle.length > 0;
+  // Density stepping on desktop (>600px): d0 comfortable -> d1 compact -> d2 drop plain Working & Idle
+  // evidence -> d3 drop Your move evidence -> d4 fold Working, Idle & Finished rows into count summaries.
+  // Needs you rows are never reduced. On phone (<=600px) the board scrolls vertically in a single column.
+  const hasFoldableRows = working.length > 0 || idle.length > 0 || finished.length > 0;
   const layoutKey = snapshot
-    ? `${visualState}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}`
+    ? `${visualState}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}`
     : `empty:${status}`;
 
   useLayoutEffect(() => {
@@ -163,6 +199,10 @@ export function Wall({
 
     const fit = () => {
       el.classList.remove("d1", "d2", "d3", "d4");
+      if (window.innerWidth <= 600) {
+        el.dataset.density = "mobile";
+        return;
+      }
       const steps: Array<"d1" | "d2" | "d3" | "d4"> = hasFoldableRows
         ? ["d1", "d2", "d3", "d4"]
         : ["d1", "d2", "d3"];
@@ -184,6 +224,16 @@ export function Wall({
       window.removeEventListener("resize", fit);
     };
   }, [layoutKey, hasFoldableRows]);
+
+  const openMachinePanel = (machineId?: string) => {
+    if (!snapshot || snapshot.machines.length === 0) return;
+    if (machineId) {
+      setSelectedMachineId(machineId);
+      return;
+    }
+    const preferred = missing[0]?.machineId ?? snapshot.machines[0].machineId;
+    setSelectedMachineId(preferred);
+  };
 
   const getMachine = (id: string): Machine => machineById[id] ?? FALLBACK_MACHINE(id, boardNow);
 
@@ -428,6 +478,22 @@ export function Wall({
               <b>AOC</b>
               <span>Agent Operations Center</span>
             </div>
+            {snapshot && snapshot.machines.length > 0 && (
+              <button
+                type="button"
+                className={`machines-pill${missing.length > 0 ? " has-missing" : ""}`}
+                onClick={() => openMachinePanel()}
+                aria-expanded={selectedMachineId !== null}
+                title="Open machine metrics, coverage, and RustDesk settings"
+              >
+                <MachineIcon />
+                <span>
+                  {missing.length > 0
+                    ? `${snapshot.machines.length - missing.length}/${snapshot.machines.length} machines`
+                    : `${snapshot.machines.length} ${snapshot.machines.length === 1 ? "machine" : "machines"}`}
+                </span>
+              </button>
+            )}
             {pendingCount > 0 && (
               <a
                 href={activeFixture ? "/pending?fixture=pending" : "/pending"}
@@ -438,9 +504,10 @@ export function Wall({
                 }}
               >
                 <PendingMachineIcon />
-                <span>
+                <span className="pending-full">
                   {`${pendingCount} ${pendingCount === 1 ? "machine" : "machines"} waiting for approval`}
                 </span>
+                <span className="pending-short">{`${pendingCount} pending`}</span>
               </a>
             )}
           </div>
@@ -519,7 +586,13 @@ export function Wall({
               icon={<MachineOffIcon />}
               label="Machine missing"
               count={`${h.machinesMissing} of ${h.machinesTotal}`}
-              extra={<HeartbeatRail machines={snapshot.machines} boardNow={boardNow} />}
+              extra={
+                <HeartbeatRail
+                  machines={snapshot.machines}
+                  boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
+                />
+              }
             >
               {missing.map((m) => (
                 <MachineMissingRow
@@ -527,6 +600,7 @@ export function Wall({
                   machine={m}
                   sessionCount={m.sessionCount}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
             </TierSection>
@@ -545,7 +619,9 @@ export function Wall({
                   key={item.id}
                   item={item}
                   machine={getMachine(item.machineId)}
+                  session={sessionById[item.sessionId]}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
               {liveMachineAttention.map((item) => (
@@ -554,6 +630,7 @@ export function Wall({
                   item={item}
                   machine={getMachine(item.machineId)}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
             </TierSection>
@@ -572,7 +649,9 @@ export function Wall({
                   key={item.id}
                   item={item}
                   machine={getMachine(item.machineId)}
+                  session={sessionById[item.sessionId]}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
             </TierSection>
@@ -593,6 +672,7 @@ export function Wall({
                   machine={getMachine(s.machineId)}
                   gap={undefined}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
               <div className="wk-folded" aria-label="Working sessions folded summary">
@@ -626,11 +706,40 @@ export function Wall({
                   machine={getMachine(s.machineId)}
                   gap={undefined}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
               <div className="idle-folded" aria-label="Idle sessions folded summary">
                 <b>
                   {`${h.idleCount} ${h.idleCount === 1 ? "agent" : "agents"} idle`}
+                </b>
+                <span className="sepdot">·</span>
+                <span>folded to fit the wall</span>
+              </div>
+            </TierSection>
+          )}
+
+          {h && finished.length > 0 && (
+            <TierSection
+              className="t-fin"
+              icon={<FinishedIcon />}
+              label="Finished"
+              count={finished.length}
+              hint="headless runs, shown for 10 min"
+            >
+              {finished.map((s) => (
+                <SessionRowView
+                  key={s.sessionId}
+                  session={s}
+                  machine={getMachine(s.machineId)}
+                  gap={undefined}
+                  boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
+                />
+              ))}
+              <div className="fin-folded" aria-label="Finished headless sessions folded summary">
+                <b>
+                  {`${finished.length} ${finished.length === 1 ? "headless run" : "headless runs"} finished`}
                 </b>
                 <span className="sepdot">·</span>
                 <span>folded to fit the wall</span>
@@ -652,6 +761,7 @@ export function Wall({
                   item={item}
                   machine={getMachine(item.machineId)}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
               {lastKnown.map((s) => (
@@ -661,6 +771,7 @@ export function Wall({
                   machine={getMachine(s.machineId)}
                   gap={undefined}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
             </TierSection>
@@ -681,11 +792,21 @@ export function Wall({
                   machine={getMachine(s.machineId)}
                   gap={snapshot?.coverage.find((c) => c.sessionId === s.sessionId)}
                   boardNow={boardNow}
+                  onSelectMachine={openMachinePanel}
                 />
               ))}
             </TierSection>
           )}
         </main>
+
+        {snapshot && snapshot.machines.length > 0 && (
+          <MachineStrip
+            machines={snapshot.machines}
+            boardNow={boardNow}
+            selectedMachineId={selectedMachineId}
+            onSelectMachine={(id) => setSelectedMachineId(id)}
+          />
+        )}
 
         <footer className="foot">
           <div className="cov">{renderCoverage()}</div>
@@ -715,6 +836,19 @@ export function Wall({
           )}
         </footer>
       </div>
+
+      {snapshot && selectedMachineId !== null && snapshot.machines.length > 0 && (
+        <MachinePanel
+          machines={snapshot.machines}
+          selectedMachineId={selectedMachineId}
+          boardNow={boardNow}
+          fixtureMode={Boolean(activeFixture)}
+          onSelectMachine={(id) => setSelectedMachineId(id)}
+          onClose={() => setSelectedMachineId(null)}
+          onMachinePatched={onPatchMachine}
+          onUnauthorized={onUnauthorized}
+        />
+      )}
     </div>
   );
 }

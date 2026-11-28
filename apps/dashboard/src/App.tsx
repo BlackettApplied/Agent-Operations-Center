@@ -211,6 +211,8 @@ export function App() {
       }}
       activeFixture={fixture}
       onSelectFixture={fixture ? selectFixture : undefined}
+      onPatchMachine={stream.patchMachine}
+      onUnauthorized={handleUnauthorized}
     />
   );
 }

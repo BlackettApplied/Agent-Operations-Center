@@ -2,6 +2,7 @@ import type {
   AttentionItem,
   CoverageGap,
   Evidence,
+  HostApp,
   Machine,
   MachineAttentionItem,
   SessionRow,
@@ -10,8 +11,10 @@ import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   fmtAge,
   fmtClock,
+  fmtFinishedAgo,
   fmtPrecise,
   fmtRustdeskId,
+  formatHostApp,
   formatMetaLine,
   isValidRustdeskId,
   OS_LABEL,
@@ -24,6 +27,7 @@ import {
   CopyIcon,
   CrossIcon,
   EyeOffIcon,
+  FinishedIcon,
   IdleIcon,
   InferredIcon,
   LastKnownIcon,
@@ -120,12 +124,12 @@ function EvidenceList({
   );
 }
 
-function ConnectButton({
+export function ConnectButton({
   machine,
   kind,
 }: {
   machine: Machine;
-  kind: "solid" | "ghost" | "mini";
+  kind: "solid" | "ghost" | "mini" | "panel";
 }) {
   if (!isValidRustdeskId(machine.rustdeskId)) return null;
   const formatted = fmtRustdeskId(machine.rustdeskId);
@@ -142,7 +146,13 @@ function ConnectButton({
   );
 }
 
-function CopyRustdeskButton({ machine }: { machine: Machine }) {
+export function CopyRustdeskButton({
+  machine,
+  compact = false,
+}: {
+  machine: Machine;
+  compact?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -163,15 +173,81 @@ function CopyRustdeskButton({ machine }: { machine: Machine }) {
   };
 
   return (
-    <button type="button" className="rdid" onClick={handleCopy} title="Copy RustDesk ID">
+    <button
+      type="button"
+      className={`rdid${compact ? " compact" : ""}`}
+      onClick={handleCopy}
+      title={`Copy RustDesk ID (${fmtRustdeskId(id)})`}
+      aria-label={`Copy RustDesk ID for ${machine.name}`}
+    >
       {copied ? (
-        "Copied ID"
+        compact ? (
+          "Copied"
+        ) : (
+          "Copied ID"
+        )
+      ) : compact ? (
+        <>
+          <CopyIcon />
+          <span className="rdid-num">{fmtRustdeskId(id)}</span>
+        </>
       ) : (
         <>
           {`RustDesk ${fmtRustdeskId(id)}`}
           <CopyIcon />
         </>
       )}
+    </button>
+  );
+}
+
+function SessionBadges({
+  attended,
+  hostApp,
+}: {
+  attended?: boolean;
+  hostApp?: HostApp | null;
+}) {
+  const hostLabel = formatHostApp(hostApp);
+  const isHeadless = attended === false;
+  if (!isHeadless && !hostLabel) return null;
+
+  return (
+    <span className="badges">
+      {isHeadless && (
+        <span className="badge badge-headless" title="Headless (unattended) run">
+          headless
+        </span>
+      )}
+      {hostLabel && (
+        <span className="badge badge-host" title={`Host app: ${hostLabel}`}>
+          {hostLabel}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function MachineName({
+  machine,
+  onSelectMachine,
+  className = "machine",
+}: {
+  machine: Machine;
+  onSelectMachine?: (machineId: string) => void;
+  className?: string;
+}) {
+  if (!onSelectMachine) {
+    return <span className={className}>{machine.name}</span>;
+  }
+  return (
+    <button
+      type="button"
+      className={`${className} machine-btn`}
+      onClick={() => onSelectMachine(machine.machineId)}
+      title={`Inspect and configure ${machine.name}`}
+    >
+      {machine.name}
     </button>
   );
 }
@@ -198,11 +274,15 @@ function ActivityTrace({ activity }: { activity: number[] | null }) {
 export function NeedsYouRow({
   item,
   machine,
+  session,
   boardNow,
+  onSelectMachine,
 }: {
   item: AttentionItem;
   machine: Machine;
+  session?: SessionRow;
   boardNow: number;
+  onSelectMachine?: (machineId: string) => void;
 }) {
   const isLastKnown = item.freshness === "last_known";
   const hasWhy = Boolean(item.clearsOn) || item.evidence.length > 0;
@@ -216,6 +296,7 @@ export function NeedsYouRow({
       <div className="main">
         <span className="verb">{item.title}</span>
         <span className="proj">{item.project}</span>
+        {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
             +{item.alsoOpen}
@@ -223,7 +304,7 @@ export function NeedsYouRow({
         )}
       </div>
       <div className="where">
-        <span className="machine">{machine.name}</span>
+        <MachineName machine={machine} onSelectMachine={onSelectMachine} />
       </div>
       <div className="age">
         <span>{fmtAge((boardNow - item.since) / 1000)}</span>
@@ -255,7 +336,8 @@ export function NeedsYouRow({
 }
 
 /**
- * M1: Machine-scoped attention item (`aoc signal` fallback without a resolved session).
+ * M1: Machine-scoped attention item (`aoc signal` fallback without a resolved session,
+ * or M2 signal re-homed from an ended headless run).
  * Rendered as a Needs-you-style row with the machine as the subject, never inventing
  * a session or provider. When the machine is stale/unreachable, receives Last-known treatment.
  */
@@ -263,10 +345,12 @@ export function MachineNeedsYouRow({
   item,
   machine,
   boardNow,
+  onSelectMachine,
 }: {
   item: MachineAttentionItem;
   machine: Machine;
   boardNow: number;
+  onSelectMachine?: (machineId: string) => void;
 }) {
   const isLastKnown = item.freshness === "last_known";
   const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
@@ -279,7 +363,7 @@ export function MachineNeedsYouRow({
       </span>
       <div className="main">
         <span className="verb">{item.title}</span>
-        <span className="proj">{machine.name}</span>
+        <MachineName machine={machine} onSelectMachine={onSelectMachine} className="proj" />
       </div>
       <div className="where">
         {isLastKnown && (
@@ -319,11 +403,15 @@ export function MachineNeedsYouRow({
 export function YourMoveRow({
   item,
   machine,
+  session,
   boardNow,
+  onSelectMachine,
 }: {
   item: AttentionItem;
   machine: Machine;
+  session?: SessionRow;
   boardNow: number;
+  onSelectMachine?: (machineId: string) => void;
 }) {
   const isLastKnown = item.freshness === "last_known";
   const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
@@ -336,6 +424,7 @@ export function YourMoveRow({
       <div className="main">
         <span className="verb">{item.title}</span>
         <span className="proj">{item.project}</span>
+        {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
         <span className="meta">{formatMetaLine(item.provider, item.branch)}</span>
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
@@ -344,7 +433,7 @@ export function YourMoveRow({
         )}
       </div>
       <div className="where">
-        <span className="machine">{machine.name}</span>
+        <MachineName machine={machine} onSelectMachine={onSelectMachine} />
         <ConnectButton machine={machine} kind="ghost" />
       </div>
       <div className="age">
@@ -359,7 +448,9 @@ export function YourMoveRow({
           ),
         ])}
       </div>
-      <div className="act" />
+      <div className="act">
+        <CopyRustdeskButton machine={machine} compact />
+      </div>
       <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
     </article>
   );
@@ -370,15 +461,18 @@ export function SessionRowView({
   machine,
   gap,
   boardNow,
+  onSelectMachine,
 }: {
   session: SessionRow;
   machine: Machine;
   gap: CoverageGap | undefined;
   boardNow: number;
+  onSelectMachine?: (machineId: string) => void;
 }) {
   const lk = session.freshness === "last_known";
-  const unk = session.state === "unknown";
+  const unk = !lk && session.state === "unknown";
   const idle = !lk && session.state === "idle";
+  const fin = !lk && session.state === "finished";
 
   let lead: ReactNode = null;
   if (lk) {
@@ -394,18 +488,23 @@ export function SessionRowView({
     lead = <ConfBadge kind="inferred" />;
   }
 
-  const plain = !lead;
+  // Finished rows keep their evidence line visible so "finished N min ago" never disappears in d2.
+  const plain = !lead && !fin;
+  const endedTs = session.endedAt ?? session.stateSince;
   const ageTs = lk
     ? (session.lastReportedAt ?? machine.lastHeartbeatAt ?? session.stateSince)
-    : unk || idle
-      ? session.stateSince
-      : (session.turnStartedAt ?? session.stateSince);
-  const cap = lk ? "unseen" : unk ? "no events" : idle ? "idle" : "turn";
+    : fin
+      ? endedTs
+      : unk || idle
+        ? session.stateSince
+        : (session.turnStartedAt ?? session.stateSince);
+  const cap = lk ? "unseen" : fin ? "finished" : unk ? "no events" : idle ? "idle" : "turn";
 
   const classes = [
     "row",
     "wk",
     lk ? "lk" : "",
+    fin ? "fin" : "",
     unk ? "unk" : "",
     idle ? "idle" : "",
     plain ? "plain" : "",
@@ -418,6 +517,8 @@ export function SessionRowView({
       <span className="g">
         {lk ? (
           <LastKnownIcon />
+        ) : fin ? (
+          <FinishedIcon />
         ) : unk ? (
           <EyeOffIcon />
         ) : idle ? (
@@ -428,6 +529,7 @@ export function SessionRowView({
       </span>
       <div className="main">
         <span className="proj">{session.project}</span>
+        <SessionBadges attended={session.attended} hostApp={session.hostApp} />
         <span className="meta">{formatMetaLine(session.provider, session.branch)}</span>
         {session.facts.map((f, idx) => (
           <span key={`${f.code}-${idx}`} className={`fact conf ${f.confidence}`}>
@@ -435,7 +537,7 @@ export function SessionRowView({
             {f.text} <span>{fmtAge((boardNow - f.since) / 1000)}</span>
           </span>
         ))}
-        <ActivityTrace activity={session.activity} />
+        {!fin && <ActivityTrace activity={session.activity} />}
       </div>
       <div className="where">
         {lk && (
@@ -443,14 +545,25 @@ export function SessionRowView({
             <MachineOffIcon />
           </span>
         )}
-        <span className="machine">{machine.name}</span>
+        <MachineName machine={machine} onSelectMachine={onSelectMachine} />
         <ConnectButton machine={machine} kind="mini" />
+        <CopyRustdeskButton machine={machine} compact />
       </div>
       <div className="age">
         <span>{fmtAge((boardNow - ageTs) / 1000)}</span>
       </div>
       <div className="ev">
-        {plain ? (
+        {fin ? (
+          joinSegments([
+            <ConfBadge key="conf" kind="confirmed" iconOnly />,
+            <span key="fin-ago" className="fin-ago">
+              {fmtFinishedAgo((boardNow - endedTs) / 1000)}
+            </span>,
+            session.evidence.length > 0 && (
+              <EvidenceList key="why" list={session.evidence} boardNow={boardNow} />
+            ),
+          ])
+        ) : plain ? (
           <>
             <ConfBadge kind="confirmed" iconOnly />
             <EvidenceList list={session.evidence} boardNow={boardNow} />
@@ -474,10 +587,12 @@ export function MachineMissingRow({
   machine,
   sessionCount,
   boardNow,
+  onSelectMachine,
 }: {
   machine: Machine;
   sessionCount: number;
   boardNow: number;
+  onSelectMachine?: (machineId: string) => void;
 }) {
   return (
     <article className="row mm">
@@ -486,7 +601,7 @@ export function MachineMissingRow({
       </span>
       <div className="main">
         <span className="verb">{machine.connectivity === "stale" ? "Stale" : "Unreachable"}</span>
-        <span className="proj">{machine.name}</span>
+        <MachineName machine={machine} onSelectMachine={onSelectMachine} className="proj" />
       </div>
       <div className="where">
         <span className="machine">
@@ -519,26 +634,40 @@ export function MachineMissingRow({
 export function HeartbeatRail({
   machines,
   boardNow,
+  onSelectMachine,
 }: {
   machines: Machine[];
   boardNow: number;
+  onSelectMachine?: (machineId: string) => void;
 }) {
   return (
     <span className="rail">
       <span className="lbl">heartbeats</span>
       {machines.map((m) =>
         m.connectivity === "online" ? (
-          <span key={m.machineId} className="m">
+          <button
+            key={m.machineId}
+            type="button"
+            className="m"
+            onClick={() => onSelectMachine?.(m.machineId)}
+            title={`Inspect ${m.name}`}
+          >
             <OkIcon />
             <b>{m.name}</b>
             <span>{fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}</span>
-          </span>
+          </button>
         ) : (
-          <span key={m.machineId} className="m bad">
+          <button
+            key={m.machineId}
+            type="button"
+            className="m bad"
+            onClick={() => onSelectMachine?.(m.machineId)}
+            title={`Inspect ${m.name}`}
+          >
             <CrossIcon />
             <b>{m.name}</b>
             {`${m.connectivity} ${fmtPrecise((boardNow - m.lastHeartbeatAt) / 1000)}`}
-          </span>
+          </button>
         ),
       )}
     </span>

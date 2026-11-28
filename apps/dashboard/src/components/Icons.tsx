@@ -91,6 +91,34 @@ export function IdleIcon() {
   );
 }
 
+export function FinishedIcon() {
+  return (
+    <Icon>
+      <circle cx="12" cy="12" r="8.2" />
+      <path d="M8.4 12.2l2.4 2.4 4.8-5.1" />
+    </Icon>
+  );
+}
+
+export function MachineIcon() {
+  return (
+    <Icon>
+      <rect x="3" y="4.5" width="18" height="12" rx="1.8" />
+      <path d="M8 20.5h8M12 16.5v4" />
+    </Icon>
+  );
+}
+
+export function SlidersIcon() {
+  return (
+    <Icon>
+      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
+      <circle cx="16" cy="7" r="2" />
+      <circle cx="10" cy="17" r="2" />
+    </Icon>
+  );
+}
+
 export function SoundOnIcon() {
   return (
     <Icon>
