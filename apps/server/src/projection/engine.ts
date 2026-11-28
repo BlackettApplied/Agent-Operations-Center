@@ -1439,6 +1439,10 @@ export async function applyEventInTx(
       tools.delete(ev.payload.tool_use_id);
 
       const suffix = `:tid:${ev.payload.tool_use_id}`;
+      // BL #6: the adapter bound an unbound permission (no matched PreToolUse) to this tool.
+      const reqSuffix = ev.payload.resolved_request_id
+        ? `:req:${ev.payload.resolved_request_id}`
+        : null;
       const openPerms = await tx
         .select()
         .from(conditions)
@@ -1451,7 +1455,10 @@ export async function applyEventInTx(
         );
       let resolvedAny = false;
       for (const cond of openPerms) {
-        if (cond.dedupeKey.endsWith(suffix)) {
+        if (
+          cond.dedupeKey.endsWith(suffix) ||
+          (reqSuffix !== null && cond.dedupeKey.endsWith(reqSuffix))
+        ) {
           const didResolve = await resolveConditionIfNewer(
             tx,
             cond,
@@ -1499,7 +1506,11 @@ export async function applyEventInTx(
       }
 
       let resolvedAny = false;
-      if (idSet.size > 0) {
+      // BL #6: permissions the adapter bound to tools in this batch by request id.
+      const reqKeys = new Set(
+        (ev.payload.resolved_request_ids ?? []).map((r: string) => `:req:${r}`),
+      );
+      if (idSet.size > 0 || reqKeys.size > 0) {
         const openPerms = await tx
           .select()
           .from(conditions)
@@ -1511,8 +1522,9 @@ export async function applyEventInTx(
             ),
           );
         for (const cond of openPerms) {
-          for (const tid of idSet) {
-            if (cond.dedupeKey.endsWith(`:tid:${tid}`)) {
+          const reqMatch = [...reqKeys].some((k) => cond.dedupeKey.endsWith(k));
+          for (const tid of reqMatch ? ["__req__"] : idSet) {
+            if (reqMatch || cond.dedupeKey.endsWith(`:tid:${tid}`)) {
               const didResolve = await resolveConditionIfNewer(
                 tx,
                 cond,

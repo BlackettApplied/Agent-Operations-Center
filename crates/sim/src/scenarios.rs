@@ -335,6 +335,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     .send_event(s.hook_event(
                         Some(turn_id),
                         WireEvent::ToolCompleted(ToolCompletedPayload {
+                            resolved_request_id: None,
                             tool_use_id: tool_id,
                             duration_ms: Some(20_400),
                         }),
@@ -346,6 +347,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     .send_event(s.hook_event(
                         Some(turn_id),
                         WireEvent::ToolBatchCompleted(ToolBatchCompletedPayload {
+                            resolved_request_ids: vec![],
                             tool_use_ids: vec![tool_id],
                         }),
                     ))
@@ -393,6 +395,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     .send_event(s.hook_event(
                         Some(turn_id),
                         WireEvent::ToolBatchCompleted(ToolBatchCompletedPayload {
+                            resolved_request_ids: vec![],
                             tool_use_ids: vec![tool_id],
                         }),
                     ))
@@ -402,6 +405,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     .send_event(s.hook_event(
                         Some(turn_id),
                         WireEvent::ToolCompleted(ToolCompletedPayload {
+                            resolved_request_id: None,
                             tool_use_id: tool_id,
                             duration_ms: Some(15_200),
                         }),
@@ -459,6 +463,7 @@ async fn run_playtest_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     s.hook_event(
                         Some(turn_id.clone()),
                         WireEvent::ToolCompleted(ToolCompletedPayload {
+                            resolved_request_id: None,
                             tool_use_id: tool_id,
                             duration_ms: Some(2_100),
                         }),
@@ -587,6 +592,7 @@ async fn run_your_move_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     s.hook_event(
                         Some(turn_id.clone()),
                         WireEvent::ToolCompleted(ToolCompletedPayload {
+                            resolved_request_id: None,
                             tool_use_id: tool_id,
                             duration_ms: Some(1_350),
                         }),
@@ -806,6 +812,7 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
                 finish_events.push(s.hook_event(
                     Some(turn_id.clone()),
                     WireEvent::ToolFailed(ToolFailedPayload {
+                        resolved_request_id: None,
                         tool_use_id: tool_id,
                         duration_ms: Some(duration_ms),
                     }),
@@ -814,6 +821,7 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
                 finish_events.push(s.hook_event(
                     Some(turn_id.clone()),
                     WireEvent::ToolCompleted(ToolCompletedPayload {
+                        resolved_request_id: None,
                         tool_use_id: tool_id,
                         duration_ms: Some(duration_ms),
                     }),
