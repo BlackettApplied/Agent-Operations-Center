@@ -8,17 +8,21 @@ import type {
   Evidence,
   Freshness,
   Header,
+  HostApp,
   Machine,
   MachineAttentionItem,
   MachineConnectivity,
+  MachineCoverage,
+  MachineMetrics,
   Os,
   Provider,
   SessionCoverage,
   SessionRow,
   SessionState,
+  TelemetrySnapshot,
   WallSnapshot,
 } from "@aoc/protocol";
-import { and, asc, eq, gt, inArray, isNull, sql as drizzleSql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, or, sql as drizzleSql } from "drizzle-orm";
 import { db } from "../db";
 import {
   agentSessions,
@@ -27,13 +31,22 @@ import {
   machines,
   observerRegistrations,
 } from "../db/schema";
-import { buildSessionEvidence } from "../projection/engine";
+import { buildSessionEvidence, FINISHED_LINGER_MS } from "../projection/engine";
 import { runtime } from "../state/runtime";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
   needs_you: 0,
   your_move: 1,
 };
+
+const VALID_HOST_APPS = new Set<HostApp>(["cli", "vscode", "desktop", "unknown"]);
+
+function normalizeHostApp(raw: string | null | undefined): HostApp {
+  if (raw && VALID_HOST_APPS.has(raw as HostApp)) {
+    return raw as HostApp;
+  }
+  return "unknown";
+}
 
 function providerDisplayName(provider: Provider): string {
   return provider === "claude_code" ? "Claude Code" : "Codex";
@@ -49,6 +62,8 @@ function stateDisplayName(state: string): string {
       return "Your move";
     case "idle":
       return "Idle";
+    case "finished":
+      return "Finished";
     default:
       return "Unknown";
   }
@@ -80,6 +95,59 @@ function buildLastKnownEvidence(
   ];
 }
 
+function projectMachineMetrics(
+  snap: TelemetrySnapshot | null,
+  fallbackAtMs: number,
+  serverTime: number,
+): MachineMetrics | null {
+  if (!snap?.metrics) return null;
+  const m = snap.metrics;
+  const parsedAt = Date.parse(snap.taken_at);
+  const at = Number.isNaN(parsedAt)
+    ? fallbackAtMs
+    : Math.min(parsedAt, serverTime);
+  const cpuPct = Number.isFinite(m.cpu_pct)
+    ? Math.min(100, Math.max(0, Math.round(m.cpu_pct)))
+    : 0;
+  return {
+    cpuPct,
+    memUsedMb: Number.isFinite(m.mem_used_mb)
+      ? Math.max(0, Math.round(m.mem_used_mb))
+      : 0,
+    memTotalMb: Number.isFinite(m.mem_total_mb)
+      ? Math.max(0, Math.round(m.mem_total_mb))
+      : 0,
+    diskFreeMb: Number.isFinite(m.disk_free_mb)
+      ? Math.max(0, Math.round(m.disk_free_mb))
+      : 0,
+    at,
+  };
+}
+
+function projectMachineCoverage(
+  snap: TelemetrySnapshot | null,
+  serverTime: number,
+): MachineCoverage[] {
+  if (!snap?.coverage) return [];
+  return snap.coverage.map((cov) => {
+    let lastEventAt: number | null = null;
+    if (cov.last_event_at) {
+      const parsed = Date.parse(cov.last_event_at);
+      if (!Number.isNaN(parsed)) {
+        lastEventAt = Math.min(parsed, serverTime);
+      }
+    }
+    return {
+      provider: cov.provider,
+      hooksInstalled: Boolean(cov.hooks_installed),
+      lastEventAt,
+      inboxDropped: Number.isFinite(cov.inbox_dropped)
+        ? Math.max(0, Math.trunc(cov.inbox_dropped))
+        : 0,
+    };
+  });
+}
+
 /**
  * Builds a complete, server-ordered `WallSnapshot` (`plans/design/wall-v0-viewmodel.md`)
  * from a single `REPEATABLE READ READ ONLY` database transaction so machines, sessions,
@@ -90,6 +158,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   const serverNow = new Date();
   const serverTime = serverNow.getTime();
   const snapshotSeq = seq ?? runtime.currentSeq();
+  const finishedCutoff = new Date(serverTime - FINISHED_LINGER_MS);
 
   const {
     pendingEnrollmentCount,
@@ -138,14 +207,21 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         .where(inArray(machines.id, approvedMachineIds))
         .orderBy(asc(machines.createdAt), asc(machines.alias), asc(machines.id));
 
-      // Active sessions (all non-ended sessions, including `idle`)
+      // Active sessions (endedAt IS NULL) PLUS recently ended headless runs (`finished` for 10 min)
       const sRows = await tx
         .select()
         .from(agentSessions)
         .where(
           and(
             inArray(agentSessions.machineId, approvedMachineIds),
-            isNull(agentSessions.endedAt),
+            or(
+              isNull(agentSessions.endedAt),
+              and(
+                eq(agentSessions.attended, false),
+                eq(agentSessions.state, "finished"),
+                gt(agentSessions.endedAt, finishedCutoff),
+              ),
+            ),
           ),
         );
 
@@ -221,49 +297,67 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   const sessionCountByMachine = new Map<string, number>();
   for (const s of sessionRows) {
     sessionById.set(s.id, s);
-    sessionCountByMachine.set(
-      s.machineId,
-      (sessionCountByMachine.get(s.machineId) ?? 0) + 1,
-    );
+    // Finished headless rows are excluded from every count (protocol-v0 §10)
+    if (s.endedAt === null && s.state !== "finished") {
+      sessionCountByMachine.set(
+        s.machineId,
+        (sessionCountByMachine.get(s.machineId) ?? 0) + 1,
+      );
+    }
   }
 
-  const machineDtos: Machine[] = machineRows.map((m) => ({
-    machineId: m.id,
-    name: m.alias,
-    os: m.os as Os,
-    connectivity: m.connectivity as MachineConnectivity,
-    lastHeartbeatAt: (m.lastHeartbeatAt ?? m.lastSnapshotAt ?? m.createdAt).getTime(),
-    rustdeskId: m.rustdeskId,
-    sessionCount: sessionCountByMachine.get(m.id) ?? 0,
-    metrics: null, // M2 lane A
-    coverage: [],
-    observerVersion: null,
-  }));
+  const machineDtos: Machine[] = machineRows.map((m) => {
+    const snap = m.latestSnapshot ?? null;
+    const lastHeartbeatAt = (
+      m.lastHeartbeatAt ??
+      m.lastSnapshotAt ??
+      m.createdAt
+    ).getTime();
+    return {
+      machineId: m.id,
+      name: m.alias,
+      os: m.os as Os,
+      connectivity: m.connectivity as MachineConnectivity,
+      lastHeartbeatAt,
+      rustdeskId: m.rustdeskId,
+      sessionCount: sessionCountByMachine.get(m.id) ?? 0,
+      metrics: projectMachineMetrics(snap, lastHeartbeatAt, serverTime),
+      coverage: projectMachineCoverage(snap, serverTime),
+      observerVersion: m.observerVersion ?? snap?.heartbeat?.observer_version ?? null,
+    };
+  });
 
   const sessionDtos: SessionRow[] = sessionRows.map((s) => {
     const m = machineById.get(s.machineId);
+    const isFinished = s.state === "finished" && s.endedAt !== null;
     const isLive = m ? m.connectivity === "online" : false;
-    const freshness: Freshness = isLive ? "live" : "last_known";
-    const lastReportedAt = isLive
-      ? null
-      : (m?.lastSnapshotAt ?? m?.lastHeartbeatAt ?? m?.createdAt ?? s.updatedAt).getTime();
+    const freshness: Freshness = isFinished ? "live" : isLive ? "live" : "last_known";
+    const lastReportedAt =
+      isFinished || isLive
+        ? null
+        : (
+            m?.lastSnapshotAt ??
+            m?.lastHeartbeatAt ??
+            m?.createdAt ??
+            s.updatedAt
+          ).getTime();
 
     let evidence: Evidence[];
-    if (!isLive && lastReportedAt !== null) {
+    if (!isFinished && !isLive && lastReportedAt !== null) {
       evidence = buildLastKnownEvidence(s.state, lastReportedAt);
     } else if (s.state === "unknown" && s.evidence.length > 0) {
       evidence = s.evidence;
     } else {
       evidence = buildSessionEvidence({
         lastEventAt: s.lastEventAt,
-        subagentsActive: s.subagentsActive,
-        runningTool: runtime.getPrimaryRunningTool(s.id),
+        subagentsActive: isFinished ? 0 : s.subagentsActive,
+        runningTool: isFinished ? null : runtime.getPrimaryRunningTool(s.id),
       });
     }
 
     const coverage = (s.coverage as SessionCoverage) || "full";
     const activity =
-      !isLive || coverage === "none"
+      isFinished || !isLive || coverage === "none"
         ? null
         : runtime.getActivityBuckets(s.id, serverTime);
 
@@ -281,28 +375,28 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       lastReportedAt,
       confidence: s.confidence as Confidence,
       evidence,
-      subagentsActive: s.subagentsActive,
+      subagentsActive: isFinished ? 0 : s.subagentsActive,
       facts: s.facts ?? [],
       activity,
       coverage,
       activityLabel: null,
-      attended: true, // M2 lane A
-      hostApp: null,
-      endedAt: null,
+      attended: s.attended,
+      hostApp: normalizeHostApp(s.hostApp),
+      endedAt: isFinished && s.endedAt ? s.endedAt.getTime() : null,
     };
   });
 
   // 3. Separate session-scoped conditions (`attention[]`) from machine-scoped signals (`machineAttention[]`)
-  const sessionConditions = openConditions.filter(
-    (c) => c.sessionId !== null && sessionById.has(c.sessionId),
-  );
+  const sessionConditions = openConditions.filter((c) => {
+    if (c.sessionId === null) return false;
+    const sess = sessionById.get(c.sessionId);
+    return sess !== undefined && sess.endedAt === null && sess.state !== "finished";
+  });
   const machineConditions = openConditions.filter(
     (c) => c.sessionId === null && machineById.has(c.machineId),
   );
 
   // Order session attention: needs_you before your_move; inside a tier, oldest `since` first; tie-break by id.
-  // Because of this ordering, the representative (highest-priority, oldest) condition for each session
-  // always appears first among that session's items. Every open condition is emitted.
   sessionConditions.sort((a, b) => {
     const ta = TIER_PRIORITY[a.tier as AttentionTier] ?? 99;
     const tb = TIER_PRIORITY[b.tier as AttentionTier] ?? 99;
@@ -449,16 +543,14 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     }
   }
 
-  // 5. Header counts (all computed server-side per wall-v0-viewmodel §2 and M1 lead ruling)
-  // Live open conditions only for waiting/tier counts and longestWaitSince;
-  // items on non-reporting machines are counted in lastKnownCount.
+  // 5. Header counts (all computed server-side per wall-v0-viewmodel §2, M1 lead ruling, and §10)
+  // Finished headless rows are excluded from every count.
   const liveSessionTier = new Map<string, AttentionTier>();
   let longestWaitSince: number | null = null;
 
   for (const a of attentionDtos) {
     if (a.freshness !== "live") continue;
     if (!liveSessionTier.has(a.sessionId)) {
-      // First item per session is its representative (highest-priority) tier
       liveSessionTier.set(a.sessionId, a.tier);
     }
     if (longestWaitSince === null || a.since < longestWaitSince) {
@@ -474,6 +566,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   }
   const waitingCount = needsYouCount + yourMoveCount;
 
+  const activeSessionDtos = sessionDtos.filter((s) => s.state !== "finished");
+
   let workingCount = 0;
   let longestTurnSince: number | null = null;
   let lastKnownCount = 0;
@@ -481,7 +575,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   let idleCount = 0;
   let coverageObserved = 0;
 
-  for (const s of sessionDtos) {
+  for (const s of activeSessionDtos) {
     if (s.coverage === "full" && s.state !== "unknown") {
       coverageObserved += 1;
     }
@@ -509,7 +603,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     .map((m) => m.machineId);
 
   const header: Header = {
-    sessionCount: sessionDtos.length,
+    sessionCount: activeSessionDtos.length,
     waitingCount,
     needsYouCount,
     yourMoveCount,
@@ -523,7 +617,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     missingMachineIds,
     idleCount,
     coverageObserved,
-    coverageTotal: sessionDtos.length,
+    coverageTotal: activeSessionDtos.length,
     pendingEnrollmentCount,
   };
 

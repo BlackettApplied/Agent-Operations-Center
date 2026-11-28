@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Starts (or recreates) the AOC server + dashboard container on Unraid.
+# Publishes ONLY on the Tailscale IP (<tailscale-ip>:3001).
+# Migrations run automatically on startup.
+
+APPDATA_DIR="${AOC_APPDATA_DIR:-/mnt/user/appdata/aoc}"
+SECRETS_DIR="${APPDATA_DIR}/secrets"
+NETWORK_NAME="${AOC_NETWORK:-aoc-net}"
+CONTAINER_NAME="${AOC_SERVER_CONTAINER:-aoc-server}"
+DB_HOST="${AOC_DB_CONTAINER:-aoc-postgres}"
+IMAGE="${AOC_IMAGE:-aoc-server:latest}"
+BIND_IP="${AOC_BIND_IP:-<tailscale-ip>}"
+PORT="${AOC_PORT:-3001}"
+AUDIENCE="${AOC_AUDIENCE:-http://<tailscale-ip>:3001}"
+
+if [[ ! -f "${SECRETS_DIR}/db_password" ]]; then
+  echo "[aoc-server] Missing ${SECRETS_DIR}/db_password. Run setup.sh first." >&2
+  exit 1
+fi
+
+if [[ ! -f "${SECRETS_DIR}/owner_password" ]]; then
+  echo "[aoc-server] Missing ${SECRETS_DIR}/owner_password. Create it before starting:" >&2
+  echo "  printf '%s' 'YOUR_STRONG_PASSWORD' > ${SECRETS_DIR}/owner_password && chmod 600 ${SECRETS_DIR}/owner_password" >&2
+  exit 1
+fi
+
+if ! docker network inspect "${NETWORK_NAME}" >/dev/null 2>&1; then
+  echo "[aoc-server] Network ${NETWORK_NAME} missing. Run setup.sh first." >&2
+  exit 1
+fi
+
+docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+
+echo "[aoc-server] Starting ${CONTAINER_NAME} (${IMAGE}) on ${BIND_IP}:${PORT}..."
+docker run -d \
+  --name "${CONTAINER_NAME}" \
+  --network "${NETWORK_NAME}" \
+  --restart unless-stopped \
+  -p "${BIND_IP}:${PORT}:3001" \
+  -v "${SECRETS_DIR}:/run/secrets:ro" \
+  -e HOST=0.0.0.0 \
+  -e PORT=3001 \
+  -e AOC_AUDIENCE="${AUDIENCE}" \
+  -e PGHOST="${DB_HOST}" \
+  -e PGPORT=5432 \
+  -e PGUSER=aoc \
+  -e PGDATABASE=aoc \
+  -e AOC_DB_PASSWORD_FILE=/run/secrets/db_password \
+  -e AOC_OWNER_PASSWORD_FILE=/run/secrets/owner_password \
+  "${IMAGE}"
+
+echo "[aoc-server] Waiting for health check at http://${BIND_IP}:${PORT}/api/v1/health..."
+for i in $(seq 1 30); do
+  if curl -fsS "http://${BIND_IP}:${PORT}/api/v1/health" >/dev/null 2>&1; then
+    echo "[aoc-server] Healthy! Wall available at ${AUDIENCE}"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "[aoc-server] Health check did not pass in 30s; inspect \`docker logs ${CONTAINER_NAME}\`." >&2
+exit 1

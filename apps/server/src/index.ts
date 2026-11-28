@@ -1,3 +1,5 @@
+import { existsSync, statSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type {
   EventBatchRequest,
   EventBatchResponse,
@@ -18,6 +20,7 @@ import {
   clearSessionCookie,
   createWebSession,
   destroyWebSessionFromRequest,
+  initOwnerBootstrap,
   isDevNoAuthEnabled,
   OWNER_USERNAME,
   type OwnerUser,
@@ -32,6 +35,7 @@ import {
   requireObserverSignature,
 } from "./auth/signature";
 import { db } from "./db";
+import { runStartupMigrations } from "./db/migrate";
 import {
   machines,
   observerRegistrations,
@@ -828,8 +832,77 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   return c.json(response);
 });
 
-// Boot hydration + 1 s internal sweep for machine connectivity, 8 h your_move aging, & enrollment expiry
-void runtime.hydrateActivityFromDb().catch((err) => {
+// ---------------------------------------------------------------------------
+// API 404 guard & built dashboard static serving with SPA index.html fallback
+// ---------------------------------------------------------------------------
+
+app.all("/api/*", (c) => {
+  return c.json(
+    { error: "NOT_FOUND", message: "API route not found" },
+    404,
+  );
+});
+
+const dashboardDir = process.env.AOC_DASHBOARD_DIR
+  ? resolve(process.env.AOC_DASHBOARD_DIR)
+  : resolve(import.meta.dir, "../../dashboard/dist");
+const dashboardIndexPath = join(dashboardDir, "index.html");
+const dashboardPrefix = dashboardDir.endsWith(sep)
+  ? dashboardDir
+  : `${dashboardDir}${sep}`;
+
+app.get("*", (c) => {
+  if (!existsSync(dashboardIndexPath)) {
+    return c.text(
+      "Dashboard build not found (run `bun run build` or use Vite dev server).",
+      404,
+    );
+  }
+
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(c.req.path);
+  } catch {
+    return c.text("Bad Request", 400);
+  }
+
+  const relPath = pathname.replace(/^\/+/, "");
+  if (relPath.length > 0) {
+    const candidate = resolve(dashboardDir, relPath);
+    if (candidate.startsWith(dashboardPrefix) && existsSync(candidate)) {
+      try {
+        if (statSync(candidate).isFile()) {
+          const isHashedAsset = pathname.startsWith("/assets/");
+          return new Response(Bun.file(candidate), {
+            headers: {
+              "Cache-Control": isHashedAsset
+                ? "public, max-age=31536000, immutable"
+                : "no-cache",
+            },
+          });
+        }
+      } catch {
+        // Fall through to SPA / 404 handling
+      }
+    }
+
+    if (pathname.startsWith("/assets/")) {
+      return c.text("Not Found", 404);
+    }
+  }
+
+  return new Response(Bun.file(dashboardIndexPath), {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-cache",
+    },
+  });
+});
+
+// Startup sequence: migrations -> owner password bootstrap -> activity hydration -> 1 s sweep
+await runStartupMigrations();
+await initOwnerBootstrap();
+await runtime.hydrateActivityFromDb().catch((err) => {
   console.error("[aoc-server] Failed to hydrate activity buckets:", err);
 });
 
@@ -850,7 +923,7 @@ setInterval(async () => {
 }, 1_000);
 
 console.log(
-  `[aoc-server] listening on http://${hostname}:${port} (audience=${audience}, streamId=${runtime.streamId}, devNoAuth=${isDevNoAuthEnabled()})`,
+  `[aoc-server] listening on http://${hostname}:${port} (audience=${audience}, streamId=${runtime.streamId}, devNoAuth=${isDevNoAuthEnabled()}, dashboard=${existsSync(dashboardIndexPath) ? dashboardDir : "disabled"})`,
 );
 
 export default {

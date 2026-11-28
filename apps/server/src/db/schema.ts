@@ -7,6 +7,7 @@ import type {
 } from "@aoc/protocol";
 import {
   bigint,
+  boolean,
   index,
   integer,
   jsonb,
@@ -154,6 +155,7 @@ export const agentSessions = pgTable(
     project: text("project").notNull(),
     branch: text("branch"),
     hostApp: text("host_app").notNull().default("unknown"),
+    attended: boolean("attended").notNull().default(true),
     state: text("state").notNull().default("working"),
     stateSince: timestamp("state_since", { withTimezone: true })
       .notNull()
@@ -262,5 +264,36 @@ export const conditions = pgTable(
       table.since,
     ),
     index("idx_conditions_session_status").on(table.sessionId, table.status),
+  ],
+);
+
+/**
+ * Durable clear watermarks / tombstones for replay reconciliation (`M2.md`, M0 carryover #2).
+ * Keyed by `(machine_id, dedupe_key)` where `dedupe_key` is either a condition's exact key or
+ * a scope watermark (`tombstone:perm:tool:...`, `tombstone:perm:session:...`,
+ * `tombstone:signal:session:...`, `tombstone:signal:machine:...`, `tombstone:your_move:session:...`).
+ */
+export const conditionTombstones = pgTable(
+  "condition_tombstones",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    dedupeKey: text("dedupe_key").notNull(),
+    highWaterStreamId: text("high_water_stream_id").notNull(),
+    highWaterSeq: bigint("high_water_seq", { mode: "number" }).notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }).notNull(),
+    resolvedByEventId: text("resolved_by_event_id"),
+    resolutionOutcome: text("resolution_outcome").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("uq_condition_tombstones_machine_key").on(
+      table.machineId,
+      table.dedupeKey,
+    ),
   ],
 );

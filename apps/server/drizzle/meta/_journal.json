@@ -8,6 +8,13 @@
       "when": 1795825496282,
       "tag": "0000_first_korg",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795838972047,
+      "tag": "0001_steep_forge",
+      "breakpoints": true
     }
   ]
 }

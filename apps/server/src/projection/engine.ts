@@ -6,11 +6,12 @@ import type {
   SignalKind,
   TelemetrySnapshot,
 } from "@aoc/protocol";
-import { and, eq, inArray, isNull, sql as drizzleSql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte, sql as drizzleSql } from "drizzle-orm";
 import { db } from "../db";
 import {
   agentSessions,
   conditions,
+  conditionTombstones,
   machines,
   observerRegistrations,
 } from "../db/schema";
@@ -24,8 +25,15 @@ export const UNREACHABLE_THRESHOLD_MS = 60_000;
 export const YOUR_MOVE_IDLE_MS = Number(
   process.env.AOC_YOUR_MOVE_IDLE_MS ?? 8 * 60 * 60 * 1000,
 );
+export const FINISHED_LINGER_MS = Number(
+  process.env.AOC_FINISHED_LINGER_MS ?? 10 * 60 * 1000,
+);
+export const MACHINE_SIGNAL_TTL_MS = Number(
+  process.env.AOC_MACHINE_SIGNAL_TTL_MS ?? 8 * 60 * 60 * 1000,
+);
 
 const SIGNAL_KINDS: SignalKind[] = ["playtest", "review", "auth", "input"];
+const SIGNAL_KIND_SET = new Set<string>(SIGNAL_KINDS);
 
 const SIGNAL_TITLES: Record<SignalKind, string> = {
   playtest: "Playtest requested",
@@ -35,6 +43,7 @@ const SIGNAL_TITLES: Record<SignalKind, string> = {
 };
 
 const SIGNAL_CLEARS_ON = "clears on your next prompt or `--clear`";
+const MACHINE_SIGNAL_CLEARS_ON = "clears on `aoc signal --clear` or after 8h";
 
 /**
  * Scratch state accumulated inside a DB transaction and committed to the
@@ -60,6 +69,26 @@ const TURN_SCOPED_EVENTS = new Set<string>([
   "tool.batch_completed",
   "permission.requested",
 ]);
+
+function permToolTombstoneKey(sessionId: string, toolUseId: string): string {
+  return `tombstone:perm:tool:${sessionId}:${toolUseId}`;
+}
+
+function permSessionTombstoneKey(sessionId: string): string {
+  return `tombstone:perm:session:${sessionId}`;
+}
+
+function signalSessionTombstoneKey(sessionId: string): string {
+  return `tombstone:signal:session:${sessionId}`;
+}
+
+function signalMachineTombstoneKey(machineId: string): string {
+  return `tombstone:signal:machine:${machineId}`;
+}
+
+function yourMoveSessionTombstoneKey(sessionId: string): string {
+  return `tombstone:your_move:session:${sessionId}`;
+}
 
 export function createBatchRuntimeScratch(): BatchRuntimeScratch {
   return {
@@ -223,16 +252,125 @@ function clampEventTime(occurredAtIso: string, serverNow: Date): Date {
 type AgentSessionRow = typeof agentSessions.$inferSelect;
 type ConditionRow = typeof conditions.$inferSelect;
 
+/**
+ * Records a durable clear tombstone / watermark for replay reconciliation (M0 carryover #2).
+ * Only advances forward according to `(stream_id, seq)` / timestamp non-regression.
+ */
+async function recordTombstone(
+  tx: DbTx,
+  params: {
+    machineId: string;
+    dedupeKey: string;
+    streamId: string;
+    seq: number;
+    resolvedAt: Date;
+    resolvedByEventId: string;
+    resolutionOutcome: string;
+    serverNow: Date;
+  },
+): Promise<void> {
+  const [existing] = await tx
+    .select()
+    .from(conditionTombstones)
+    .where(
+      and(
+        eq(conditionTombstones.machineId, params.machineId),
+        eq(conditionTombstones.dedupeKey, params.dedupeKey),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    await tx.insert(conditionTombstones).values({
+      machineId: params.machineId,
+      dedupeKey: params.dedupeKey,
+      highWaterStreamId: params.streamId,
+      highWaterSeq: params.seq,
+      resolvedAt: params.resolvedAt,
+      resolvedByEventId: params.resolvedByEventId,
+      resolutionOutcome: params.resolutionOutcome,
+      updatedAt: params.serverNow,
+    });
+    return;
+  }
+
+  if (
+    !isNewerStreamSeq(
+      params.streamId,
+      params.seq,
+      params.resolvedAt,
+      existing.highWaterStreamId,
+      existing.highWaterSeq,
+      existing.resolvedAt,
+    )
+  ) {
+    return;
+  }
+
+  await tx
+    .update(conditionTombstones)
+    .set({
+      highWaterStreamId: params.streamId,
+      highWaterSeq: params.seq,
+      resolvedAt: params.resolvedAt,
+      resolvedByEventId: params.resolvedByEventId,
+      resolutionOutcome: params.resolutionOutcome,
+      updatedAt: params.serverNow,
+    })
+    .where(eq(conditionTombstones.id, existing.id));
+}
+
+async function isSuppressedByTombstones(
+  tx: DbTx,
+  params: {
+    machineId: string;
+    keys: string[];
+    streamId: string;
+    seq: number;
+    eventTime: Date;
+  },
+): Promise<boolean> {
+  if (params.keys.length === 0) return false;
+  const rows = await tx
+    .select()
+    .from(conditionTombstones)
+    .where(
+      and(
+        eq(conditionTombstones.machineId, params.machineId),
+        inArray(conditionTombstones.dedupeKey, params.keys),
+      ),
+    );
+
+  for (const t of rows) {
+    if (
+      !isNewerStreamSeq(
+        params.streamId,
+        params.seq,
+        params.eventTime,
+        t.highWaterStreamId,
+        t.highWaterSeq,
+        t.resolvedAt,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function ensureSession(
   tx: DbTx,
   machineId: string,
   provider: string,
   providerSessionId: string,
   eventTime: Date,
-  streamId: string,
-  seq: number,
   serverNow: Date,
-  defaults?: { project?: string; branch?: string | null; hostApp?: string },
+  defaults?: {
+    project?: string;
+    branch?: string | null;
+    hostApp?: string;
+    attended?: boolean;
+  },
 ): Promise<AgentSessionRow> {
   const existingRows = await tx
     .select()
@@ -250,6 +388,7 @@ async function ensureSession(
     return existingRows[0];
   }
 
+  // Leave lastStreamId / lastSeq null until the first event is actually applied by recomputeSessionState
   const [created] = await tx
     .insert(agentSessions)
     .values({
@@ -259,6 +398,7 @@ async function ensureSession(
       project: defaults?.project ?? providerSessionId,
       branch: defaults?.branch ?? null,
       hostApp: defaults?.hostApp ?? "unknown",
+      attended: defaults?.attended ?? true,
       state: "idle",
       stateSince: eventTime,
       lastEventAt: eventTime,
@@ -271,8 +411,8 @@ async function ensureSession(
         runningTool: null,
       }),
       facts: [],
-      lastStreamId: streamId,
-      lastSeq: seq,
+      lastStreamId: null,
+      lastSeq: null,
       updatedAt: serverNow,
     })
     .returning();
@@ -323,6 +463,7 @@ async function upsertConditionNonRegressing(
     machineId: string;
     sessionId: string | null;
     dedupeKey: string;
+    tombstoneKeys?: string[];
     kind: AttentionKind;
     tier: "needs_you" | "your_move";
     title: string;
@@ -336,7 +477,19 @@ async function upsertConditionNonRegressing(
     seq: number;
     serverNow: Date;
   },
-): Promise<void> {
+): Promise<boolean> {
+  const checkKeys = [params.dedupeKey, ...(params.tombstoneKeys ?? [])];
+  const suppressed = await isSuppressedByTombstones(tx, {
+    machineId: params.machineId,
+    keys: checkKeys,
+    streamId: params.streamId,
+    seq: params.seq,
+    eventTime: params.since,
+  });
+  if (suppressed) {
+    return false;
+  }
+
   const [existing] = await tx
     .select()
     .from(conditions)
@@ -368,7 +521,7 @@ async function upsertConditionNonRegressing(
       highWaterSeq: params.seq,
       updatedAt: params.serverNow,
     });
-    return;
+    return true;
   }
 
   // Non-regression: never reopen or mutate if event is older than high-water
@@ -382,7 +535,7 @@ async function upsertConditionNonRegressing(
       existing.resolvedAt ?? existing.updatedAt,
     )
   ) {
-    return;
+    return false;
   }
 
   // Already open: keep original `since` so wait age doesn't reset
@@ -411,6 +564,7 @@ async function upsertConditionNonRegressing(
       updatedAt: params.serverNow,
     })
     .where(eq(conditions.id, existing.id));
+  return true;
 }
 
 async function recomputeSessionState(
@@ -421,6 +575,8 @@ async function recomputeSessionState(
   options?: {
     ended?: boolean;
     endedAt?: Date | null;
+    stateOverride?: string;
+    stateSinceOverride?: Date;
     turnId?: string | null;
     turnStartedAt?: Date | null;
     lastEventAt?: Date | null;
@@ -428,6 +584,7 @@ async function recomputeSessionState(
     project?: string;
     branch?: string | null;
     hostApp?: string;
+    attended?: boolean;
     streamId?: string;
     seq?: number;
     eventTime?: Date;
@@ -456,6 +613,8 @@ async function recomputeSessionState(
     options?.subagentsActive !== undefined
       ? options.subagentsActive
       : session.subagentsActive;
+  const attended =
+    options?.attended !== undefined ? options.attended : session.attended;
 
   let nextStreamId = session.lastStreamId;
   let nextSeq = session.lastSeq;
@@ -468,7 +627,7 @@ async function recomputeSessionState(
       options.eventTime ?? serverNow,
       session.lastStreamId,
       session.lastSeq,
-      session.lastEventAt ?? session.updatedAt,
+      session.endedAt ?? session.lastEventAt ?? session.updatedAt,
     )
   ) {
     nextStreamId = options.streamId;
@@ -478,7 +637,10 @@ async function recomputeSessionState(
   let nextState = session.state;
   let nextStateSince = session.stateSince;
 
-  if (!endedAt) {
+  if (options?.stateOverride) {
+    nextState = options.stateOverride;
+    nextStateSince = options.stateSinceOverride ?? endedAt ?? serverNow;
+  } else if (!endedAt) {
     const openConds = await tx
       .select()
       .from(conditions)
@@ -530,6 +692,7 @@ async function recomputeSessionState(
       project: options?.project ?? session.project,
       branch: options?.branch !== undefined ? options.branch : session.branch,
       hostApp: options?.hostApp ?? session.hostApp,
+      attended,
       state: nextState,
       stateSince: nextStateSince,
       turnId,
@@ -547,7 +710,7 @@ async function recomputeSessionState(
 
 /**
  * Applies a single validated, non-duplicate EventEnvelope to projection tables
- * inside the caller's PostgreSQL transaction (`protocol-v0.md` §5).
+ * inside the caller's PostgreSQL transaction (`protocol-v0.md` §5 and §10).
  */
 export async function applyEventInTx(
   tx: DbTx,
@@ -593,13 +756,14 @@ export async function applyEventInTx(
         machineId,
         sessionId: null,
         dedupeKey,
+        tombstoneKeys: [signalMachineTombstoneKey(machineId)],
         kind: ev.payload.kind,
         tier: "needs_you",
         title: SIGNAL_TITLES[ev.payload.kind] ?? "Signal raised",
         detail: ev.payload.message ? ev.payload.message.slice(0, 240) : null,
         toolName: null,
         sourceLabel: "aoc signal",
-        clearsOn: SIGNAL_CLEARS_ON,
+        clearsOn: MACHINE_SIGNAL_CLEARS_ON,
         evidence: [],
         since: eventTime,
         streamId: ev.stream_id,
@@ -607,6 +771,17 @@ export async function applyEventInTx(
         serverNow,
       });
     } else if (ev.type === "signal.cleared") {
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: signalMachineTombstoneKey(machineId),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "signal_cleared",
+        serverNow,
+      });
+
       const openSignals = await tx
         .select()
         .from(conditions)
@@ -639,14 +814,13 @@ export async function applyEventInTx(
     ev.session.provider,
     ev.session.id,
     eventTime,
-    ev.stream_id,
-    ev.seq,
     serverNow,
     ev.type === "session.started"
       ? {
           project: ev.payload.project,
           branch: ev.payload.branch,
           hostApp: ev.payload.host_app,
+          attended: ev.payload.attended === false ? false : true,
         }
       : undefined,
   );
@@ -657,32 +831,76 @@ export async function applyEventInTx(
     eventTimeMs: eventTime.getTime(),
   });
 
-  // If session was already ended at a newer high-water (stream_id, seq), ignore stale replays
-  if (
-    session.endedAt &&
-    !isNewerStreamSeq(
-      ev.stream_id,
-      ev.seq,
-      eventTime,
-      session.lastStreamId,
-      session.lastSeq,
-      session.endedAt,
-    )
-  ) {
-    return;
-  }
+  // Per-session high-water check (M0 carryover #1):
+  // Older lifecycle events never overwrite newer session or turn state.
+  const isNewerThanSession = isNewerStreamSeq(
+    ev.stream_id,
+    ev.seq,
+    eventTime,
+    session.lastStreamId,
+    session.lastSeq,
+    session.endedAt ?? session.lastEventAt ?? session.updatedAt,
+  );
 
-  // Mid-turn adoption: a turn-scoped event for a turn we never saw start (observer
+  // Mid-turn adoption: a newer turn-scoped event for a turn we never saw start (observer
   // came up or hooks were installed mid-turn, or the turn start was lost) opens that
   // turn with the same §5 clears as turn.started. Terminal turn events record their
   // turn id, so late evidence from an already-finished turn never re-adopts it.
   // Subagent events are excluded: their turn ids may be child turns (Codex).
   if (
+    isNewerThanSession &&
     TURN_SCOPED_EVENTS.has(ev.type) &&
     ev.turn_id &&
     !session.endedAt &&
     ev.turn_id !== session.turnId
   ) {
+    // Record next-turn clear tombstones for older events.
+    // When permission.requested itself triggers adoption, cap the permission watermark at seq - 1
+    // so the adopting permission at ev.seq is not suppressed by its own adoption step.
+    if (ev.type !== "permission.requested") {
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "unknown",
+        serverNow,
+      });
+    } else if (ev.seq > 0) {
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq - 1,
+        resolvedAt: new Date(eventTime.getTime() - 1),
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "unknown",
+        serverNow,
+      });
+    }
+    await recordTombstone(tx, {
+      machineId,
+      dedupeKey: signalSessionTombstoneKey(session.id),
+      streamId: ev.stream_id,
+      seq: ev.seq,
+      resolvedAt: eventTime,
+      resolvedByEventId: ev.event_id,
+      resolutionOutcome: "next_turn",
+      serverNow,
+    });
+    await recordTombstone(tx, {
+      machineId,
+      dedupeKey: yourMoveSessionTombstoneKey(session.id),
+      streamId: ev.stream_id,
+      seq: ev.seq,
+      resolvedAt: eventTime,
+      resolvedByEventId: ev.event_id,
+      resolutionOutcome: "next_turn",
+      serverNow,
+    });
+
     const openConds = await tx
       .select()
       .from(conditions)
@@ -705,6 +923,42 @@ export async function applyEventInTx(
 
   switch (ev.type) {
     case "session.started": {
+      const nextAttended =
+        ev.payload.attended === false
+          ? false
+          : ev.payload.attended === true
+            ? true
+            : session.attended;
+
+      if (!isNewerThanSession) {
+        // Older session.started replay: never clobber newer lifecycle state or resurrect an ended session,
+        // but backfill authoritative metadata if the session was first synthesized from a later hook.
+        const metaUpdates: Partial<typeof agentSessions.$inferInsert> = {};
+        if (session.project === session.providerSessionId && ev.payload.project) {
+          metaUpdates.project = ev.payload.project;
+        }
+        if (session.branch === null && ev.payload.branch) {
+          metaUpdates.branch = ev.payload.branch;
+        }
+        if (session.hostApp === "unknown" && ev.payload.host_app !== "unknown") {
+          metaUpdates.hostApp = ev.payload.host_app;
+        }
+        if (
+          ev.payload.attended !== null &&
+          ev.payload.attended !== undefined &&
+          session.attended !== ev.payload.attended
+        ) {
+          metaUpdates.attended = ev.payload.attended;
+        }
+        if (Object.keys(metaUpdates).length > 0) {
+          await tx
+            .update(agentSessions)
+            .set({ ...metaUpdates, updatedAt: serverNow })
+            .where(eq(agentSessions.id, session.id));
+        }
+        break;
+      }
+
       const wasEndedOrIdle = session.endedAt !== null || session.state === "idle";
       if (wasEndedOrIdle) {
         getScratchSubagents(scratch, session.id).clear();
@@ -717,6 +971,7 @@ export async function applyEventInTx(
         project: ev.payload.project,
         branch: ev.payload.branch,
         hostApp: ev.payload.host_app,
+        attended: nextAttended,
         lastEventAt: eventTime,
         subagentsActive: wasEndedOrIdle ? 0 : session.subagentsActive,
         streamId: ev.stream_id,
@@ -727,6 +982,40 @@ export async function applyEventInTx(
     }
 
     case "session.ended": {
+      // Always record tombstones for replay reconciliation (M0 carryover #2)
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "session_ended",
+        serverNow,
+      });
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: yourMoveSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "session_ended",
+        serverNow,
+      });
+      if (session.attended) {
+        await recordTombstone(tx, {
+          machineId,
+          dedupeKey: signalSessionTombstoneKey(session.id),
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          resolvedAt: eventTime,
+          resolvedByEventId: ev.event_id,
+          resolutionOutcome: "session_ended",
+          serverNow,
+        });
+      }
+
       const openConds = await tx
         .select()
         .from(conditions)
@@ -736,35 +1025,136 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
-      for (const cond of openConds) {
-        await resolveConditionIfNewer(
-          tx,
-          cond,
-          ev,
-          eventTime,
-          "session_ended",
-          serverNow,
-        );
+
+      // Older session.ended replay (M0 carryover #1): never end an active session that has newer events,
+      // and never resolve conditions raised at a newer high-water.
+      if (!isNewerThanSession) {
+        let resolvedAny = false;
+        for (const cond of openConds) {
+          if (!session.attended && SIGNAL_KIND_SET.has(cond.kind)) {
+            continue;
+          }
+          const didResolve = await resolveConditionIfNewer(
+            tx,
+            cond,
+            ev,
+            eventTime,
+            "session_ended",
+            serverNow,
+          );
+          if (didResolve) resolvedAny = true;
+        }
+        if (resolvedAny && !session.endedAt) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+        break;
       }
 
-      getScratchSubagents(scratch, session.id).clear();
-      getScratchTools(scratch, session.id).clear();
+      if (!session.attended) {
+        // Headless rule (protocol-v0 §10):
+        // Re-home open signals to machine scope; resolve other conditions; keep row as `finished` for 10 min.
+        for (const cond of openConds) {
+          if (SIGNAL_KIND_SET.has(cond.kind)) {
+            await tx
+              .update(conditions)
+              .set({
+                sessionId: null,
+                clearsOn: MACHINE_SIGNAL_CLEARS_ON,
+                updatedAt: serverNow,
+              })
+              .where(eq(conditions.id, cond.id));
+          } else {
+            await resolveConditionIfNewer(
+              tx,
+              cond,
+              ev,
+              eventTime,
+              "session_ended",
+              serverNow,
+            );
+          }
+        }
 
-      await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: true,
-        endedAt: eventTime,
-        turnStartedAt: null,
-        lastEventAt: eventTime,
-        subagentsActive: 0,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        eventTime,
-      });
+        getScratchSubagents(scratch, session.id).clear();
+        getScratchTools(scratch, session.id).clear();
+
+        await recomputeSessionState(tx, session, scratch, serverNow, {
+          ended: true,
+          endedAt: eventTime,
+          stateOverride: "finished",
+          stateSinceOverride: eventTime,
+          turnStartedAt: null,
+          lastEventAt: eventTime,
+          subagentsActive: 0,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          eventTime,
+        });
+      } else {
+        // Interactive session: resolve all open conditions and drop from active wall
+        for (const cond of openConds) {
+          await resolveConditionIfNewer(
+            tx,
+            cond,
+            ev,
+            eventTime,
+            "session_ended",
+            serverNow,
+          );
+        }
+
+        getScratchSubagents(scratch, session.id).clear();
+        getScratchTools(scratch, session.id).clear();
+
+        await recomputeSessionState(tx, session, scratch, serverNow, {
+          ended: true,
+          endedAt: eventTime,
+          turnStartedAt: null,
+          lastEventAt: eventTime,
+          subagentsActive: 0,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          eventTime,
+        });
+      }
       break;
     }
 
     case "turn.started": {
-      // Clear open permissions (outcome: unknown), open signals, and open your_move
+      // Clear tombstones for permissions (unknown), signals (next_turn), and your_move (next_turn)
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "unknown",
+        serverNow,
+      });
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: signalSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "next_turn",
+        serverNow,
+      });
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: yourMoveSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "next_turn",
+        serverNow,
+      });
+
       const openConds = await tx
         .select()
         .from(conditions)
@@ -774,9 +1164,28 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
+      let resolvedAny = false;
       for (const cond of openConds) {
         const outcome = cond.kind === "permission" ? "unknown" : "next_turn";
-        await resolveConditionIfNewer(tx, cond, ev, eventTime, outcome, serverNow);
+        const didResolve = await resolveConditionIfNewer(
+          tx,
+          cond,
+          ev,
+          eventTime,
+          outcome,
+          serverNow,
+        );
+        if (didResolve) resolvedAny = true;
+      }
+
+      if (!isNewerThanSession) {
+        // Older turn.started replay: never overwrite newer turnId, turnStartedAt, endedAt, or scratch
+        if (resolvedAny && !session.endedAt) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+        break;
       }
 
       getScratchSubagents(scratch, session.id).clear();
@@ -796,8 +1205,20 @@ export async function applyEventInTx(
     }
 
     case "turn.completed": {
-      // Clear open permission conditions with outcome = "unknown" (never "approved")
+      // Clear open permission conditions with outcome = "unknown" (never "approved"),
+      // and record a durable permission tombstone so older delayed raises stay cleared.
       // Signals are NOT cleared by turn.completed (only by signal.cleared, next turn.started, or session.ended).
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "unknown",
+        serverNow,
+      });
+
       const openPerms = await tx
         .select()
         .from(conditions)
@@ -808,49 +1229,98 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
+      let resolvedAny = false;
       for (const cond of openPerms) {
-        await resolveConditionIfNewer(tx, cond, ev, eventTime, "unknown", serverNow);
+        const didResolve = await resolveConditionIfNewer(
+          tx,
+          cond,
+          ev,
+          eventTime,
+          "unknown",
+          serverNow,
+        );
+        if (didResolve) resolvedAny = true;
       }
 
-      // Compute turn_ran evidence before clearing turnStartedAt
-      const turnEvidence: Evidence[] = [];
-      if (session.turnStartedAt) {
-        const durMs = Math.max(
-          0,
-          eventTime.getTime() - session.turnStartedAt.getTime(),
-        );
-        turnEvidence.push({
-          code: "turn_ran",
-          text: `turn ran ${formatDurationShort(durMs)}`,
-          at: null,
-          atStyle: "ago",
+      // Older turn.completed replay (e.g. T1 seq 8 after T2 turn.started seq 10):
+      // never clobber the newer turn's state or open a stale Your move.
+      if (!isNewerThanSession) {
+        let openedYourMove = false;
+        if (session.attended && !session.endedAt) {
+          const turnKey = ev.turn_id ?? session.turnId ?? ev.event_id;
+          openedYourMove = await upsertConditionNonRegressing(tx, {
+            machineId,
+            sessionId: session.id,
+            dedupeKey: `your_move:${session.id}:${turnKey}`,
+            tombstoneKeys: [yourMoveSessionTombstoneKey(session.id)],
+            kind: "turn_done",
+            tier: "your_move",
+            title: "Turn finished",
+            detail: null,
+            toolName: null,
+            sourceLabel: "turn-end hook",
+            clearsOn: null,
+            evidence: [],
+            since: eventTime,
+            streamId: ev.stream_id,
+            seq: ev.seq,
+            serverNow,
+          });
+        }
+        if ((resolvedAny || openedYourMove) && !session.endedAt) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+        break;
+      }
+
+      if (session.endedAt) {
+        break;
+      }
+
+      // Headless rule (protocol-v0 §10): attended === false raises NO Your move.
+      if (session.attended) {
+        // Compute turn_ran evidence before clearing turnStartedAt
+        const turnEvidence: Evidence[] = [];
+        if (session.turnStartedAt) {
+          const durMs = Math.max(
+            0,
+            eventTime.getTime() - session.turnStartedAt.getTime(),
+          );
+          turnEvidence.push({
+            code: "turn_ran",
+            text: `turn ran ${formatDurationShort(durMs)}`,
+            at: null,
+            atStyle: "ago",
+          });
+        }
+
+        const turnKey = ev.turn_id ?? session.turnId ?? ev.event_id;
+        await upsertConditionNonRegressing(tx, {
+          machineId,
+          sessionId: session.id,
+          dedupeKey: `your_move:${session.id}:${turnKey}`,
+          tombstoneKeys: [yourMoveSessionTombstoneKey(session.id)],
+          kind: "turn_done",
+          tier: "your_move",
+          title: "Turn finished",
+          detail: null,
+          toolName: null,
+          sourceLabel: "turn-end hook",
+          clearsOn: null,
+          evidence: turnEvidence,
+          since: eventTime,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          serverNow,
         });
       }
-
-      const turnKey = ev.turn_id ?? session.turnId ?? ev.event_id;
-      await upsertConditionNonRegressing(tx, {
-        machineId,
-        sessionId: session.id,
-        dedupeKey: `your_move:${session.id}:${turnKey}`,
-        kind: "turn_done",
-        tier: "your_move",
-        title: "Turn finished",
-        detail: null,
-        toolName: null,
-        sourceLabel: "turn-end hook",
-        clearsOn: null,
-        evidence: turnEvidence,
-        since: eventTime,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        serverNow,
-      });
 
       getScratchSubagents(scratch, session.id).clear();
       getScratchTools(scratch, session.id).clear();
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
         turnId: ev.turn_id ?? session.turnId,
         turnStartedAt: null,
         lastEventAt: eventTime,
@@ -864,7 +1334,18 @@ export async function applyEventInTx(
 
     case "turn.failed":
     case "turn.interrupted": {
-      // Clear open permission conditions with outcome = "unknown"
+      // Clear open permission conditions with outcome = "unknown" + durable tombstone
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "unknown",
+        serverNow,
+      });
+
       const openPerms = await tx
         .select()
         .from(conditions)
@@ -875,15 +1356,36 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
+      let resolvedAny = false;
       for (const cond of openPerms) {
-        await resolveConditionIfNewer(tx, cond, ev, eventTime, "unknown", serverNow);
+        const didResolve = await resolveConditionIfNewer(
+          tx,
+          cond,
+          ev,
+          eventTime,
+          "unknown",
+          serverNow,
+        );
+        if (didResolve) resolvedAny = true;
+      }
+
+      if (!isNewerThanSession) {
+        if (resolvedAny && !session.endedAt) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+        break;
+      }
+
+      if (session.endedAt) {
+        break;
       }
 
       getScratchSubagents(scratch, session.id).clear();
       getScratchTools(scratch, session.id).clear();
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
         turnId: ev.turn_id ?? session.turnId,
         turnStartedAt: null,
         lastEventAt: eventTime,
@@ -896,6 +1398,10 @@ export async function applyEventInTx(
     }
 
     case "tool.started": {
+      if (!isNewerThanSession || session.endedAt) {
+        break;
+      }
+
       const tools = getScratchTools(scratch, session.id);
       tools.set(ev.payload.tool_use_id, {
         toolUseId: ev.payload.tool_use_id,
@@ -904,7 +1410,6 @@ export async function applyEventInTx(
       });
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
         lastEventAt: eventTime,
         streamId: ev.stream_id,
         seq: ev.seq,
@@ -915,6 +1420,21 @@ export async function applyEventInTx(
 
     case "tool.completed":
     case "tool.failed": {
+      const outcome =
+        ev.type === "tool.completed" ? "tool_completed" : "tool_failed";
+
+      // Record durable per-tool tombstone so a delayed permission.requested for this tool stays cleared
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: permToolTombstoneKey(session.id, ev.payload.tool_use_id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: outcome,
+        serverNow,
+      });
+
       const tools = getScratchTools(scratch, session.id);
       tools.delete(ev.payload.tool_use_id);
 
@@ -929,21 +1449,35 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
-      const outcome =
-        ev.type === "tool.completed" ? "tool_completed" : "tool_failed";
+      let resolvedAny = false;
       for (const cond of openPerms) {
         if (cond.dedupeKey.endsWith(suffix)) {
-          await resolveConditionIfNewer(tx, cond, ev, eventTime, outcome, serverNow);
+          const didResolve = await resolveConditionIfNewer(
+            tx,
+            cond,
+            ev,
+            eventTime,
+            outcome,
+            serverNow,
+          );
+          if (didResolve) resolvedAny = true;
         }
       }
 
-      await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
-        lastEventAt: eventTime,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        eventTime,
-      });
+      if (!session.endedAt) {
+        if (isNewerThanSession) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            lastEventAt: eventTime,
+            streamId: ev.stream_id,
+            seq: ev.seq,
+            eventTime,
+          });
+        } else if (resolvedAny) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+      }
       break;
     }
 
@@ -952,8 +1486,19 @@ export async function applyEventInTx(
       const idSet = new Set(ev.payload.tool_use_ids);
       for (const tid of idSet) {
         tools.delete(tid);
+        await recordTombstone(tx, {
+          machineId,
+          dedupeKey: permToolTombstoneKey(session.id, tid),
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          resolvedAt: eventTime,
+          resolvedByEventId: ev.event_id,
+          resolutionOutcome: "tool_batch_completed",
+          serverNow,
+        });
       }
 
+      let resolvedAny = false;
       if (idSet.size > 0) {
         const openPerms = await tx
           .select()
@@ -968,7 +1513,7 @@ export async function applyEventInTx(
         for (const cond of openPerms) {
           for (const tid of idSet) {
             if (cond.dedupeKey.endsWith(`:tid:${tid}`)) {
-              await resolveConditionIfNewer(
+              const didResolve = await resolveConditionIfNewer(
                 tx,
                 cond,
                 ev,
@@ -976,23 +1521,35 @@ export async function applyEventInTx(
                 "tool_batch_completed",
                 serverNow,
               );
+              if (didResolve) resolvedAny = true;
               break;
             }
           }
         }
       }
 
-      await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
-        lastEventAt: eventTime,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        eventTime,
-      });
+      if (!session.endedAt) {
+        if (isNewerThanSession) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            lastEventAt: eventTime,
+            streamId: ev.stream_id,
+            seq: ev.seq,
+            eventTime,
+          });
+        } else if (resolvedAny) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+      }
       break;
     }
 
     case "permission.requested": {
+      if (session.endedAt) {
+        break;
+      }
+
       const turnKey = ev.turn_id ?? session.turnId ?? "_";
       const toolUseId = ev.payload.tool_use_id?.trim() || null;
       const requestId = ev.payload.request_id?.trim() || null;
@@ -1002,10 +1559,16 @@ export async function applyEventInTx(
           ? `perm:${session.id}:${turnKey}:req:${requestId}`
           : `perm:${session.id}:${turnKey}:ev:${ev.event_id}`;
 
-      await upsertConditionNonRegressing(tx, {
+      const tombstoneKeys = [permSessionTombstoneKey(session.id)];
+      if (toolUseId) {
+        tombstoneKeys.push(permToolTombstoneKey(session.id, toolUseId));
+      }
+
+      const opened = await upsertConditionNonRegressing(tx, {
         machineId,
         sessionId: session.id,
         dedupeKey,
+        tombstoneKeys,
         kind: "permission",
         tier: "needs_you",
         title: `Approve ${ev.payload.tool_label}`,
@@ -1023,17 +1586,26 @@ export async function applyEventInTx(
         serverNow,
       });
 
-      await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
-        lastEventAt: eventTime,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        eventTime,
-      });
+      if (isNewerThanSession) {
+        await recomputeSessionState(tx, session, scratch, serverNow, {
+          lastEventAt: eventTime,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          eventTime,
+        });
+      } else if (opened) {
+        await recomputeSessionState(tx, session, scratch, serverNow, {
+          eventTime,
+        });
+      }
       break;
     }
 
     case "subagent.started": {
+      if (!isNewerThanSession || session.endedAt) {
+        break;
+      }
+
       const subSet = getScratchSubagents(scratch, session.id);
       const isNew = !subSet.has(ev.payload.agent_id);
       subSet.add(ev.payload.agent_id);
@@ -1042,7 +1614,6 @@ export async function applyEventInTx(
         : Math.max(subSet.size, session.subagentsActive);
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
         lastEventAt: eventTime,
         subagentsActive: nextCount,
         streamId: ev.stream_id,
@@ -1053,6 +1624,10 @@ export async function applyEventInTx(
     }
 
     case "subagent.completed": {
+      if (!isNewerThanSession || session.endedAt) {
+        break;
+      }
+
       const subSet = getScratchSubagents(scratch, session.id);
       const existed = subSet.delete(ev.payload.agent_id);
       const nextCount = existed
@@ -1060,7 +1635,6 @@ export async function applyEventInTx(
         : Math.max(0, session.subagentsActive - 1);
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
         lastEventAt: eventTime,
         subagentsActive: nextCount,
         streamId: ev.stream_id,
@@ -1072,10 +1646,43 @@ export async function applyEventInTx(
 
     case "signal.raised": {
       const dedupeKey = `signal:${session.id}:${ev.payload.signal_id}`;
-      await upsertConditionNonRegressing(tx, {
+
+      // If a headless session has already ended, any signal raised for it lives at machine scope
+      // without un-ending the finished session.
+      if (session.endedAt && !session.attended) {
+        await upsertConditionNonRegressing(tx, {
+          machineId,
+          sessionId: null,
+          dedupeKey,
+          tombstoneKeys: [
+            signalSessionTombstoneKey(session.id),
+            signalMachineTombstoneKey(machineId),
+          ],
+          kind: ev.payload.kind,
+          tier: "needs_you",
+          title: SIGNAL_TITLES[ev.payload.kind] ?? "Signal raised",
+          detail: ev.payload.message ? ev.payload.message.slice(0, 240) : null,
+          toolName: null,
+          sourceLabel: "aoc signal",
+          clearsOn: MACHINE_SIGNAL_CLEARS_ON,
+          evidence: [],
+          since: eventTime,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          serverNow,
+        });
+        break;
+      }
+
+      if (session.endedAt) {
+        break;
+      }
+
+      const opened = await upsertConditionNonRegressing(tx, {
         machineId,
         sessionId: session.id,
         dedupeKey,
+        tombstoneKeys: [signalSessionTombstoneKey(session.id)],
         kind: ev.payload.kind,
         tier: "needs_you",
         title: SIGNAL_TITLES[ev.payload.kind] ?? "Signal raised",
@@ -1090,17 +1697,33 @@ export async function applyEventInTx(
         serverNow,
       });
 
-      await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
-        lastEventAt: eventTime,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        eventTime,
-      });
+      if (isNewerThanSession) {
+        await recomputeSessionState(tx, session, scratch, serverNow, {
+          lastEventAt: eventTime,
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          eventTime,
+        });
+      } else if (opened) {
+        await recomputeSessionState(tx, session, scratch, serverNow, {
+          eventTime,
+        });
+      }
       break;
     }
 
     case "signal.cleared": {
+      await recordTombstone(tx, {
+        machineId,
+        dedupeKey: signalSessionTombstoneKey(session.id),
+        streamId: ev.stream_id,
+        seq: ev.seq,
+        resolvedAt: eventTime,
+        resolvedByEventId: ev.event_id,
+        resolutionOutcome: "signal_cleared",
+        serverNow,
+      });
+
       const openSignals = await tx
         .select()
         .from(conditions)
@@ -1111,8 +1734,9 @@ export async function applyEventInTx(
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
+      let resolvedAny = false;
       for (const cond of openSignals) {
-        await resolveConditionIfNewer(
+        const didResolve = await resolveConditionIfNewer(
           tx,
           cond,
           ev,
@@ -1120,15 +1744,23 @@ export async function applyEventInTx(
           "signal_cleared",
           serverNow,
         );
+        if (didResolve) resolvedAny = true;
       }
 
-      await recomputeSessionState(tx, session, scratch, serverNow, {
-        ended: false,
-        lastEventAt: eventTime,
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        eventTime,
-      });
+      if (!session.endedAt) {
+        if (isNewerThanSession) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            lastEventAt: eventTime,
+            streamId: ev.stream_id,
+            seq: ev.seq,
+            eventTime,
+          });
+        } else if (resolvedAny) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            eventTime,
+          });
+        }
+      }
       break;
     }
   }
@@ -1169,14 +1801,15 @@ export async function applySnapshotInTx(
 }
 
 /**
- * 1 s internal sweep (`protocol-v0.md` §5):
+ * 1 s internal sweep (`protocol-v0.md` §5 and §10):
  * 1. Machine connectivity by server receipt time (`last_snapshot_at`):
  *    - >= 60 s -> unreachable
  *    - >= 30 s -> stale
  *    - < 30 s  -> online
- * 2. Your-move 8 h aging to idle:
- *    - Open `your_move` conditions whose session has had no events for >= 8 h
- *      are resolved (`aged_to_idle`) and their session collapses to `idle`.
+ * 2. Your-move 8 h aging to idle.
+ * 3. Machine-scoped signals (including re-homed headless signals) 8 h aging.
+ * 4. Finished headless sessions 10 min linger expiry (flips `finished` -> `ended`).
+ * 5. Lazily expire pending enrollment requests.
  *
  * Returns `true` if any projection state changed.
  */
@@ -1274,7 +1907,50 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
     changed = true;
   }
 
-  // 3. Lazily expire pending enrollment requests so Header.pendingEnrollmentCount stays fresh
+  // 3. Machine-scoped signals (including re-homed headless signals) 8 h aging
+  const signalCutoff = new Date(nowMs - MACHINE_SIGNAL_TTL_MS);
+  const expiredMachineSignals = await db
+    .update(conditions)
+    .set({
+      status: "resolved",
+      resolvedAt: now,
+      resolutionOutcome: "aged_out",
+      updatedAt: now,
+    })
+    .where(
+      and(
+        isNull(conditions.sessionId),
+        inArray(conditions.kind, SIGNAL_KINDS),
+        inArray(conditions.status, ["open", "stale"]),
+        lte(conditions.since, signalCutoff),
+      ),
+    )
+    .returning({ id: conditions.id });
+  if (expiredMachineSignals.length > 0) {
+    changed = true;
+  }
+
+  // 4. Finished headless sessions 10 min linger expiry (notifies SSE when they drop off)
+  const finishedCutoff = new Date(nowMs - FINISHED_LINGER_MS);
+  const expiredFinished = await db
+    .update(agentSessions)
+    .set({
+      state: "ended",
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(agentSessions.state, "finished"),
+        isNotNull(agentSessions.endedAt),
+        lte(agentSessions.endedAt, finishedCutoff),
+      ),
+    )
+    .returning({ id: agentSessions.id });
+  if (expiredFinished.length > 0) {
+    changed = true;
+  }
+
+  // 5. Lazily expire pending enrollment requests so Header.pendingEnrollmentCount stays fresh
   const expiredEnrollments = await expirePendingEnrollments(now);
   if (expiredEnrollments > 0) {
     changed = true;

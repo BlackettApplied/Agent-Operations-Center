@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { and, eq, gt } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -27,17 +28,29 @@ export function isDevNoAuthEnabled(): boolean {
 }
 
 let ownerConfigured = false;
+let ownerReadyPromise: Promise<void> | null = null;
+
+function readOwnerPasswordFromEnv(): string | null {
+  const filePath = process.env.AOC_OWNER_PASSWORD_FILE;
+  if (filePath) {
+    const fromFile = readFileSync(filePath, "utf8").replace(/[\r\n]+$/, "");
+    if (fromFile.length > 0) return fromFile;
+  }
+  const direct = process.env.AOC_OWNER_PASSWORD;
+  if (direct && direct.length > 0) return direct;
+  return null;
+}
 
 /**
- * Hashes `AOC_OWNER_PASSWORD` at startup with `Bun.password.hash` (never logging it)
- * and upserts the single owner row in `users`.
+ * Hashes `AOC_OWNER_PASSWORD` (or `AOC_OWNER_PASSWORD_FILE`) at startup with `Bun.password.hash`
+ * (never logging it) and upserts the single owner row in `users`.
  */
 async function bootstrapOwnerPassword(): Promise<void> {
-  const rawPassword = process.env.AOC_OWNER_PASSWORD;
+  const rawPassword = readOwnerPasswordFromEnv();
   if (!rawPassword || rawPassword.length === 0) {
     ownerConfigured = false;
     console.warn(
-      "[aoc-server] AOC_OWNER_PASSWORD is not set; owner login and /api/v1/admin/* will remain locked until configured.",
+      "[aoc-server] AOC_OWNER_PASSWORD / AOC_OWNER_PASSWORD_FILE is not set; owner login and /api/v1/admin/* will remain locked until configured.",
     );
     return;
   }
@@ -64,13 +77,18 @@ async function bootstrapOwnerPassword(): Promise<void> {
   console.log("[aoc-server] Owner password hashed and bootstrapped.");
 }
 
-const ownerReadyPromise: Promise<void> = bootstrapOwnerPassword().catch((err) => {
-  console.error("[aoc-server] Failed to bootstrap owner account:", err);
-});
-
-export async function waitForOwnerBootstrap(): Promise<boolean> {
+export async function initOwnerBootstrap(): Promise<boolean> {
+  if (!ownerReadyPromise) {
+    ownerReadyPromise = bootstrapOwnerPassword().catch((err) => {
+      console.error("[aoc-server] Failed to bootstrap owner account:", err);
+    });
+  }
   await ownerReadyPromise;
   return ownerConfigured;
+}
+
+export async function waitForOwnerBootstrap(): Promise<boolean> {
+  return initOwnerBootstrap();
 }
 
 export function shouldUseSecureCookie(c: Context, audience: string): boolean {
