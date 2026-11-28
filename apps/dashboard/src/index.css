@@ -3107,9 +3107,12 @@
     display: grid;
     /* The machine name spans the icon column and the next, so the buttons follow it. */
     grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+    /* The state label sits under the time, so the machine line only holds the name
+       and its buttons. */
     grid-template-areas:
       "g main main main age"
-      "where where btns . cap"
+      "g main main main cap"
+      "where where btns btns btns"
       "ev ev ev ev ev"
       "act act act act act";
     column-gap: 0.9rem;
@@ -3339,6 +3342,46 @@
   .row > .cap {
     font-size: 1rem;
     white-space: nowrap;
+    align-self: start;
+    justify-self: end;
+  }
+
+  .row > .age {
+    align-self: end;
+  }
+
+  /* Tiles: on phone every row is its own card, trimmed in its tier's colour, so the
+     groups read apart instead of running together as one list. Needs you and Machine
+     missing keep their own amber/coral cards above. */
+  .t-ym > .row,
+  .t-wk > .row,
+  .t-idle > .row,
+  .t-fin > .row,
+  .t-lk > .row,
+  .t-unk > .row {
+    margin-top: 0.9rem;
+    padding: 1.2rem 1.3rem;
+    border: 1px solid var(--rule);
+    border-radius: 1rem;
+    background: rgba(13, 17, 22, 0.68);
+  }
+
+  .t-ym > .row {
+    border-color: rgba(140, 200, 255, 0.38);
+    background: linear-gradient(180deg, rgba(140, 200, 255, 0.07), rgba(140, 200, 255, 0.02));
+  }
+
+  .t-wk > .row {
+    border-color: rgba(140, 200, 255, 0.2);
+  }
+
+  .tier > h2 {
+    padding-bottom: 0.3rem;
+  }
+
+  /* The machine name sizes its column instead of being squeezed to an ellipsis. */
+  .row > .where {
+    min-width: max-content;
   }
 
   /* Machine strip stacks cleanly in a single column on phone */
