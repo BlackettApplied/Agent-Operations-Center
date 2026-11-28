@@ -295,6 +295,7 @@ fn build_snapshot() -> TelemetrySnapshot {
             depth: 0,
             dropped_total: 0,
         },
+        rustdesk_id: None,
     }
 }
 

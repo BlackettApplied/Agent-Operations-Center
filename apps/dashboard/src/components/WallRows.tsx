@@ -592,8 +592,8 @@ export function SessionRowView({
         {!fin && session.activityLabel && (
           <span className="fact bg-work">{session.activityLabel}</span>
         )}
-        {!fin && <ActivityTrace activity={session.activity} />}
       </div>
+      <div className="tr">{!fin && <ActivityTrace activity={session.activity} />}</div>
       <div className="where">
         {lk && (
           <span className="off" title={`${machine.name} is ${machine.connectivity}`}>

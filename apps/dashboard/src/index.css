@@ -15,8 +15,11 @@
   --sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, Menlo, monospace;
   --c-g: 4.6rem;
-  --c-where: 27rem;
-  --c-age: 11rem;
+  /* Right-hand columns are fixed and packed tight (activity, machine, age) so the left side
+     takes whatever width is left. Tiers with larger type widen them below. */
+  --c-trace: 13rem;
+  --c-where: 17rem;
+  --c-age: 7.5rem;
   /* density 0 = comfortable. fit() steps to .d1/.d2/.d3/.d4 only when the board would overflow. */
   --tier-gap: 2rem;
   --pad-big: 1.45rem;
@@ -264,6 +267,77 @@
   border-radius: 50%;
   background: var(--ink-3);
   animation: breathe 2.4s ease-in-out infinite;
+}
+
+/* Live: a small muted green light that twinkles. The base drifts between dark greens; two
+   sparkles on uneven cycles flash bright now and then. */
+.stream .dot.live {
+  position: relative;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: #1b5e3b;
+  box-shadow: 0 0 0.5rem rgba(52, 168, 104, 0.22);
+  animation: live-drift 6.7s ease-in-out infinite;
+}
+
+.stream .dot.live::before,
+.stream .dot.live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.stream .dot.live::before {
+  background: #9dffc4;
+  box-shadow: 0 0 0.7rem 0.15rem rgba(125, 255, 175, 0.55);
+  animation: live-twinkle 4.3s ease-out infinite;
+}
+
+.stream .dot.live::after {
+  background: #4fd88a;
+  box-shadow: 0 0 0.5rem 0.1rem rgba(79, 216, 138, 0.45);
+  animation: live-twinkle 7.1s ease-out 1.9s infinite;
+}
+
+@keyframes live-drift {
+  0%,
+  100% {
+    background: #1a5a39;
+  }
+  22% {
+    background: #237249;
+  }
+  40% {
+    background: #164d31;
+  }
+  57% {
+    background: #2a8455;
+  }
+  66% {
+    background: #1b5e3b;
+  }
+  84% {
+    background: #206a43;
+  }
+}
+
+@keyframes live-twinkle {
+  0%,
+  78%,
+  100% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+  90% {
+    opacity: 0.35;
+    transform: scale(1);
+  }
 }
 
 .stream svg {
@@ -518,11 +592,11 @@
 
 .row {
   display: grid;
-  grid-template-columns: var(--c-g) minmax(0, 1fr) var(--c-where) var(--c-age);
+  grid-template-columns: var(--c-g) minmax(0, 1fr) var(--c-trace) var(--c-where) var(--c-age);
   grid-template-areas:
-    "g main where age"
-    "g ev act cap";
-  column-gap: 2rem;
+    "g main tr where age"
+    "g ev ev act cap";
+  column-gap: 1.6rem;
   align-items: baseline;
   padding: var(--pad-wk) 1.6rem calc(var(--pad-wk) + 0.05rem);
   border-bottom: 1px solid var(--rule);
@@ -539,6 +613,43 @@
   align-items: baseline;
   min-width: 0;
   white-space: nowrap;
+}
+
+.row > .tr {
+  grid-area: tr;
+  display: flex;
+  justify-content: flex-end;
+  align-self: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.row > .tr:empty {
+  visibility: hidden;
+}
+
+/* Attention rows carry no activity trace; the column folds away. */
+.row.ny,
+.row.ym,
+.row.mm {
+  --c-trace: 0rem;
+}
+
+.row.ym {
+  --c-where: 19rem;
+  --c-age: 9rem;
+}
+
+.row.ny,
+.row.mm {
+  --c-where: 26rem;
+  --c-age: 14rem;
+}
+
+.row > .where > .machine {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .row > .where {
@@ -881,8 +992,6 @@
 }
 
 .trace {
-  margin-left: auto;
-  padding-left: 2rem;
   align-self: center;
   display: inline-flex;
   align-items: flex-end;
@@ -1877,6 +1986,8 @@
 @media (prefers-reduced-motion: reduce) {
   .pulse,
   .stream .dot,
+  .stream .dot.live::before,
+  .stream .dot.live::after,
   .auth-checking svg {
     animation: none;
   }
@@ -2087,6 +2198,7 @@
 }
 
 .ms-count {
+  text-transform: none;
   font-family: var(--mono);
   font-weight: 400;
   letter-spacing: 0;
@@ -2165,12 +2277,72 @@
 }
 
 .ms-name {
+  flex-shrink: 0;
+  max-width: 100%;
   font-size: 1.2rem;
   font-weight: 500;
   color: var(--ink-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Busy or idle at a glance: green "N working" on busy cards; idle cards go hollow (dashed)
+   so a machine with nothing to do stands out in the row. */
+.ms-work {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ms-work.busy {
+  color: #5fbf8a;
+}
+
+.ms-work.idle {
+  padding: 0.05rem 0.5rem;
+  border: 1px dashed var(--ink-4);
+  border-radius: 0.4rem;
+  color: var(--ink-2);
+  letter-spacing: 0.04em;
+}
+
+.ms-card.busy {
+  border-color: rgba(95, 191, 138, 0.22);
+}
+
+.ms-card.idle {
+  border-style: dashed;
+  border-color: #313b46;
+  background: transparent;
+}
+
+.ms-card.idle .ms-dot.online {
+  background: var(--ink-3);
+}
+
+.ms-count-idle,
+.ms-count-off {
+  font-weight: 400;
+}
+
+.ms-count-idle {
+  color: var(--ink-1);
+}
+
+.ms-count-off {
+  color: var(--coral);
+}
+
+.pill-idle {
+  padding-left: 0.55rem;
+  margin-left: 0.1rem;
+  border-left: 1px solid var(--rule);
+  color: var(--ink-1);
 }
 
 .ms-os,
@@ -2942,6 +3114,10 @@
   .row > .main > .topic {
     margin-left: 0;
     max-width: 100%;
+  }
+
+  .row > .tr {
+    display: none;
   }
 
   .row > .where {

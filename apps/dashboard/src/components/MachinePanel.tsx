@@ -64,20 +64,48 @@ function CoverageChip({ cov }: { cov: MachineCoverage }) {
   );
 }
 
+/** Agents on a machine right now: working, and waiting on the owner. */
+export interface MachineWork {
+  working: number;
+  waiting: number;
+}
+
+function WorkChip({ work }: { work: MachineWork | undefined }) {
+  const working = work?.working ?? 0;
+  const waiting = work?.waiting ?? 0;
+  if (working > 0) {
+    return (
+      <span className="ms-work busy" title={`${working} working${waiting ? `, ${waiting} waiting on you` : ""}`}>
+        {`${working} working`}
+      </span>
+    );
+  }
+  return (
+    <span className="ms-work idle" title={waiting ? "Nothing working; waiting on you" : "Nothing working"}>
+      {waiting > 0 ? "your move" : "idle"}
+    </span>
+  );
+}
+
 export function MachineStrip({
   machines,
+  work,
   boardNow,
   selectedMachineId,
   onSelectMachine,
 }: {
   machines: Machine[];
+  work: Record<string, MachineWork>;
   boardNow: number;
   selectedMachineId: string | null;
   onSelectMachine: (machineId: string) => void;
 }) {
   if (machines.length === 0) return null;
 
-  const onlineCount = machines.filter((m) => m.connectivity === "online").length;
+  const online = machines.filter((m) => m.connectivity === "online");
+  const busyCount = online.filter((m) => (work[m.machineId]?.working ?? 0) > 0).length;
+  const idleCount = online.length - busyCount;
+  const offCount = machines.length - online.length;
 
   return (
     <section className="machine-strip" aria-label="Fleet machines">
@@ -86,15 +114,16 @@ export function MachineStrip({
           <MachineIcon />
           <span>Machines</span>
           <span className="ms-count">
-            {onlineCount === machines.length
-              ? `${machines.length}`
-              : `${onlineCount}/${machines.length}`}
+            {`${busyCount} busy`}
+            {idleCount > 0 && <b className="ms-count-idle">{` · ${idleCount} idle`}</b>}
+            {offCount > 0 && <b className="ms-count-off">{` · ${offCount} off`}</b>}
           </span>
         </span>
       </div>
       <div className="ms-list">
         {machines.map((m) => {
           const isOnline = m.connectivity === "online";
+          const isBusy = (work[m.machineId]?.working ?? 0) > 0;
           const isSelected = selectedMachineId === m.machineId;
           const mtr = m.metrics;
           const memPct =
@@ -103,19 +132,24 @@ export function MachineStrip({
           return (
             <div
               key={m.machineId}
-              className={`ms-card${!isOnline ? " bad" : ""}${isSelected ? " selected" : ""}`}
+              className={`ms-card${!isOnline ? " bad" : isBusy ? " busy" : " idle"}${isSelected ? " selected" : ""}`}
             >
               <button
                 type="button"
                 className="ms-open"
                 onClick={() => onSelectMachine(m.machineId)}
                 aria-label={`Inspect and configure ${m.name}`}
+                title={m.observerVersion ? `${m.name} · observer v${m.observerVersion}` : m.name}
               >
                 <div className="ms-top">
                   <span className={`ms-dot ${m.connectivity}`} aria-hidden="true" />
                   <span className="ms-name">{m.name}</span>
                   <span className="ms-os">{OS_SHORT_LABEL[m.os] ?? m.os}</span>
-                  {m.observerVersion && <span className="ms-ver">v{m.observerVersion}</span>}
+                  {isOnline ? (
+                    <WorkChip work={work[m.machineId]} />
+                  ) : (
+                    m.observerVersion && <span className="ms-ver">v{m.observerVersion}</span>
+                  )}
                 </div>
 
                 <div className="ms-stats">
@@ -142,13 +176,11 @@ export function MachineStrip({
                   )}
                 </div>
 
-                {m.coverage.length > 0 && (
-                  <div className="ms-covs">
-                    {m.coverage.map((cov) => (
-                      <CoverageChip key={cov.provider} cov={cov} />
-                    ))}
-                  </div>
-                )}
+                <div className="ms-covs">
+                  {m.coverage.map((cov) => (
+                    <CoverageChip key={cov.provider} cov={cov} />
+                  ))}
+                </div>
               </button>
 
               <div className="ms-actions">

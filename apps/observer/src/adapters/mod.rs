@@ -26,9 +26,7 @@ use aoc_protocol::wire::ProviderCoverage;
 use aoc_protocol::Provider;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::outbox::schema::{
-    META_INBOX_DROPPED, META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX,
-};
+use crate::outbox::schema::{META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX};
 
 const INBOX_BATCH_LIMIT: usize = 128;
 
@@ -43,35 +41,38 @@ pub fn provider_coverage(data_dir: &Path) -> Vec<ProviderCoverage> {
     let claude_status = hooks::check_claude_hooks_status(None, data_dir);
     let codex_status = hooks::check_codex_hooks_status(None, data_dir);
 
-    let (claude_last, codex_last, inbox_dropped) = read_coverage_meta_readonly(data_dir);
+    let (claude_last, codex_last, claude_dropped, codex_dropped) = read_coverage_meta_readonly(data_dir);
 
     vec![
         ProviderCoverage {
             provider: Provider::ClaudeCode,
             hooks_installed: claude_status.is_fully_wired(),
             last_event_at: claude_last,
-            inbox_dropped,
+            inbox_dropped: claude_dropped,
         },
         ProviderCoverage {
             provider: Provider::Codex,
             hooks_installed: codex_status.is_fully_wired(),
             last_event_at: codex_last,
-            inbox_dropped,
+            inbox_dropped: codex_dropped,
         },
     ]
 }
 
-fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<String>, u64) {
+/// Hook events a provider lost to a busy inbox, shown on the wall only while recent.
+const DROP_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<String>, u64, u64) {
     let db_path = data_dir.join("aoc.db");
     if !db_path.exists() {
-        return (None, None, 0);
+        return (None, None, 0, 0);
     }
 
     let Ok(conn) = Connection::open_with_flags(
         &db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) else {
-        return (None, None, 0);
+        return (None, None, 0, 0);
     };
     let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
 
@@ -88,11 +89,25 @@ fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<Strin
 
     let claude_last = read_key(META_LAST_EVENT_AT_CLAUDE);
     let codex_last = read_key(META_LAST_EVENT_AT_CODEX);
-    let inbox_dropped = read_key(META_INBOX_DROPPED)
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
+    // Per provider (`inbox_dropped_<provider>`), counted only if the latest drop is within
+    // the window. Older machine-wide drops (`inbox_dropped`) aren't attributed and age out.
+    let cutoff = crate::outbox::time::ms_to_rfc3339_utc(
+        crate::outbox::time::now_ms().saturating_sub(DROP_WINDOW_MS),
+    );
+    let recent_drops = |provider: &str| -> u64 {
+        let recent = read_key(&format!("inbox_dropped_last_at_{provider}"))
+            .is_some_and(|at| at >= cutoff);
+        if !recent {
+            return 0;
+        }
+        read_key(&format!("inbox_dropped_{provider}"))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let claude_dropped = recent_drops("claude_code");
+    let codex_dropped = recent_drops("codex");
 
-    (claude_last, codex_last, inbox_dropped)
+    (claude_last, codex_last, claude_dropped, codex_dropped)
 }
 
 /// Daemon loop entry point: drain up to one batch of rows from `hook_inbox`, normalize each

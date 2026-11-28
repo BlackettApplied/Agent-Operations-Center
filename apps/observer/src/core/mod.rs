@@ -9,6 +9,7 @@ pub mod install;
 pub mod lock;
 pub mod metrics;
 pub mod platform;
+pub mod rustdesk;
 pub mod service;
 pub mod status;
 

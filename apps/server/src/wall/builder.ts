@@ -328,6 +328,11 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     }
   }
 
+  const reportedRustdeskId = (snap: { rustdesk_id?: unknown } | null): string | null => {
+    const id = snap?.rustdesk_id;
+    return typeof id === "string" && /^\d{6,16}$/.test(id) ? id : null;
+  };
+
   const machineDtos: Machine[] = machineRows.map((m) => {
     const snap = m.latestSnapshot ?? null;
     const lastHeartbeatAt = (
@@ -341,7 +346,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       os: m.os as Os,
       connectivity: m.connectivity as MachineConnectivity,
       lastHeartbeatAt,
-      rustdeskId: m.rustdeskId,
+      // The owner's entry wins; else the ID the machine's own RustDesk reported.
+      rustdeskId: m.rustdeskId ?? reportedRustdeskId(snap),
       sessionCount: sessionCountByMachine.get(m.id) ?? 0,
       metrics: projectMachineMetrics(snap, lastHeartbeatAt, serverTime),
       coverage: projectMachineCoverage(snap, serverTime),

@@ -132,14 +132,14 @@ pub fn run_emit(args: EmitArgs) {
     let data_dir = store::resolve_data_dir(args.data_dir);
     let db_path = data_dir.join("aoc.db");
 
+    let provider = normalize_provider_name(&args.provider);
     let mut raw = String::new();
     if io::stdin().read_to_string(&mut raw).is_err() {
-        store::record_dropped(&db_path, "inbox_busy");
+        store::record_dropped(&db_path, &format!("inbox_busy:{provider}"));
         return;
     }
 
     let now_ms = now_epoch_ms();
-    let provider = normalize_provider_name(&args.provider);
     let _ = emit_payload_str(&db_path, &provider, &args.event, &raw, now_ms);
 }
 
@@ -157,19 +157,19 @@ pub fn emit_payload_str(
     let parsed: Value = match serde_json::from_str(cleaned) {
         Ok(v) => v,
         Err(_) => {
-            store::record_dropped(db_path, "inbox_busy");
+            store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
             return false;
         }
     };
 
     let Some(obj) = parsed.as_object() else {
-        store::record_dropped(db_path, "inbox_busy");
+        store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
         return false;
     };
 
     let record = build_inbox_record(provider, event_arg, obj, received_at_ms);
     if store::inbox_insert(db_path, EMIT_BUSY_TIMEOUT_MS, &record).is_err() {
-        store::record_dropped(db_path, "inbox_busy");
+        store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
         return false;
     }
     // A sandboxed `aoc signal` that never reached the inbox is recorded from the hook instead.
@@ -177,7 +177,7 @@ pub fn emit_payload_str(
         super::signal::hook_fallback_record(&record.provider, &record.event, obj, received_at_ms)
     {
         if store::inbox_insert(db_path, EMIT_BUSY_TIMEOUT_MS, &signal_record).is_err() {
-            store::record_dropped(db_path, "inbox_busy");
+            store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
         }
     }
     true

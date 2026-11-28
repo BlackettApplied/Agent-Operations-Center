@@ -21,7 +21,7 @@ import {
   WarnIcon,
   WorkingIcon,
 } from "./Icons";
-import { MachinePanel, MachineStrip } from "./MachinePanel";
+import { type MachineWork, MachinePanel, MachineStrip } from "./MachinePanel";
 import {
   ConfBadge,
   HeartbeatRail,
@@ -181,6 +181,21 @@ export function Wall({
     : [];
   const unknown = snapshot
     ? snapshot.sessions.filter((s) => s.state === "unknown" && s.freshness === "live")
+    : [];
+
+  // Per machine: agents working and agents waiting on the owner. An online machine with
+  // nothing working is idle, which the strip and the pill call out.
+  const machineWork: Record<string, MachineWork> = {};
+  for (const s of working) {
+    (machineWork[s.machineId] ??= { working: 0, waiting: 0 }).working += 1;
+  }
+  for (const a of [...ny, ...ym]) {
+    (machineWork[a.machineId] ??= { working: 0, waiting: 0 }).waiting += 1;
+  }
+  const idleMachines = snapshot
+    ? snapshot.machines.filter(
+        (m) => m.connectivity === "online" && !(machineWork[m.machineId]?.working > 0),
+      )
     : [];
 
   const visualState = deriveVisualState(snapshot, status, liveMachineAttention.length > 0);
@@ -494,6 +509,9 @@ export function Wall({
                     ? `${snapshot.machines.length - missing.length}/${snapshot.machines.length} machines`
                     : `${snapshot.machines.length} ${snapshot.machines.length === 1 ? "machine" : "machines"}`}
                 </span>
+                {idleMachines.length > 0 && (
+                  <span className="pill-idle">{`${idleMachines.length} idle`}</span>
+                )}
               </button>
             )}
             {pendingCount > 0 && (
@@ -557,7 +575,7 @@ export function Wall({
                 </>
               ) : status === "live" ? (
                 <>
-                  <i className="dot" />
+                  <i className="dot live" />
                   <span>
                     Live · updated{" "}
                     <span>
@@ -791,6 +809,7 @@ export function Wall({
         {snapshot && snapshot.machines.length > 0 && (
           <MachineStrip
             machines={snapshot.machines}
+            work={machineWork}
             boardNow={boardNow}
             selectedMachineId={selectedMachineId}
             onSelectMachine={(id) => setSelectedMachineId(id)}

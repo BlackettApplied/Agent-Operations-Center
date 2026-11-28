@@ -352,6 +352,11 @@ pub struct TelemetrySnapshot {
     pub coverage: Vec<ProviderCoverage>,
     pub sessions: SnapshotSessions,
     pub outbox: SnapshotOutbox,
+    /// This machine's RustDesk ID as the local RustDesk install reports it (`--get-id`).
+    /// The server shows it when the owner hasn't entered one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rustdesk_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

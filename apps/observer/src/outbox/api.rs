@@ -85,6 +85,19 @@ pub fn record_dropped(db_path: &std::path::Path, reason: &str) {
     };
     let _ = meta_increment(&conn, count_key, 1);
     let _ = meta_set_if_absent(&conn, since_key, &now_rfc3339_utc());
+    // Per provider, with the time of the latest drop, so the wall shows a drop once, under
+    // the provider that lost it, and lets it age out.
+    if let Some(provider) = reason
+        .strip_prefix("inbox_busy:")
+        .filter(|p| matches!(*p, "claude_code" | "codex"))
+    {
+        let _ = meta_increment(&conn, &format!("inbox_dropped_{provider}"), 1);
+        let _ = crate::outbox::store::meta_set(
+            &conn,
+            &format!("inbox_dropped_last_at_{provider}"),
+            &now_rfc3339_utc(),
+        );
+    }
 }
 
 /// Daemon: read up to `limit` unprocessed inbox rows in id order.

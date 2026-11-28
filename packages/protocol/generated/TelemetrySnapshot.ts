@@ -13,4 +13,9 @@ taken_at: string, heartbeat: SnapshotHeartbeat,
 /**
  * Optional host metrics (populated in M2).
  */
-metrics: HostMetrics | null, coverage: Array<ProviderCoverage>, sessions: SnapshotSessions, outbox: SnapshotOutbox, };
+metrics: HostMetrics | null, coverage: Array<ProviderCoverage>, sessions: SnapshotSessions, outbox: SnapshotOutbox, 
+/**
+ * This machine's RustDesk ID as the local RustDesk install reports it (`--get-id`).
+ * The server shows it when the owner hasn't entered one.
+ */
+rustdesk_id?: string, };
