@@ -31,6 +31,8 @@ pub const META_STREAM_ID: &str = "stream_id";
 pub const META_NEXT_SEQ: &str = "next_seq";
 pub const META_REGISTRATION_ID: &str = "registration_id";
 pub const META_MACHINE_ID: &str = "machine_id";
+/// Server URL that issued the current registration; a different configured server forces re-enrollment.
+pub const META_REGISTERED_SERVER: &str = "registered_server_url";
 pub const META_INBOX_DROPPED: &str = "inbox_dropped";
 pub const META_INBOX_DROPPED_REPORTED: &str = "inbox_dropped_reported";
 pub const META_INBOX_DROPPED_SINCE: &str = "inbox_dropped_since";

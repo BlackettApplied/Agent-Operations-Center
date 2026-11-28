@@ -165,6 +165,7 @@ pub fn allocate_next_seq(conn: &Connection) -> Result<u64, String> {
 pub fn reset_enrollment_and_stream(conn: &Connection) -> Result<(), String> {
     for key in [
         META_REGISTRATION_ID,
+        crate::outbox::schema::META_REGISTERED_SERVER,
         META_MACHINE_ID,
         META_ENROLLMENT_STATE,
         META_ENROLLMENT_REQUEST_ID,

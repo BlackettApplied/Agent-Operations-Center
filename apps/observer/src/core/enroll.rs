@@ -259,6 +259,11 @@ pub async fn ensure_enrolled(
                                 continue;
                             };
                             meta_set(conn, META_REGISTRATION_ID, &reg_id)?;
+                            meta_set(
+                                conn,
+                                crate::outbox::schema::META_REGISTERED_SERVER,
+                                server_url.trim_end_matches('/'),
+                            )?;
                             if let Some(ref mid) = resp.machine_id {
                                 meta_set(conn, META_MACHINE_ID, mid)?;
                             }

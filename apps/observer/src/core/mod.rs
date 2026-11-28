@@ -167,6 +167,16 @@ async fn run_async(args: RunArgs) -> Result<(), String> {
 
     let prev_state = meta_get(&conn, META_ENROLLMENT_STATE)?;
 
+    // The config may already point at the new server (e.g. `aoc service install --server`
+    // saved it before the daemon started), so also compare against the server that issued
+    // the current registration.
+    let registered_server = meta_get(&conn, crate::outbox::schema::META_REGISTERED_SERVER)?;
+    let switched_server = switched_server
+        || registered_server
+            .as_deref()
+            .map(|reg| reg.trim_end_matches('/') != server_url.as_str())
+            .unwrap_or(false);
+
     let signing_key = if args.re_enroll && prev_state.as_deref() == Some("revoked") {
         // Spec §5.6: replacing a revoked registration requires a fresh keypair.
         reset_enrollment_and_stream(&conn)?;
