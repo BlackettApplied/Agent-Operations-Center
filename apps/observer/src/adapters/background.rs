@@ -188,8 +188,10 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     let mut st = existing.clone().unwrap_or_default();
     let mut changed = existing.is_none() && fields.agent_pid.is_some();
 
+    let mut new_process = false;
     if let (Some(pid), Some(start)) = (fields.agent_pid, fields.agent_pid_start) {
         if st.root_pid != Some(pid) || st.root_start != Some(start) {
+            new_process = st.root_pid.is_some();
             st.root_pid = Some(pid);
             st.root_start = Some(start);
             changed = true;
@@ -197,7 +199,9 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     }
 
     match event {
-        "SessionStart" => {
+        // Subagents live inside the agent process: a SessionStart from the same process
+        // (compaction, /clear) keeps them; a new process does not.
+        "SessionStart" if new_process => {
             if !st.subagents.is_empty() {
                 st.subagents.clear();
                 changed = true;
@@ -360,6 +364,10 @@ fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> 
         if session_id.is_empty() || pid > u32::MAX as u64 {
             continue;
         }
+        let updated = v.get("updatedAt").and_then(|u| u.as_i64()).unwrap_or(0);
+        if now_epoch_ms() - updated > IDLE_ENTRY_EXPIRY_MS {
+            continue; // quiet for a day: left to hooks
+        }
         let Some(p) = sys.process(Pid::from_u32(pid as u32)) else { continue };
         if WRAPPERS.contains(&proc_name(p).as_str()) {
             continue; // stale file, pid reused
@@ -371,7 +379,7 @@ fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> 
         st.root_pid = Some(pid as u32);
         st.root_start = Some(p.start_time());
         if st.last_event_ms == 0 {
-            st.last_event_ms = v.get("updatedAt").and_then(|u| u.as_i64()).unwrap_or(0);
+            st.last_event_ms = updated;
         }
         save_state(conn, "claude_code", session_id, &st)?;
     }
@@ -436,6 +444,16 @@ impl BackgroundScanner {
     }
 
     fn scan(&mut self, conn: &Connection) -> Result<(), String> {
+        let started = Instant::now();
+        let res = self.scan_inner(conn);
+        let took = started.elapsed();
+        if took > Duration::from_millis(250) {
+            tracing::warn!(ms = took.as_millis() as u64, "background scan was slow");
+        }
+        res
+    }
+
+    fn scan_inner(&mut self, conn: &Connection) -> Result<(), String> {
         let adopt = self.last_adopt.is_none_or(|t| t.elapsed() >= ADOPT_INTERVAL);
         if !adopt && Self::load_entries(conn)?.is_empty() {
             return Ok(());
@@ -498,7 +516,8 @@ impl BackgroundScanner {
             self.sys.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&want_cmd),
                 false,
-                ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+                // Always: a shell that `exec`s an agent keeps its pid and start time.
+                ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
             );
         }
 
@@ -539,10 +558,11 @@ impl BackgroundScanner {
 
             let mut tally = Tally::default();
             if let Some(r) = root {
-                let is_app_server = shared.contains(&r)
-                    && self.sys.process(r).is_some_and(|p| {
-                        p.cmd().iter().any(|a| a.to_string_lossy() == "app-server")
-                    });
+                // A Codex app server hosts many threads in one process: its children can't
+                // be attributed to a thread, so nobody gets them.
+                let is_app_server = self.sys.process(r).is_some_and(|p| {
+                    p.cmd().iter().any(|a| a.to_string_lossy() == "app-server")
+                });
                 if owner.get(&r) == Some(&i) && !is_app_server {
                     let claude_root = e.provider == "claude_code";
                     walk(&self.sys, &children, r, 0, false, claude_root, &mut tally, &mut 0);
@@ -588,8 +608,9 @@ impl BackgroundScanner {
                 }
             }
 
-            let idle_expired = !had_root
-                && e.state.subagents.is_empty()
+            // Quiet sessions are dropped even while their process lives (Codex has no
+            // SessionEnd); a later hook or adoption brings them back.
+            let idle_expired = e.state.subagents.is_empty()
                 && e.state.reported.is_empty()
                 && now_ms - e.state.last_event_ms > IDLE_ENTRY_EXPIRY_MS;
             if root_dead || idle_expired {

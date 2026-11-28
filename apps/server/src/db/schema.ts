@@ -147,8 +147,11 @@ export interface SessionBackgroundState {
   items: { kind: string; count: number; oldestStartedAt: number | null }[];
   /** When the session last went from not busy to busy (epoch ms). */
   busySince: number | null;
-  /** occurred_at of the report (epoch ms), for ordering. */
+  /** occurred_at of the report (epoch ms), for ordering across stream resets. */
   at: number;
+  /** Observer stream/seq of the report, for ordering within a stream. */
+  streamId?: string;
+  seq?: number;
 }
 
 export const agentSessions = pgTable(

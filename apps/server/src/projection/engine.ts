@@ -664,7 +664,20 @@ async function applySessionBackground(
   const session = rows[0];
   if (!session || session.endedAt) return;
   const prev = session.background ?? null;
-  if (prev && prev.at > eventTime.getTime()) return; // older report
+  // Older report (same stream: lower seq; across a stream reset: older occurred_at).
+  if (
+    prev &&
+    !isNewerStreamSeq(
+      ev.stream_id,
+      ev.seq,
+      eventTime,
+      prev.streamId ?? null,
+      prev.seq ?? null,
+      new Date(prev.at),
+    )
+  ) {
+    return;
+  }
 
   const items = (Array.isArray(ev.payload.items) ? ev.payload.items : [])
     .filter((i) => typeof i.kind === "string" && i.kind.length > 0)
@@ -686,6 +699,8 @@ async function applySessionBackground(
     items,
     busySince: null,
     at: eventTime.getTime(),
+    streamId: ev.stream_id,
+    seq: ev.seq,
   };
   const nowBusy = isBackgroundBusy(next);
   next.busySince = nowBusy ? (wasBusy && prev?.busySince ? prev.busySince : eventTime.getTime()) : null;
@@ -1121,6 +1136,13 @@ export async function applyEventInTx(
       }
 
       const wasEndedOrIdle = session.endedAt !== null || session.state === "idle";
+      if (session.endedAt !== null && session.background) {
+        await tx
+          .update(agentSessions)
+          .set({ background: null })
+          .where(eq(agentSessions.id, session.id));
+        session.background = null;
+      }
       if (wasEndedOrIdle) {
         getScratchSubagents(scratch, session.id).clear();
         getScratchTools(scratch, session.id).clear();
@@ -1143,6 +1165,14 @@ export async function applyEventInTx(
     }
 
     case "session.ended": {
+      // Background work belongs to the process that ended; a resumed session starts clean.
+      if (isNewerThanSession && session.background) {
+        await tx
+          .update(agentSessions)
+          .set({ background: null })
+          .where(eq(agentSessions.id, session.id));
+        session.background = null;
+      }
       // Always record tombstones for replay reconciliation (M0 carryover #2)
       await recordTombstone(tx, {
         machineId,
@@ -2032,6 +2062,8 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
       sessionId: conditions.sessionId,
       since: conditions.since,
       sessionLastEventAt: agentSessions.lastEventAt,
+      background: agentSessions.background,
+      turnStartedAt: agentSessions.turnStartedAt,
     })
     .from(conditions)
     .innerJoin(agentSessions, eq(conditions.sessionId, agentSessions.id))
@@ -2039,8 +2071,13 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
       and(
         eq(conditions.tier, "your_move"),
         inArray(conditions.status, ["open", "stale"]),
-        drizzleSql`COALESCE(${agentSessions.lastEventAt}, ${conditions.since}) <= ${agingCutoffIso}::timestamptz`,
+        // `since` restarts when background work drains, so it counts even if events are older.
+        drizzleSql`GREATEST(COALESCE(${agentSessions.lastEventAt}, ${conditions.since}), ${conditions.since}) <= ${agingCutoffIso}::timestamptz`,
       ),
+    )
+    // A Your move hidden behind running background work is not aging: the lead is busy.
+    .then((rows) =>
+      rows.filter((r) => !(r.turnStartedAt === null && isBackgroundBusy(r.background))),
     );
 
   if (expiredYourMove.length > 0) {
