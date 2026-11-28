@@ -2939,6 +2939,11 @@
     align-items: baseline;
   }
 
+  .row > .main > .topic {
+    margin-left: 0;
+    max-width: 100%;
+  }
+
   .row > .where {
     flex-wrap: wrap;
     white-space: normal;
