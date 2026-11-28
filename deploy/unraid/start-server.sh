@@ -31,6 +31,7 @@ if ! docker network inspect "${NETWORK_NAME}" >/dev/null 2>&1; then
   exit 1
 fi
 
+case "${CONTAINER_NAME}" in aoc-*) ;; *) echo "[aoc-server] refusing to manage container '${CONTAINER_NAME}': AOC only touches names starting with aoc-" >&2; exit 1 ;; esac
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
 echo "[aoc-server] Starting ${CONTAINER_NAME} (${IMAGE}) on ${BIND_IP}:${PORT}..."

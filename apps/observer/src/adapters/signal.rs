@@ -86,7 +86,10 @@ pub fn run_signal(args: SignalArgs) -> Result<(), String> {
                     .to_string(),
             );
         }
-        let signal_id = generate_signal_id();
+        let signal_id = match (&resolved.provider, &resolved.session_id) {
+            (Some(p), Some(sid)) => session_signal_id(p, sid, kind, &clean_msg),
+            _ => generate_signal_id(),
+        };
         let scope_desc = format_scope(&resolved);
         let fields = SignalInboxFields {
             provider: resolved.provider.clone(),
@@ -526,26 +529,33 @@ pub fn hook_fallback_record(
     obj: &serde_json::Map<String, serde_json::Value>,
     received_at_ms: i64,
 ) -> Option<InboxRecord> {
-    let failed_hook = match event {
-        "PostToolUseFailure" => true,
-        "PostToolUse" => false,
-        _ => return None,
-    };
+    if !matches!(event, "PostToolUse" | "PostToolUseFailure") {
+        return None;
+    }
+    let tool_name = obj
+        .get("tool_name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !SHELL_TOOL_NAMES.contains(&tool_name.as_str()) {
+        return None;
+    }
     let command = obj
         .get("tool_input")
         .and_then(|v| v.get("command"))
         .and_then(serde_json::Value::as_str)?;
     let intent = parse_signal_invocation(command)?;
 
-    if !failed_hook {
-        let response = match obj.get("tool_response") {
-            Some(serde_json::Value::String(s)) => s.clone(),
-            Some(other) => other.to_string(),
-            None => String::new(),
-        };
-        if response.contains("signal raised (") || response.contains("signal cleared (") {
-            return None; // the CLI reached the inbox itself
-        }
+    // Cheap skip when the CLI visibly succeeded. Correctness does not depend on it: a raise
+    // for a resolved session uses the same deterministic signal id as the CLI, so a CLI write
+    // plus a hook write collapse into one condition server-side.
+    let response = match obj.get("tool_response") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    };
+    if response.contains("signal raised (") || response.contains("signal cleared (") {
+        return None;
     }
 
     let session_id = obj
@@ -572,6 +582,10 @@ pub fn hook_fallback_record(
             if message.is_empty() {
                 return None;
             }
+            let signal_id = match (&provider, &session_id) {
+                (Some(p), Some(sid)) => session_signal_id(p, sid, kind, &message),
+                _ => generate_signal_id(),
+            };
             (
                 "signal.raised",
                 SignalInboxFields {
@@ -579,7 +593,7 @@ pub fn hook_fallback_record(
                     session_id,
                     kind: Some(kind),
                     message: Some(message),
-                    signal_id: Some(generate_signal_id()),
+                    signal_id: Some(signal_id),
                 },
             )
         }
@@ -606,9 +620,44 @@ enum ShellToken {
     Sep,
 }
 
+/// Shell-running tool names (Claude `Bash`/`PowerShell`, Codex `Bash`/`shell`/`exec_command`).
+const SHELL_TOOL_NAMES: &[&str] = &[
+    "bash",
+    "powershell",
+    "shell",
+    "exec_command",
+    "local_shell",
+    "shell_command",
+];
+
+/// Shell launchers whose inline-command argument is unwrapped one level.
+const SHELL_LAUNCHERS: &[&str] = &["bash", "sh", "zsh", "dash", "pwsh", "powershell", "cmd"];
+
+/// Signal id shared by the CLI and the hook fallback for the same session signal, so both
+/// paths land on one condition (`signal:<session>:<signal_id>` server-side). Re-raising the
+/// same message later reopens that condition, which is the behavior we want.
+fn session_signal_id(provider: &str, session_id: &str, kind: SignalKind, message: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let kind_json = serde_json::to_string(&kind).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    for part in [provider, session_id, kind_json.as_str(), message] {
+        hasher.update(part.as_bytes());
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    let mut s = String::from("sig_");
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
 /// Find the first `aoc signal …` (or `…\aoc.exe signal …`) invocation in a shell command line.
-/// Handles bash/PowerShell/cmd quoting well enough for agent-written commands, plus one level
-/// of wrapping such as `bash -lc "aoc signal …"`.
+/// `aoc` must be in command position (start of a command segment; PowerShell's `&` call operator
+/// counts as a separator). Inline commands of known shell launchers (`bash -lc "…"`,
+/// `powershell -Command "…"`, `cmd /c "…"`) are unwrapped one level. Text that merely mentions
+/// `aoc signal` (echo/printf/grep arguments, docs) never matches.
 fn parse_signal_invocation(command: &str) -> Option<SignalIntent> {
     parse_signal_invocation_depth(command, 0)
 }
@@ -618,21 +667,29 @@ fn parse_signal_invocation_depth(command: &str, depth: u8) -> Option<SignalInten
         return None;
     }
     let tokens = tokenize_shell(command);
+    let mut at_command_start = true;
     for (i, tok) in tokens.iter().enumerate() {
-        let ShellToken::Word(word) = tok else { continue };
-        if is_aoc_program(word)
-            && matches!(tokens.get(i + 1), Some(ShellToken::Word(w)) if w == "signal")
-        {
-            return parse_signal_args(&tokens[i + 2..]);
+        let word = match tok {
+            ShellToken::Sep => {
+                at_command_start = true;
+                continue;
+            }
+            ShellToken::Word(w) => w,
+        };
+        if !at_command_start {
+            continue;
         }
-    }
-    if depth == 0 {
-        for tok in &tokens {
-            if let ShellToken::Word(word) = tok {
-                if word.contains(' ') {
-                    if let Some(intent) = parse_signal_invocation_depth(word, 1) {
-                        return Some(intent);
-                    }
+        at_command_start = false;
+        if is_aoc_program(word) {
+            if matches!(tokens.get(i + 1), Some(ShellToken::Word(w)) if w == "signal") {
+                return parse_signal_args(&tokens[i + 2..]);
+            }
+            continue;
+        }
+        if depth == 0 && is_shell_launcher(word) {
+            if let Some(inline) = launcher_inline_command(&tokens[i + 1..]) {
+                if let Some(intent) = parse_signal_invocation_depth(inline, 1) {
+                    return Some(intent);
                 }
             }
         }
@@ -640,9 +697,36 @@ fn parse_signal_invocation_depth(command: &str, depth: u8) -> Option<SignalInten
     None
 }
 
-fn is_aoc_program(word: &str) -> bool {
+fn program_base(word: &str) -> String {
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase();
-    base == "aoc" || base == "aoc.exe"
+    base.strip_suffix(".exe").map(str::to_string).unwrap_or(base)
+}
+
+fn is_aoc_program(word: &str) -> bool {
+    program_base(word) == "aoc"
+}
+
+fn is_shell_launcher(word: &str) -> bool {
+    SHELL_LAUNCHERS.contains(&program_base(word).as_str())
+}
+
+/// The argument after `-c`/`-lc`/`-Command`/`/c` in a launcher's argv (same segment only).
+fn launcher_inline_command(args: &[ShellToken]) -> Option<&str> {
+    let mut iter = args.iter();
+    while let Some(ShellToken::Word(w)) = iter.next() {
+        let flag = w.to_ascii_lowercase();
+        let takes_command = flag == "/c"
+            || flag == "-command"
+            || flag == "-c"
+            || (flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with('c') && flag.len() <= 4);
+        if takes_command {
+            return match iter.next() {
+                Some(ShellToken::Word(cmd)) => Some(cmd.as_str()),
+                _ => None,
+            };
+        }
+    }
+    None
 }
 
 fn parse_signal_args(tokens: &[ShellToken]) -> Option<SignalIntent> {
@@ -757,8 +841,17 @@ mod hook_fallback_tests {
             parse_signal_invocation(r#"/bin/bash -lc "aoc signal --needs auth 'log in'""#),
             raise("auth", "log in")
         );
+        assert_eq!(
+            parse_signal_invocation(r#"powershell.exe -NoProfile -Command "aoc signal --needs review 'ok'""#),
+            raise("review", "ok")
+        );
         assert_eq!(parse_signal_invocation("aoc signal --clear"), Some(SignalIntent::Clear));
-        assert_eq!(parse_signal_invocation("echo aoc signal"), None);
+        assert_eq!(parse_signal_invocation("echo aoc signal --clear"), None);
+        assert_eq!(
+            parse_signal_invocation(r"printf '%s\n' 'aoc signal --needs input note'"),
+            None
+        );
+        assert_eq!(parse_signal_invocation("grep -r 'aoc signal --clear' docs"), None);
         assert_eq!(parse_signal_invocation("grep -r signal src"), None);
     }
 
@@ -766,6 +859,7 @@ mod hook_fallback_tests {
     fn fallback_only_when_cli_did_not_succeed() {
         let failed = json!({
             "session_id": "s1",
+            "tool_name": "Bash",
             "tool_input": {"command": "aoc signal --needs review 'look'"},
             "tool_response": "Error: database is read-only"
         });
@@ -778,10 +872,27 @@ mod hook_fallback_tests {
 
         let ok = json!({
             "session_id": "s1",
+            "tool_name": "Bash",
             "tool_input": {"command": "aoc signal --needs review 'look'"},
             "tool_response": {"stdout": "signal raised (review, codex session s1, id=sig_1)\n"}
         });
         assert!(hook_fallback_record("claude_code", "PostToolUse", ok.as_object().unwrap(), 1).is_none());
         assert!(hook_fallback_record("codex", "PreToolUse", failed.as_object().unwrap(), 1).is_none());
+
+        let patch = json!({
+            "session_id": "s1",
+            "tool_name": "apply_patch",
+            "tool_input": {"command": "aoc signal --needs review 'look'"},
+            "tool_response": ""
+        });
+        assert!(hook_fallback_record("codex", "PostToolUse", patch.as_object().unwrap(), 1).is_none());
+
+        // Same session + kind + message -> same id as the CLI would mint.
+        assert!(rec.fields_json.contains(&session_signal_id(
+            "codex",
+            "s1",
+            SignalKind::Review,
+            "look"
+        )));
     }
 }

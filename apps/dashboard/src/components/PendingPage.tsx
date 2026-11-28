@@ -14,6 +14,7 @@ import {
   RefreshIcon,
   WarnIcon,
 } from "./Icons";
+import { copyOrShow } from "../lib/clipboard";
 
 export interface PendingPageProps {
   onBackToWall: () => void;
@@ -50,10 +51,12 @@ function CopyTextButton({ value, label }: { value: string; label: string }) {
   }, []);
 
   const onCopy = () => {
-    navigator.clipboard?.writeText(value).catch(() => {});
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    void copyOrShow(value, label).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    });
   };
 
   return (

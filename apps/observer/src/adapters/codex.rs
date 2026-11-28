@@ -358,6 +358,17 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             // Interrupted tools produce no PostToolUse; turn.interrupted retires open permissions
             // on the server with outcome `unknown`.
             emitted.push((WireEvent::TurnInterrupted(EmptyPayload {}), turn_id));
+
+            // An interrupted `codex exec` exits too (no Stop follows), so end it like Stop does.
+            if state.attended == Some(false) {
+                state.announced = false;
+                emitted.push((
+                    WireEvent::SessionEnded(SessionEndedPayload {
+                        reason: "headless_exit".to_string(),
+                    }),
+                    None,
+                ));
+            }
         }
 
         other => {

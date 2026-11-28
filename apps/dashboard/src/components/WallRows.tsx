@@ -37,6 +37,7 @@ import {
   WarnIcon,
   WorkingIcon,
 } from "./Icons";
+import { copyOrShow } from "../lib/clipboard";
 
 export type ConfKind = "confirmed" | "inferred" | "last_known";
 
@@ -166,10 +167,12 @@ export function CopyRustdeskButton({
   const id = machine.rustdeskId;
 
   const handleCopy = () => {
-    navigator.clipboard?.writeText(id).catch(() => {});
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    void copyOrShow(id, "RustDesk ID").then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    });
   };
 
   return (
