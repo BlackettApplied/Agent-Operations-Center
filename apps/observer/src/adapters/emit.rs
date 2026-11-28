@@ -94,6 +94,13 @@ pub struct AllowlistedHookFields {
     /// Provider session id of the session that launched this run, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// Local-only: Claude `Stop` inventory of in-flight background work as
+    /// `(task id, kind)`, classified in `aoc emit` (commands are never kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<Vec<(String, String)>>,
+    /// Local-only: background task ids a Claude wake-up prompt reports as finished.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finished_task_ids: Vec<String>,
 }
 
 /// `session.started.parent` from the allowlisted parent fields.
@@ -217,6 +224,21 @@ pub fn build_inbox_record(
         (None, None)
     };
 
+    let is_claude = canonical_provider == "claude_code";
+    let background_tasks = if is_claude && matches!(event.as_str(), "Stop" | "StopFailure") {
+        super::background::classify_inventory(obj.get("background_tasks"), obj.get("session_crons"))
+    } else {
+        None
+    };
+    let finished_task_ids = if is_claude && event == "UserPromptSubmit" {
+        obj.get("prompt")
+            .and_then(Value::as_str)
+            .map(super::background::notification_task_ids)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let session_id = get_str(obj, "session_id");
     let (parent_provider, parent_session_id) =
         match super::signal::parent_session(&canonical_provider, session_id.as_deref()) {
@@ -249,6 +271,8 @@ pub fn build_inbox_record(
         agent_pid_start,
         parent_provider,
         parent_session_id,
+        background_tasks,
+        finished_task_ids,
     };
 
     let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "{}".to_string());

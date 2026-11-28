@@ -89,6 +89,21 @@ struct BgState {
     /// Last report sent to the server.
     #[serde(default)]
     reported: Vec<BackgroundItem>,
+    /// Claude's own inventory from the last `Stop` (`background_tasks`): task id -> kind.
+    #[serde(default)]
+    inventory: Option<Inventory>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+struct Inventory {
+    at_ms: i64,
+    tasks: BTreeMap<String, String>,
+}
+
+/// Kinds the process walk sees for itself on a live agent process; for these the walk wins
+/// over a `Stop` inventory that may have gone stale.
+fn walk_visible(kind: &str) -> bool {
+    matches!(kind, "shell" | "server") || AGENT_BINS.contains(&kind)
 }
 
 /// Hook events where `aoc emit` looks up its agent process. Kept off the per-tool events so
@@ -223,6 +238,25 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
         }
         _ => {}
     }
+    if new_process && st.inventory.take().is_some() {
+        changed = true;
+    }
+    if let Some(tasks) = &fields.background_tasks {
+        let inv = Inventory { at_ms, tasks: tasks.iter().cloned().collect() };
+        if st.inventory.as_ref().map(|i| &i.tasks) != Some(&inv.tasks) {
+            changed = true;
+        }
+        st.inventory = Some(inv);
+    }
+    if !fields.finished_task_ids.is_empty() {
+        if let Some(inv) = st.inventory.as_mut() {
+            for id in &fields.finished_task_ids {
+                if inv.tasks.remove(id).is_some() {
+                    changed = true;
+                }
+            }
+        }
+    }
 
     if matches!(event, "Stop" | "StopFailure" | "SubagentStop" | "SessionStart" | "UserPromptSubmit") {
         SCAN_SOON.store(true, Ordering::Release);
@@ -265,10 +299,16 @@ impl Tally {
         }
     }
 
+    /// Raise a kind's count to at least `n` (merging two views of the same work).
+    fn at_least(&mut self, kind: &str, n: u32) {
+        let e = self.kinds.entry(kind.to_string()).or_insert((0, u64::MAX));
+        e.0 = e.0.max(n);
+    }
+
     fn agents(&self) -> u32 {
         self.kinds
             .iter()
-            .filter(|(k, _)| !matches!(k.as_str(), "shell" | "server" | "subagent"))
+            .filter(|(k, _)| AGENT_BINS.contains(&k.as_str()))
             .map(|(_, v)| v.0)
             .sum()
     }
@@ -276,8 +316,13 @@ impl Tally {
 
 /// Classify a process as an agent CLI. Returns the kind (`agy`, `codex`, ...).
 fn agent_kind(p: &Process) -> Option<String> {
-    let name = proc_name(p);
     let argv: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().to_string()).collect();
+    agent_kind_argv(&proc_name(p), &argv)
+}
+
+/// `agent_kind` on a process name and argv (also used for commands from hook payloads).
+fn agent_kind_argv(name: &str, argv: &[String]) -> Option<String> {
+    let name = name.to_string();
     let argv0 = argv.first().map(|a| base_name(a)).unwrap_or_default();
 
     let mut kind: Option<String> = None;
@@ -606,6 +651,24 @@ impl BackgroundScanner {
                     tally.add("subagent", secs);
                 }
             }
+            if e.state.inventory.as_ref().is_some_and(|inv| now_ms - inv.at_ms > SUBAGENT_EXPIRY_MS) {
+                e.state.inventory = None;
+            }
+            // Claude's own inventory adds what the walk can't see (in-process background
+            // agents, workflows, scheduled wakeups), and stands in for the walk when the
+            // agent process is unknown.
+            if let (false, Some(inv)) = (root_dead, e.state.inventory.as_ref()) {
+                let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+                for kind in inv.tasks.values() {
+                    *counts.entry(kind.as_str()).or_default() += 1;
+                }
+                for (kind, n) in counts {
+                    if root.is_some() && walk_visible(kind) {
+                        continue;
+                    }
+                    tally.at_least(kind, n);
+                }
+            }
 
             let report: Vec<BackgroundItem> = tally
                 .kinds
@@ -811,6 +874,110 @@ fn runs_long_lived(sys: &System, children: &HashMap<Pid, Vec<Pid>>, shell: Pid) 
     false
 }
 
+/// Claude's `Stop`/`StopFailure` inventory (`background_tasks`, `session_crons`) as
+/// `(task id, kind)`, classified here: `shell`, `server`, an agent kind, `subagent`,
+/// `workflow`, `task` (unknown type), `cron`. Commands and descriptions are read only to
+/// classify and are never kept. `None` when the payload has no inventory.
+pub fn classify_inventory(
+    tasks: Option<&serde_json::Value>,
+    crons: Option<&serde_json::Value>,
+) -> Option<Vec<(String, String)>> {
+    let tasks = tasks?.as_array()?;
+    let text = |v: &serde_json::Value, k: &str| {
+        v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
+    let mut out = Vec::new();
+    for (i, t) in tasks.iter().enumerate() {
+        let status = text(t, "status").to_ascii_lowercase();
+        if matches!(
+            status.as_str(),
+            "completed" | "complete" | "done" | "failed" | "error" | "killed" | "stopped"
+                | "cancelled" | "canceled"
+        ) {
+            continue;
+        }
+        let desc = text(t, "description").to_ascii_lowercase();
+        let command = text(t, "command");
+        let kind = match text(t, "type").to_ascii_lowercase().as_str() {
+            "shell" | "bash" | "local_bash" => classify_command(&command),
+            "monitor" => {
+                // Claude's always-on artifact monitors are not work.
+                if desc.starts_with("live updates for artifact ") || desc.starts_with("presence on artifact ") {
+                    continue;
+                }
+                if command.is_empty() { "shell".to_string() } else { classify_command(&command) }
+            }
+            "subagent" | "agent" | "local_agent" | "remote_agent" => "subagent".to_string(),
+            "workflow" => "workflow".to_string(),
+            _ => "task".to_string(),
+        };
+        let id = text(t, "id");
+        out.push((if id.is_empty() { format!("#{i}") } else { id }, kind));
+    }
+    for (i, c) in crons.and_then(|c| c.as_array()).into_iter().flatten().enumerate() {
+        let id = text(c, "id");
+        out.push((if id.is_empty() { format!("cron#{i}") } else { format!("cron:{id}") }, "cron".to_string()));
+    }
+    Some(out)
+}
+
+/// Kind of a background shell command: an agent CLI it runs, `server` for a dev server or
+/// watcher, otherwise `shell`.
+fn classify_command(command: &str) -> String {
+    let mut normalized = command.to_string();
+    for sep in ["&&", "||", ";", "|", "&", "\n", "(", ")", "{", "}"] {
+        normalized = normalized.replace(sep, "\n");
+    }
+    let mut server = false;
+    for segment in normalized.lines() {
+        let tokens: Vec<String> = segment
+            .split_whitespace()
+            .map(|t| t.trim_matches(|c| c == '"' || c == '\'' || c == '`').to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        // Skip env assignments and wrappers (`FOO=1 nohup timeout 60 npm run dev`).
+        let mut start = 0;
+        while let Some(t) = tokens.get(start) {
+            let b = base_name(t);
+            if t.contains('=') && !t.starts_with('-')
+                || matches!(b.as_str(), "nohup" | "env" | "time" | "nice" | "sudo" | "exec" | "command" | "start")
+                || (b == "timeout" || t.parse::<f64>().is_ok() && start > 0 && base_name(&tokens[start - 1]) == "timeout")
+            {
+                start += 1;
+            } else {
+                break;
+            }
+        }
+        let argv = &tokens[start..];
+        let Some(first) = argv.first() else { continue };
+        if let Some(kind) = agent_kind_argv(&base_name(first), argv) {
+            return kind;
+        }
+        server |= is_long_lived_argv(argv);
+    }
+    if server { "server".to_string() } else { "shell".to_string() }
+}
+
+/// Task ids from a Claude wake-up prompt (`<task-notification><task-id>…</task-id>…`).
+/// Only the ids are kept; the prompt itself never is.
+pub fn notification_task_ids(prompt: &str) -> Vec<String> {
+    if !prompt.trim_start().starts_with("<task-notification>") {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    let mut rest = prompt;
+    while let Some(i) = rest.find("<task-id>") {
+        rest = &rest[i + "<task-id>".len()..];
+        let Some(j) = rest.find("</task-id>") else { break };
+        let id = rest[..j].trim();
+        if !id.is_empty() && id.len() <= 128 {
+            ids.push(id.to_string());
+        }
+        rest = &rest[j..];
+    }
+    ids
+}
+
 /// Claude Code runs Bash-tool commands through a shell that sources its shell snapshot.
 fn is_bash_tool_shell(p: &Process) -> bool {
     p.cmd()
@@ -846,6 +1013,47 @@ mod tests {
         t.add("subagent", 5);
         assert_eq!(t.agents(), 2);
         assert_eq!(t.kinds["agy"], (2, 50));
+    }
+
+    #[test]
+    fn stop_inventory_is_classified_locally() {
+        // Shapes captured from a real Claude 2.1.33x Stop hook on Windows.
+        let tasks = serde_json::json!([
+            {"id": "b1", "type": "shell", "status": "running", "description": "Ping", "command": "ping -n 30 127.0.0.1"},
+            {"id": "b2", "type": "shell", "status": "running", "description": "Serve", "command": "npx --yes http-server -p 8765"},
+            {"id": "b3", "type": "shell", "status": "running", "command": "cd app && AOC=1 agy -p \"fix it\" > out.txt"},
+            {"id": "b4", "type": "shell", "status": "running", "command": "timeout 600 npm run dev"},
+            {"id": "a1", "type": "subagent", "status": "running", "agent_type": "general-purpose"},
+            {"id": "m1", "type": "monitor", "status": "running", "description": "live updates for artifact x"},
+            {"id": "w1", "type": "workflow", "status": "pending"},
+            {"id": "z1", "type": "something_new", "status": "running"},
+            {"id": "d1", "type": "shell", "status": "completed", "command": "make"}
+        ]);
+        let crons = serde_json::json!([{"id": "c1"}]);
+        let got = classify_inventory(Some(&tasks), Some(&crons)).unwrap();
+        let kinds: Vec<(&str, &str)> = got.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("b1", "shell"),
+                ("b2", "server"),
+                ("b3", "agy"),
+                ("b4", "server"),
+                ("a1", "subagent"),
+                ("w1", "workflow"),
+                ("z1", "task"),
+                ("cron:c1", "cron"),
+            ]
+        );
+        assert_eq!(classify_inventory(None, None), None);
+        assert_eq!(classify_inventory(Some(&serde_json::json!([])), None), Some(vec![]));
+    }
+
+    #[test]
+    fn wake_up_prompts_yield_task_ids_only() {
+        let p = "<task-notification>\n<task-id>bc4gr3wyj</task-id>\n<status>completed</status>\n<summary>x</summary>\n</task-notification>\n<task-notification><task-id>a15</task-id></task-notification>";
+        assert_eq!(notification_task_ids(p), vec!["bc4gr3wyj", "a15"]);
+        assert!(notification_task_ids("please look at <task-id>x</task-id>").is_empty());
     }
 
     #[test]

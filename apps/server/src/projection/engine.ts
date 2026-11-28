@@ -205,15 +205,17 @@ const BACKGROUND_AGENT_NAMES: Record<string, string> = {
 
 /**
  * Background kinds that are not agent CLIs. `shell` is a Claude background shell the lead
- * waits on (build, tests, a watcher loop): busy. `server` is a shell running a dev server or
- * watcher that never ends on its own: not busy.
+ * waits on (build, tests, a watcher loop), `workflow` and `task` are Claude background work
+ * from its own Stop inventory: busy. `server` (a dev server or watcher that never ends on
+ * its own) and `cron` (a scheduled wakeup) are not busy.
  */
-const NON_AGENT_KINDS = new Set(["shell", "server", "subagent"]);
+const NON_AGENT_KINDS = new Set(["shell", "server", "subagent", "workflow", "task", "cron"]);
+const NOT_BUSY_KINDS = new Set(["server", "cron"]);
 
-/** Agent CLIs, subagents and background shells count as busy; dev servers/watchers do not. */
+/** Agent CLIs, subagents, workflows and background shells count as busy; servers and wakeups do not. */
 export function isBackgroundBusy(bg: SessionBackgroundState | null | undefined): boolean {
   if (!bg) return false;
-  return bg.items.some((i) => i.count > 0 && i.kind !== "server");
+  return bg.items.some((i) => i.count > 0 && !NOT_BUSY_KINDS.has(i.kind));
 }
 
 /**
@@ -240,20 +242,21 @@ export function backgroundSummary(
         (total === 1 ? " agent" : " agents"),
     );
   }
-  const sub = items.find((i) => i.kind === "subagent");
-  if (sub) parts.push(plural(sub.count, "subagent"));
-  const shell = items.find((i) => i.kind === "shell");
-  if (shell) parts.push(plural(shell.count, parts.length > 0 ? "shell" : "background shell"));
+  const count = (kind: string) => items.find((i) => i.kind === kind)?.count ?? 0;
+  if (count("subagent")) parts.push(plural(count("subagent"), "subagent"));
+  if (count("workflow")) parts.push(plural(count("workflow"), "workflow"));
+  if (count("task")) parts.push(plural(count("task"), "background task"));
+  if (count("shell")) parts.push(plural(count("shell"), parts.length > 0 ? "shell" : "background shell"));
   const busy = parts.length > 0;
-  // Dev servers only matter when nothing else runs; next to real work they are noise.
-  const server = busy ? undefined : items.find((i) => i.kind === "server");
-  if (server) parts.push(plural(server.count, "dev server"));
+  // Dev servers and wakeups only matter when nothing else runs; next to real work they are noise.
+  if (!busy && count("server")) parts.push(plural(count("server"), "dev server") + " running");
+  if (!busy && count("cron")) parts.push(count("cron") === 1 ? "wakeup scheduled" : `${count("cron")} wakeups scheduled`);
   const starts = items
-    .filter((i) => !busy || i.kind !== "server")
+    .filter((i) => !busy || !NOT_BUSY_KINDS.has(i.kind))
     .map((i) => i.oldestStartedAt)
     .filter((t): t is number => typeof t === "number");
   return {
-    text: busy ? `waiting on ${parts.join(", ")}` : `${parts.join(", ")} running`,
+    text: busy ? `waiting on ${parts.join(", ")}` : parts.join(", "),
     at: starts.length > 0 ? Math.min(...starts) : null,
     busy,
   };
@@ -759,7 +762,7 @@ async function applySessionBackground(
   const nowBusy = isBackgroundBusy(next);
   // Busy since the oldest agent/subagent/shell started (not when we first saw it), capped at now.
   const busyStarts = items
-    .filter((i) => i.kind !== "server" && typeof i.oldestStartedAt === "number")
+    .filter((i) => !NOT_BUSY_KINDS.has(i.kind) && typeof i.oldestStartedAt === "number")
     .map((i) => i.oldestStartedAt as number);
   const firstSeenBusy = Math.min(eventTime.getTime(), ...busyStarts);
   next.busySince = nowBusy
