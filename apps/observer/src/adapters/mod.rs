@@ -18,6 +18,7 @@ pub mod emit;
 pub mod git_info;
 pub mod hooks;
 pub mod signal;
+pub mod spool;
 pub mod store;
 
 use std::path::Path;
@@ -116,6 +117,12 @@ fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<Strin
 ///
 /// Returns the number of inbox rows processed and acknowledged in this batch.
 pub fn process_inbox(conn: &Connection) -> Result<usize, String> {
+    // Events that missed the lock wait in the spool; they go ahead of anything newer.
+    if let Some(db_path) = conn.path().filter(|p| !p.is_empty()) {
+        if let Err(err) = spool::drain(conn, std::path::Path::new(db_path)) {
+            tracing::warn!(error = %err, "draining spooled hook events failed");
+        }
+    }
     let rows = store::inbox_take(conn, INBOX_BATCH_LIMIT)?;
     if rows.is_empty() {
         return Ok(0);

@@ -168,7 +168,7 @@ pub fn emit_payload_str(
     };
 
     let record = build_inbox_record(provider, event_arg, obj, received_at_ms);
-    if store::inbox_insert(db_path, EMIT_BUSY_TIMEOUT_MS, &record).is_err() {
+    if !enqueue(db_path, &record) {
         store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
         return false;
     }
@@ -176,11 +176,22 @@ pub fn emit_payload_str(
     if let Some(signal_record) =
         super::signal::hook_fallback_record(&record.provider, &record.event, obj, received_at_ms)
     {
-        if store::inbox_insert(db_path, EMIT_BUSY_TIMEOUT_MS, &signal_record).is_err() {
+        if !enqueue(db_path, &signal_record) {
             store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
         }
     }
     true
+}
+
+/// Put one record in the inbox, or in the spool when the database is busy (or when earlier
+/// events are already spooled, so order is kept). False only when both fail.
+fn enqueue(db_path: &Path, record: &crate::outbox::api::InboxRecord) -> bool {
+    if !super::spool::has_pending(db_path)
+        && store::inbox_insert(db_path, EMIT_BUSY_TIMEOUT_MS, record).is_ok()
+    {
+        return true;
+    }
+    super::spool::write(db_path, record).is_ok()
 }
 
 /// Construct an allowlisted `InboxRecord` from a parsed raw hook JSON object.
