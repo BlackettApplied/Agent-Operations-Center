@@ -318,3 +318,34 @@ export const conditionTombstones = pgTable(
     ),
   ],
 );
+
+/** Server-wide settings that are generated once and kept (e.g. the Web Push VAPID key pair). */
+export const serverSettings = pgTable("server_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+/** Browsers/installed apps that asked for phone notifications (Web Push). */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    /** Also alert on Your move (a turn finished), not only Needs you and missing machines. */
+    yourMove: boolean("your_move").notNull().default(false),
+    /** Alert when a machine stops reporting (laptops going to sleep count too). */
+    missing: boolean("missing").notNull().default(true),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+    failures: integer("failures").notNull().default(0),
+  },
+  (table) => [uniqueIndex("uq_push_subscriptions_endpoint").on(table.endpoint)],
+);

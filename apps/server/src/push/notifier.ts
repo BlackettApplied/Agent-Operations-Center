@@ -1,0 +1,292 @@
+/**
+ * Phone notifications (Web Push).
+ *
+ * The server watches the wall and pushes an alert to every subscribed browser/installed app
+ * when something new lands in Needs you, when a machine stops reporting, and (per device,
+ * opt-in) when a turn finishes (Your move). Delivery goes through the browser vendor's push
+ * service (Apple/Google/Mozilla); payloads are end-to-end encrypted (RFC 8291), so the vendor
+ * cannot read them. The server only needs outbound internet; the phone does not need to reach
+ * the server to receive an alert.
+ */
+import type { WallSnapshot } from "@aoc/protocol";
+import { eq, sql as dsql } from "drizzle-orm";
+import webpush from "web-push";
+import { db } from "../db";
+import { pushSubscriptions, serverSettings } from "../db/schema";
+import { runtime } from "../state/runtime";
+import { buildWallSnapshot } from "../wall/builder";
+
+const VAPID_KEY = "vapid";
+const VAPID_SUBJECT = "mailto:aoc@localhost";
+const POLL_MS = 5_000;
+/** More new items than this in one pass become a single summary alert. */
+const MAX_INDIVIDUAL = 3;
+/** Drop a subscription after this many consecutive failed sends. */
+const MAX_FAILURES = 5;
+const BODY_MAX = 160;
+
+type Category = "needs_you" | "your_move" | "missing";
+
+interface Alert {
+  key: string;
+  category: Category;
+  title: string;
+  body: string;
+}
+
+interface Vapid {
+  publicKey: string;
+  privateKey: string;
+}
+
+let vapid: Vapid | null = null;
+
+/** Load the VAPID key pair, generating and storing it on first use. */
+export async function getVapid(): Promise<Vapid> {
+  if (vapid) return vapid;
+  const rows = await db.select().from(serverSettings).where(eq(serverSettings.key, VAPID_KEY));
+  const stored = rows[0]?.value as Vapid | undefined;
+  if (stored?.publicKey && stored?.privateKey) {
+    vapid = stored;
+  } else {
+    const keys = webpush.generateVAPIDKeys();
+    await db
+      .insert(serverSettings)
+      .values({ key: VAPID_KEY, value: keys })
+      .onConflictDoNothing();
+    // Another start may have won the race: read back what is stored.
+    const again = await db.select().from(serverSettings).where(eq(serverSettings.key, VAPID_KEY));
+    vapid = (again[0]?.value as Vapid | undefined) ?? keys;
+  }
+  return vapid;
+}
+
+export interface SubscribeInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  yourMove?: boolean;
+  missing?: boolean;
+  userAgent?: string | null;
+}
+
+export async function saveSubscription(input: SubscribeInput): Promise<void> {
+  const values = {
+    endpoint: input.endpoint,
+    p256dh: input.keys.p256dh,
+    auth: input.keys.auth,
+    yourMove: input.yourMove ?? false,
+    missing: input.missing ?? true,
+    userAgent: input.userAgent?.slice(0, 300) ?? null,
+    failures: 0,
+  };
+  await db
+    .insert(pushSubscriptions)
+    .values(values)
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        p256dh: values.p256dh,
+        auth: values.auth,
+        yourMove: values.yourMove,
+        missing: values.missing,
+        userAgent: values.userAgent,
+        failures: 0,
+      },
+    });
+  ensureRunning();
+}
+
+export async function getSubscription(endpoint: string) {
+  const rows = await db
+    .select({ yourMove: pushSubscriptions.yourMove, missing: pushSubscriptions.missing })
+    .from(pushSubscriptions)
+    .where(eq(pushSubscriptions.endpoint, endpoint));
+  return rows[0] ?? null;
+}
+
+export async function removeSubscription(endpoint: string): Promise<void> {
+  await db.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+}
+
+/** Send a test alert to one subscription. Returns false when the push service refused it. */
+export async function sendTest(endpoint: string): Promise<boolean> {
+  const rows = await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
+  const sub = rows[0];
+  if (!sub) return false;
+  return send(sub, {
+    key: `test:${Date.now()}`,
+    category: "needs_you",
+    title: "AOC notifications are on",
+    body: "You'll get an alert here when an agent needs you.",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Watching the wall
+// ---------------------------------------------------------------------------
+
+/** Keys of alertable items seen on the previous pass; null until the first (seeding) pass. */
+let seen: Set<string> | null = null;
+let timer: ReturnType<typeof setInterval> | null = null;
+let polling = false;
+
+function clip(text: string, max = BODY_MAX): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+/** Everything on the wall right now that could deserve an alert. */
+export function alertsFrom(snapshot: WallSnapshot): Alert[] {
+  const machineName = new Map(snapshot.machines.map((m) => [m.machineId, m.name]));
+  const out: Alert[] = [];
+  for (const item of snapshot.attention) {
+    if (item.freshness !== "live") continue;
+    const machine = machineName.get(item.machineId) ?? "unknown machine";
+    const where = `${machine} · ${item.project}`;
+    if (item.tier === "needs_you") {
+      const what = item.kind === "permission" && item.toolName ? `${item.title}: ${item.toolName}` : item.title;
+      out.push({
+        key: `a:${item.id}`,
+        category: "needs_you",
+        title: `Needs you · ${what}`,
+        body: clip(item.detail ? `${where} — ${item.detail}` : where),
+      });
+    } else if (item.tier === "your_move") {
+      out.push({
+        key: `a:${item.id}`,
+        category: "your_move",
+        title: `Your move · ${item.project}`,
+        body: clip(`${machine} — turn finished`),
+      });
+    }
+  }
+  for (const item of snapshot.machineAttention ?? []) {
+    if (item.freshness !== "live") continue;
+    const machine = machineName.get(item.machineId) ?? "unknown machine";
+    out.push({
+      key: `m:${item.id}`,
+      category: "needs_you",
+      title: `Needs you · ${item.title}`,
+      body: clip(item.detail ? `${machine} — ${item.detail}` : machine),
+    });
+  }
+  for (const m of snapshot.machines) {
+    if (m.connectivity !== "unreachable") continue;
+    out.push({
+      // Keyed by the last heartbeat, so the next drop after it comes back alerts again.
+      key: `mm:${m.machineId}:${m.lastHeartbeatAt}`,
+      category: "missing",
+      title: `Machine missing · ${m.name}`,
+      body: "Its observer stopped reporting.",
+    });
+  }
+  return out;
+}
+
+async function poll(): Promise<void> {
+  if (polling) return;
+  polling = true;
+  try {
+    const subs = await db.select().from(pushSubscriptions);
+    if (subs.length === 0) {
+      // Nothing to notify; forget state so a new subscriber does not get a backlog.
+      seen = null;
+      stop();
+      return;
+    }
+    const snapshot = await buildWallSnapshot(runtime.currentSeq());
+    const current = alertsFrom(snapshot);
+    const fresh = seen ? current.filter((a) => !seen!.has(a.key)) : [];
+    seen = new Set(current.map((a) => a.key));
+    if (fresh.length === 0) return;
+
+    await Promise.all(
+      subs.map(async (sub) => {
+        const wanted = fresh.filter(
+          (a) =>
+            a.category === "needs_you" ||
+            (a.category === "your_move" && sub.yourMove) ||
+            (a.category === "missing" && sub.missing),
+        );
+        if (wanted.length === 0) return;
+        if (wanted.length > MAX_INDIVIDUAL) {
+          const ny = wanted.filter((a) => a.category === "needs_you").length;
+          await send(sub, {
+            key: `summary:${Date.now()}`,
+            category: ny > 0 ? "needs_you" : wanted[0]!.category,
+            title: ny > 0 ? `${ny} agent${ny === 1 ? "" : "s"} need you` : `${wanted.length} updates`,
+            body: clip(wanted.map((a) => a.title.replace(/^[^·]+· /, "")).join(" · ")),
+          });
+          return;
+        }
+        for (const alert of wanted) {
+          await send(sub, alert);
+        }
+      }),
+    );
+  } catch (err) {
+    console.error("[aoc-server] Push notifier pass failed:", err);
+  } finally {
+    polling = false;
+  }
+}
+
+type SubRow = typeof pushSubscriptions.$inferSelect;
+
+async function send(sub: SubRow, alert: Alert): Promise<boolean> {
+  const keys = await getVapid();
+  const payload = JSON.stringify({
+    title: alert.title,
+    body: alert.body,
+    tag: alert.key,
+    url: "/",
+  });
+  try {
+    await webpush.sendNotification(
+      { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+      payload,
+      {
+        vapidDetails: { subject: VAPID_SUBJECT, publicKey: keys.publicKey, privateKey: keys.privateKey },
+        TTL: 60 * 60,
+        urgency: alert.category === "needs_you" ? "high" : "normal",
+      },
+    );
+    await db
+      .update(pushSubscriptions)
+      .set({ lastSentAt: new Date(), failures: 0 })
+      .where(eq(pushSubscriptions.id, sub.id));
+    return true;
+  } catch (err) {
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status === 404 || status === 410) {
+      // The browser dropped this subscription (app removed, permission revoked).
+      await removeSubscription(sub.endpoint);
+      console.log("[aoc-server] Removed expired push subscription");
+      return false;
+    }
+    console.warn(`[aoc-server] Push send failed (${status ?? "network"}): ${(err as Error).message}`);
+    await db
+      .update(pushSubscriptions)
+      .set({ failures: dsql`${pushSubscriptions.failures} + 1` })
+      .where(eq(pushSubscriptions.id, sub.id));
+    if (sub.failures + 1 >= MAX_FAILURES) {
+      await removeSubscription(sub.endpoint);
+      console.log("[aoc-server] Removed push subscription after repeated failures");
+    }
+    return false;
+  }
+}
+
+function stop(): void {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+}
+
+/** Start watching the wall if anyone is subscribed (call at startup and on subscribe). */
+export function ensureRunning(): void {
+  if (timer) return;
+  timer = setInterval(() => void poll(), POLL_MS);
+  void poll();
+}

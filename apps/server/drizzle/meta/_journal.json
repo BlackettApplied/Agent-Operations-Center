@@ -36,6 +36,13 @@
       "when": 1795882473320,
       "tag": "0004_nifty_la_nuit",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795903267055,
+      "tag": "0005_push_notifications",
+      "breakpoints": true
     }
   ]
 }

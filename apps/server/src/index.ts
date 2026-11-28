@@ -61,6 +61,14 @@ import {
 } from "./projection/engine";
 import { runtime } from "./state/runtime";
 import { buildWallSnapshot } from "./wall/builder";
+import {
+  ensureRunning as ensurePushNotifier,
+  getSubscription as getPushSubscription,
+  getVapid,
+  removeSubscription as removePushSubscription,
+  saveSubscription as savePushSubscription,
+  sendTest as sendPushTest,
+} from "./push/notifier";
 import { SSE_HEARTBEAT_INTERVAL_MS, wallBroadcaster } from "./wall/sse";
 
 const PROTOCOL_VERSION: ProtocolVersion = { major: 1, minor: 0 };
@@ -425,6 +433,73 @@ app.get("/api/v1/stream", dashboardReadAuth, (c) => {
       wallBroadcaster.removeClient(client);
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// Phone notifications (Web Push). Owner-only; the subscription endpoint identifies a device.
+// ---------------------------------------------------------------------------
+
+function pushEndpointOf(body: unknown): string | null {
+  const endpoint = (body as { endpoint?: unknown } | null)?.endpoint;
+  if (typeof endpoint !== "string" || endpoint.length > 2048) return null;
+  try {
+    return new URL(endpoint).protocol === "https:" ? endpoint : null;
+  } catch {
+    return null;
+  }
+}
+
+app.get("/api/v1/push/key", adminAuth, async (c) => {
+  const keys = await getVapid();
+  return c.json({ publicKey: keys.publicKey });
+});
+
+app.post("/api/v1/push/subscribe", adminAuth, async (c) => {
+  let body: {
+    subscription?: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+    yourMove?: unknown;
+    missing?: unknown;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid JSON body" }, 400);
+  }
+  const endpoint = pushEndpointOf(body.subscription);
+  const p256dh = body.subscription?.keys?.p256dh;
+  const auth = body.subscription?.keys?.auth;
+  if (!endpoint || typeof p256dh !== "string" || typeof auth !== "string") {
+    return c.json({ error: "BAD_REQUEST", message: "Missing push subscription" }, 400);
+  }
+  await savePushSubscription({
+    endpoint,
+    keys: { p256dh, auth },
+    yourMove: body.yourMove === true,
+    missing: body.missing !== false,
+    userAgent: c.req.header("user-agent") ?? null,
+  });
+  return c.json({ ok: true });
+});
+
+app.post("/api/v1/push/status", adminAuth, async (c) => {
+  const endpoint = pushEndpointOf(await c.req.json().catch(() => null));
+  if (!endpoint) return c.json({ error: "BAD_REQUEST", message: "Missing endpoint" }, 400);
+  const sub = await getPushSubscription(endpoint);
+  return c.json({ subscribed: sub !== null, yourMove: sub?.yourMove ?? false, missing: sub?.missing ?? true });
+});
+
+app.post("/api/v1/push/unsubscribe", adminAuth, async (c) => {
+  const endpoint = pushEndpointOf(await c.req.json().catch(() => null));
+  if (!endpoint) return c.json({ error: "BAD_REQUEST", message: "Missing endpoint" }, 400);
+  await removePushSubscription(endpoint);
+  return c.json({ ok: true });
+});
+
+app.post("/api/v1/push/test", adminAuth, async (c) => {
+  const endpoint = pushEndpointOf(await c.req.json().catch(() => null));
+  if (!endpoint) return c.json({ error: "BAD_REQUEST", message: "Missing endpoint" }, 400);
+  const ok = await sendPushTest(endpoint);
+  return c.json({ ok }, ok ? 200 : 502);
 });
 
 // ---------------------------------------------------------------------------
@@ -909,6 +984,8 @@ await initOwnerBootstrap();
 await runtime.hydrateActivityFromDb().catch((err) => {
   console.error("[aoc-server] Failed to hydrate activity buckets:", err);
 });
+
+ensurePushNotifier();
 
 let sweeping = false;
 setInterval(async () => {

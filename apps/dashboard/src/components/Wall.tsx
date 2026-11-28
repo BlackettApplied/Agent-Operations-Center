@@ -22,6 +22,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { type MachineWork, MachinePanel, MachineStrip } from "./MachinePanel";
+import { NotifyControl } from "./NotifyControl";
 import {
   ConfBadge,
   HeartbeatRail,
@@ -533,6 +534,7 @@ export function Wall({
           </div>
 
           <div className="link">
+            <NotifyControl />
             {chime.audioSupported && (
               <div className="sound-ctrl">
                 {!chime.muted && !chime.audioUnlocked && (
