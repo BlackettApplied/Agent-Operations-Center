@@ -143,6 +143,14 @@ export const observerRegistrations = pgTable(
   ],
 );
 
+export interface SessionBackgroundState {
+  items: { kind: string; count: number; oldestStartedAt: number | null }[];
+  /** When the session last went from not busy to busy (epoch ms). */
+  busySince: number | null;
+  /** occurred_at of the report (epoch ms), for ordering. */
+  at: number;
+}
+
 export const agentSessions = pgTable(
   "agent_sessions",
   {
@@ -169,6 +177,8 @@ export const agentSessions = pgTable(
     coverage: text("coverage").notNull().default("full"),
     evidence: jsonb("evidence").$type<Evidence[]>().notNull().default([]),
     facts: jsonb("facts").$type<Fact[]>().notNull().default([]),
+    /** M2: latest `session.background` report (agent CLIs, shells, subagents still running). */
+    background: jsonb("background").$type<SessionBackgroundState | null>(),
     lastStreamId: text("last_stream_id"),
     lastSeq: bigint("last_seq", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

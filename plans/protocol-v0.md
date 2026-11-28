@@ -128,3 +128,8 @@ All additive and serde-defaulted, so an M1 observer and server keep working.
   - Interactive sessions are unchanged.
 - **View `SessionRow`:** adds `attended` (default true), `hostApp`, and `endedAt`.
 - **View `Machine`:** adds `metrics {cpuPct (whole %), memUsedMb, memTotalMb, diskFreeMb, at}`, `coverage[] {provider, hooksInstalled, lastEventAt, inboxDropped}` (from the latest observer snapshot), and `observerVersion`.
+- **`session.background {items: [{kind, count, oldest_started_at?}]}`** (observer-sourced, session-scoped; full replacement, sent only when it changes). It reports what a session is still running: agent CLIs it started (`agy`, `codex`, `claude`, `gemini`, ...; top-most only), Claude Bash-tool background shells that run no agent (`shell`), and open subagents (`subagent`). The observer finds the session's agent process from its hooks (nearest non-shell ancestor of `aoc emit`), walks its children every 5 s and right after a turn ends, and sends only kinds and counts. Server rules:
+  - Never creates a session; ignored once the session ended. An older report than the stored one is ignored.
+  - **Busy** = any agent CLI or subagent (shells alone are not busy: dev servers run forever). A busy session with no turn open is `working` since it became busy, and its *Your move* is hidden from `attention[]` and the counts.
+  - When busy drains with no new turn, the open *Your move* restarts its `since` at that moment.
+  - `SessionRow.activityLabel` carries the summary (e.g. "waiting on 3 agy agents"), and the session evidence gets a `background` item with the oldest start as a duration. While a turn runs, shells and subagents are left out of the label.

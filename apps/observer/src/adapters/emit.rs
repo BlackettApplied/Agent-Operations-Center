@@ -80,6 +80,14 @@ pub struct AllowlistedHookFields {
     pub attended: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_version: Option<String>,
+    /// Local-only: pid of the agent process that ran this hook (nearest ancestor that is not
+    /// a shell). The background scanner counts what that process is still running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_pid: Option<u32>,
+    /// Local-only: start time (epoch seconds) of `agent_pid`, so a reused pid is not mistaken
+    /// for the agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_pid_start: Option<u64>,
 }
 
 /// Entry point for `aoc emit`. Always succeeds (fail-open) and never writes to stdout.
@@ -180,6 +188,14 @@ pub fn build_inbox_record(
     let provider_version = detect_provider_version(&canonical_provider, obj);
     let agent_id = extract_agent_id(obj);
     let agent_type = extract_agent_type(obj);
+    let (agent_pid, agent_pid_start) = if super::background::wants_agent_pid(&event) {
+        match super::background::find_agent_root() {
+            Some((pid, start)) => (Some(pid), Some(start)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
 
     let fields = AllowlistedHookFields {
         session_id: get_str(obj, "session_id"),
@@ -202,6 +218,8 @@ pub fn build_inbox_record(
         host_app: Some(host_app),
         attended,
         provider_version,
+        agent_pid,
+        agent_pid_start,
     };
 
     let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "{}".to_string());

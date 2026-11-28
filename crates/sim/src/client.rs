@@ -582,6 +582,14 @@ fn describe_wire_event(event: &WireEvent) -> (&'static str, String) {
             ),
         ),
         WireEvent::SignalCleared(p) => ("signal.cleared", format!("scope={:?}", p.scope)),
+        WireEvent::SessionBackground(p) => (
+            "session.background",
+            p.items
+                .iter()
+                .map(|i| format!("{}={}", i.kind, i.count))
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     }
 }
 

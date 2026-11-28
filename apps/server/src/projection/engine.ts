@@ -14,6 +14,7 @@ import {
   conditionTombstones,
   machines,
   observerRegistrations,
+  type SessionBackgroundState,
 } from "../db/schema";
 import { expirePendingEnrollments } from "../enrollment/service";
 import { type RunningToolInfo, runtime } from "../state/runtime";
@@ -186,12 +187,83 @@ export function formatDurationShort(ms: number): string {
   return remMins > 0 ? `${hrs}h ${String(remMins).padStart(2, "0")}m` : `${hrs}h`;
 }
 
+const BACKGROUND_AGENT_NAMES: Record<string, string> = {
+  agy: "agy",
+  codex: "Codex",
+  claude: "Claude",
+  gemini: "Gemini",
+  "cursor-agent": "Cursor",
+  aider: "Aider",
+  opencode: "OpenCode",
+  amp: "Amp",
+  qwen: "Qwen",
+  goose: "Goose",
+  droid: "Droid",
+  crush: "Crush",
+  copilot: "Copilot",
+};
+
+/** Agent CLIs or subagents count as busy; background shells alone do not (dev servers etc.). */
+export function isBackgroundBusy(bg: SessionBackgroundState | null | undefined): boolean {
+  if (!bg) return false;
+  return bg.items.some((i) => i.count > 0 && i.kind !== "shell");
+}
+
+/**
+ * One-line summary of a session's background work, e.g. "waiting on 3 agy agents".
+ * While a turn runs, shells and subagents are left out (the running tool and the
+ * subagent count already say that).
+ */
+export function backgroundSummary(
+  bg: SessionBackgroundState | null | undefined,
+  turnActive: boolean,
+): { text: string; at: number | null; busy: boolean } | null {
+  if (!bg) return null;
+  const items = bg.items.filter(
+    (i) => i.count > 0 && !(turnActive && (i.kind === "shell" || i.kind === "subagent")),
+  );
+  if (items.length === 0) return null;
+  const agents = items.filter((i) => i.kind !== "shell" && i.kind !== "subagent");
+  const parts: string[] = [];
+  if (agents.length > 0) {
+    const total = agents.reduce((n, a) => n + a.count, 0);
+    parts.push(
+      agents.map((a) => `${a.count} ${BACKGROUND_AGENT_NAMES[a.kind] ?? a.kind}`).join(" + ") +
+        (total === 1 ? " agent" : " agents"),
+    );
+  }
+  const sub = items.find((i) => i.kind === "subagent");
+  if (sub) parts.push(`${sub.count} subagent${sub.count === 1 ? "" : "s"}`);
+  const shell = items.find((i) => i.kind === "shell");
+  if (shell) parts.push(`${shell.count} background shell${shell.count === 1 ? "" : "s"}`);
+  const busy = agents.length > 0 || sub !== undefined;
+  const starts = items
+    .map((i) => i.oldestStartedAt)
+    .filter((t): t is number => typeof t === "number");
+  return {
+    text: busy ? `waiting on ${parts.join(", ")}` : `${parts.join(", ")} running`,
+    at: starts.length > 0 ? Math.min(...starts) : null,
+    busy,
+  };
+}
+
 export function buildSessionEvidence(params: {
   lastEventAt: Date | null;
   subagentsActive: number;
   runningTool: RunningToolInfo | null;
+  background?: SessionBackgroundState | null;
+  turnActive?: boolean;
 }): Evidence[] {
   const list: Evidence[] = [];
+  const bg = backgroundSummary(params.background, params.turnActive ?? false);
+  if (bg) {
+    list.push({
+      code: "background",
+      text: bg.text,
+      at: bg.at,
+      atStyle: "duration",
+    });
+  }
   if (params.lastEventAt) {
     list.push({
       code: "last_agent_event",
@@ -567,6 +639,78 @@ async function upsertConditionNonRegressing(
   return true;
 }
 
+async function applySessionBackground(
+  tx: DbTx,
+  machineId: string,
+  ev: Extract<EventEnvelope, { type: "session.background" }>,
+  eventTime: Date,
+  serverNow: Date,
+  scratch: BatchRuntimeScratch,
+): Promise<void> {
+  if (!ev.session) return;
+  const rows = await tx
+    .select()
+    .from(agentSessions)
+    .where(
+      and(
+        eq(agentSessions.machineId, machineId),
+        eq(agentSessions.provider, ev.session.provider),
+        eq(agentSessions.providerSessionId, ev.session.id),
+      ),
+    )
+    .limit(1);
+  const session = rows[0];
+  if (!session || session.endedAt) return;
+  const prev = session.background ?? null;
+  if (prev && prev.at > eventTime.getTime()) return; // older report
+
+  const items = (Array.isArray(ev.payload.items) ? ev.payload.items : [])
+    .filter((i) => typeof i.kind === "string" && i.kind.length > 0)
+    .slice(0, 16)
+    .map((i) => {
+      const started = i.oldest_started_at ? Date.parse(i.oldest_started_at) : Number.NaN;
+      return {
+        kind: i.kind.slice(0, 32),
+        count: Math.max(0, Math.min(999, Math.floor(Number(i.count) || 0))),
+        oldestStartedAt: Number.isNaN(started)
+          ? null
+          : Math.min(started, eventTime.getTime()),
+      };
+    })
+    .filter((i) => i.count > 0);
+
+  const wasBusy = isBackgroundBusy(prev);
+  const next: SessionBackgroundState = {
+    items,
+    busySince: null,
+    at: eventTime.getTime(),
+  };
+  const nowBusy = isBackgroundBusy(next);
+  next.busySince = nowBusy ? (wasBusy && prev?.busySince ? prev.busySince : eventTime.getTime()) : null;
+
+  await tx
+    .update(agentSessions)
+    .set({ background: next, updatedAt: serverNow })
+    .where(eq(agentSessions.id, session.id));
+
+  // The work the lead was waiting on drained with no new turn: "Turn finished" starts now.
+  if (wasBusy && !nowBusy && !session.turnStartedAt) {
+    await tx
+      .update(conditions)
+      .set({ since: eventTime, updatedAt: serverNow })
+      .where(
+        and(
+          eq(conditions.sessionId, session.id),
+          eq(conditions.tier, "your_move"),
+          inArray(conditions.status, ["open", "stale"]),
+        ),
+      );
+  }
+
+  session.background = next;
+  await recomputeSessionState(tx, session, scratch, serverNow, { eventTime });
+}
+
 async function recomputeSessionState(
   tx: DbTx,
   session: AgentSessionRow,
@@ -636,6 +780,7 @@ async function recomputeSessionState(
 
   let nextState = session.state;
   let nextStateSince = session.stateSince;
+  const bgBusy = isBackgroundBusy(session.background);
 
   if (options?.stateOverride) {
     nextState = options.stateOverride;
@@ -660,7 +805,7 @@ async function recomputeSessionState(
         (min, c) => (c.since.getTime() < min.getTime() ? c.since : min),
         needsYou[0]!.since,
       );
-    } else if (yourMove.length > 0) {
+    } else if (yourMove.length > 0 && !(bgBusy && !turnStartedAt)) {
       nextState = "your_move";
       nextStateSince = yourMove.reduce(
         (min, c) => (c.since.getTime() < min.getTime() ? c.since : min),
@@ -669,6 +814,12 @@ async function recomputeSessionState(
     } else if (turnStartedAt) {
       nextState = "working";
       nextStateSince = turnStartedAt;
+    } else if (bgBusy) {
+      // Turn over, but agents/subagents the session started are still running (M2).
+      nextState = "working";
+      nextStateSince = session.background?.busySince
+        ? new Date(session.background.busySince)
+        : (options?.eventTime ?? serverNow);
     } else {
       nextState = "idle";
       nextStateSince =
@@ -684,6 +835,8 @@ async function recomputeSessionState(
     lastEventAt,
     subagentsActive,
     runningTool,
+    background: endedAt ? null : session.background,
+    turnActive: turnStartedAt !== null,
   });
 
   await tx
@@ -804,6 +957,12 @@ export async function applyEventInTx(
         );
       }
     }
+    return;
+  }
+
+  // Background report: never creates a session; ignored once the session ended.
+  if (ev.type === "session.background") {
+    await applySessionBackground(tx, machineId, ev, eventTime, serverNow, scratch);
     return;
   }
 

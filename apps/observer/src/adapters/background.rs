@@ -1,0 +1,656 @@
+//! M2 background work: what a lead agent is still running after its turn ends.
+//!
+//! A lead often ends its turn while agent CLIs it started (`agy -p`, `codex exec`,
+//! `claude -p`, `gemini`), Claude background shells, or subagents keep working. The
+//! wall would show "Turn finished" although the lead is busy. This module:
+//!
+//! 1. Remembers, per session, the agent process that runs its hooks (`aoc emit` records the
+//!    nearest non-shell ancestor's pid and start time) and the subagents it has open.
+//! 2. Every few seconds (and right after a turn ends) walks each agent process's children
+//!    and counts agent CLIs, background shells, and open subagents.
+//! 3. Sends `session.background` only when the counts change.
+//!
+//! Only kinds and counts leave the machine: never command lines, paths, or prompts.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use aoc_protocol::wire::{BackgroundItem, SessionBackgroundPayload, WireEvent};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+use super::emit::{now_epoch_ms, AllowlistedHookFields};
+use super::store::{self, EnqueueMeta, InboxRow};
+use crate::outbox::time::ms_to_rfc3339_utc;
+
+/// `adapter_state.provider` prefix for background bookkeeping rows.
+const BG_PREFIX: &str = "bg:";
+/// Regular scan cadence.
+const SCAN_INTERVAL: Duration = Duration::from_secs(5);
+/// Subagents without a stop event are dropped after this long.
+const SUBAGENT_EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
+/// Entries with no agent process and nothing open are dropped after this long.
+const IDLE_ENTRY_EXPIRY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How far down the process tree to look.
+const MAX_DEPTH: usize = 12;
+/// Upper bound on processes inspected per session per scan.
+const MAX_NODES: usize = 4000;
+
+/// Set when a hook arrives that likely changes background state (turn end, subagent stop),
+/// so the next daemon tick scans without waiting for the interval.
+static SCAN_SOON: AtomicBool = AtomicBool::new(false);
+
+/// Agent CLIs we count when a lead starts them. Matched against the process name and argv[0]
+/// (lower case, `.exe` stripped).
+const AGENT_BINS: &[&str] = &[
+    "agy",
+    "codex",
+    "claude",
+    "gemini",
+    "cursor-agent",
+    "aider",
+    "opencode",
+    "amp",
+    "qwen",
+    "goose",
+    "droid",
+    "crush",
+    "copilot",
+];
+
+/// Script hosts that may run an agent CLI as a script (`node .../codex.js`).
+const INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3", "uv", "uvx", "npx"];
+
+/// Processes between `aoc emit` and the agent that are not the agent itself.
+const WRAPPERS: &[&str] = &[
+    "aoc", "sh", "bash", "zsh", "dash", "fish", "ksh", "tcsh", "csh", "cmd", "powershell",
+    "pwsh", "conhost", "env", "nohup", "timeout", "nice", "sudo", "winpty", "time",
+];
+
+/// Shells (Claude runs its Bash tool through one of these).
+const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "fish", "ksh", "cmd", "powershell", "pwsh",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct BgState {
+    #[serde(default)]
+    root_pid: Option<u32>,
+    #[serde(default)]
+    root_start: Option<u64>,
+    #[serde(default)]
+    last_event_ms: i64,
+    /// Open subagents: agent_id -> started (epoch ms).
+    #[serde(default)]
+    subagents: BTreeMap<String, i64>,
+    /// Last report sent to the server.
+    #[serde(default)]
+    reported: Vec<BackgroundItem>,
+}
+
+/// Hook events where `aoc emit` looks up its agent process. Kept off the per-tool events so
+/// the hot path stays cheap.
+pub fn wants_agent_pid(event: &str) -> bool {
+    matches!(
+        event,
+        "SessionStart"
+            | "UserPromptSubmit"
+            | "Stop"
+            | "StopFailure"
+            | "SubagentStart"
+            | "SubagentStop"
+            | "PermissionRequest"
+    )
+}
+
+fn base_name(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower).to_string();
+    match base.strip_suffix(".exe") {
+        Some(s) => s.to_string(),
+        None => base,
+    }
+}
+
+fn proc_name(p: &Process) -> String {
+    base_name(&p.name().to_string_lossy())
+}
+
+/// Find the agent process that ran this hook: the nearest ancestor that is not a shell or
+/// wrapper. Returns `(pid, start_time_secs)`.
+pub fn find_agent_root() -> Option<(u32, u64)> {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, false, ProcessRefreshKind::nothing());
+    let mut cur = Pid::from_u32(std::process::id());
+    let mut visited = HashSet::new();
+    for _ in 0..MAX_DEPTH {
+        let parent = sys.process(cur)?.parent()?;
+        if !visited.insert(parent) {
+            return None;
+        }
+        let p = sys.process(parent)?;
+        let name = proc_name(p);
+        if !WRAPPERS.contains(&name.as_str()) {
+            return Some((parent.as_u32(), p.start_time()));
+        }
+        cur = parent;
+    }
+    None
+}
+
+fn bg_key(provider: &str) -> String {
+    format!("{BG_PREFIX}{provider}")
+}
+
+fn load_state(conn: &Connection, provider: &str, session_id: &str) -> Option<BgState> {
+    store::adapter_state_get(conn, &bg_key(provider), session_id)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+}
+
+fn save_state(conn: &Connection, provider: &str, session_id: &str, st: &BgState) -> Result<(), String> {
+    let json = serde_json::to_string(st).map_err(|e| format!("serialize bg state: {e}"))?;
+    store::adapter_state_put(conn, &bg_key(provider), session_id, &json)
+}
+
+fn delete_state(conn: &Connection, provider: &str, session_id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM adapter_state WHERE provider = ?1 AND session_id = ?2",
+        params![bg_key(provider), session_id],
+    )
+    .map_err(|e| format!("delete bg state: {e}"))?;
+    Ok(())
+}
+
+/// Inbox hook: keep the per-session agent process and open subagents up to date.
+pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
+    let provider = match row.record.provider.as_str() {
+        "claude_code" | "claude" => "claude_code",
+        "codex" => "codex",
+        _ => return Ok(()),
+    };
+    let fields: AllowlistedHookFields =
+        serde_json::from_str(&row.record.fields_json).unwrap_or_default();
+    let Some(session_id) = fields.session_id.as_deref().filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let event = row.record.event.as_str();
+    let at_ms = row.record.received_at_ms;
+
+    if event == "SessionEnd" {
+        return delete_state(conn, provider, session_id);
+    }
+
+    let existing = load_state(conn, provider, session_id);
+    let mut st = existing.clone().unwrap_or_default();
+    let mut changed = existing.is_none() && fields.agent_pid.is_some();
+
+    if let (Some(pid), Some(start)) = (fields.agent_pid, fields.agent_pid_start) {
+        if st.root_pid != Some(pid) || st.root_start != Some(start) {
+            st.root_pid = Some(pid);
+            st.root_start = Some(start);
+            changed = true;
+        }
+    }
+
+    match event {
+        "SessionStart" => {
+            if !st.subagents.is_empty() {
+                st.subagents.clear();
+                changed = true;
+            }
+        }
+        "SubagentStart" => {
+            if let Some(id) = fields.agent_id.as_deref().filter(|s| !s.is_empty()) {
+                st.subagents.entry(id.to_string()).or_insert(at_ms);
+                changed = true;
+            }
+        }
+        "SubagentStop" => {
+            if let Some(id) = fields.agent_id.as_deref() {
+                if st.subagents.remove(id).is_some() {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if matches!(event, "Stop" | "StopFailure" | "SubagentStop" | "SessionStart" | "UserPromptSubmit") {
+        SCAN_SOON.store(true, Ordering::Release);
+    }
+
+    // Only touch the DB when something changed, or once a minute for the activity stamp.
+    if existing.is_none() && !changed {
+        return Ok(());
+    }
+    if at_ms - st.last_event_ms >= 60_000 {
+        st.last_event_ms = at_ms;
+        changed = true;
+    }
+    if changed {
+        save_state(conn, provider, session_id, &st)?;
+    }
+    Ok(())
+}
+
+/// Per-kind tally while walking a process tree.
+#[derive(Default)]
+struct Tally {
+    /// kind -> (count, oldest start secs)
+    kinds: BTreeMap<String, (u32, u64)>,
+}
+
+impl Tally {
+    fn add(&mut self, kind: &str, start_secs: u64) {
+        let e = self.kinds.entry(kind.to_string()).or_insert((0, u64::MAX));
+        e.0 += 1;
+        if start_secs > 0 && start_secs < e.1 {
+            e.1 = start_secs;
+        }
+    }
+
+    fn agents(&self) -> u32 {
+        self.kinds
+            .iter()
+            .filter(|(k, _)| k.as_str() != "shell" && k.as_str() != "subagent")
+            .map(|(_, v)| v.0)
+            .sum()
+    }
+}
+
+/// Classify a process as an agent CLI. Returns the kind (`agy`, `codex`, ...).
+fn agent_kind(p: &Process) -> Option<String> {
+    let name = proc_name(p);
+    let argv: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().to_string()).collect();
+    let argv0 = argv.first().map(|a| base_name(a)).unwrap_or_default();
+
+    let mut kind: Option<String> = None;
+    let mut sub_index = 1usize;
+    // argv[0] wins when readable: Claude Code re-runs its own binary as `ugrep`/`rg`, and
+    // versioned installs are named after the version while argv[0] stays `claude`. The
+    // process name is the fallback when the command line can't be read.
+    let primary = if argv0.is_empty() { &name } else { &argv0 };
+    if AGENT_BINS.contains(&primary.as_str()) {
+        kind = Some(primary.clone());
+    }
+    if kind.is_none() && (INTERPRETERS.contains(&name.as_str()) || INTERPRETERS.contains(&argv0.as_str())) {
+        for (i, arg) in argv.iter().enumerate().skip(1).take(4) {
+            let lower = arg.to_ascii_lowercase();
+            let found = if lower.contains("@openai/codex") {
+                Some("codex".to_string())
+            } else if lower.contains("@anthropic-ai/claude-code") {
+                Some("claude".to_string())
+            } else if lower.contains("@google/gemini-cli") {
+                Some("gemini".to_string())
+            } else {
+                let b = base_name(&lower);
+                let stem = b
+                    .trim_end_matches(".js")
+                    .trim_end_matches(".mjs")
+                    .trim_end_matches(".cjs")
+                    .trim_end_matches(".py")
+                    .to_string();
+                AGENT_BINS.contains(&stem.as_str()).then_some(stem)
+            };
+            if found.is_some() {
+                kind = found;
+                sub_index = i + 1;
+                break;
+            }
+        }
+    }
+    let kind = kind?;
+
+    // Long-lived helpers are not background work: Electron helper processes, MCP servers,
+    // and app servers.
+    if argv.iter().any(|a| a.starts_with("--type=")) {
+        return None;
+    }
+    let sub = argv
+        .iter()
+        .skip(sub_index)
+        .find(|a| !a.starts_with('-'))
+        .map(|a| a.to_ascii_lowercase());
+    if matches!(sub.as_deref(), Some("mcp" | "mcp-server" | "app-server")) {
+        return None;
+    }
+    Some(kind)
+}
+
+/// Long-running background scanner owned by the daemon loop.
+pub struct BackgroundScanner {
+    sys: System,
+    last_scan: Option<Instant>,
+}
+
+impl Default for BackgroundScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct Entry {
+    provider: String,
+    session_id: String,
+    state: BgState,
+}
+
+impl BackgroundScanner {
+    pub fn new() -> Self {
+        Self {
+            sys: System::new(),
+            last_scan: None,
+        }
+    }
+
+    /// Called every daemon fast tick; scans when due or when a turn just ended.
+    pub fn tick(&mut self, conn: &Connection) {
+        let soon = SCAN_SOON.swap(false, Ordering::AcqRel);
+        let due = self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_INTERVAL);
+        if !soon && !due {
+            return;
+        }
+        self.last_scan = Some(Instant::now());
+        if let Err(err) = self.scan(conn) {
+            tracing::debug!(error = %err, "background scan failed");
+        }
+    }
+
+    fn load_entries(conn: &Connection) -> Result<Vec<Entry>, String> {
+        let mut stmt = conn
+            .prepare("SELECT provider, session_id, json FROM adapter_state WHERE provider LIKE 'bg:%'")
+            .map_err(|e| format!("prepare bg list: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })
+            .map_err(|e| format!("query bg list: {e}"))?;
+        let mut out = Vec::new();
+        for r in rows.flatten() {
+            let (prov, sid, json) = r;
+            let Some(provider) = prov.strip_prefix(BG_PREFIX) else { continue };
+            let state: BgState = serde_json::from_str(&json).unwrap_or_default();
+            out.push(Entry {
+                provider: provider.to_string(),
+                session_id: sid,
+                state,
+            });
+        }
+        Ok(out)
+    }
+
+    fn scan(&mut self, conn: &Connection) -> Result<(), String> {
+        let mut entries = Self::load_entries(conn)?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now_ms = now_epoch_ms();
+
+        self.sys
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+
+        let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
+        for (pid, p) in self.sys.processes() {
+            if let Some(parent) = p.parent() {
+                children.entry(parent).or_default().push(*pid);
+            }
+        }
+
+        // Which roots are alive.
+        let alive = |sys: &System, st: &BgState| -> Option<Pid> {
+            let pid = Pid::from_u32(st.root_pid?);
+            let p = sys.process(pid)?;
+            let start = st.root_start?;
+            (p.start_time().abs_diff(start) <= 2).then_some(pid)
+        };
+
+        // Collect every live root's descendants so we fetch command lines once, only for them.
+        let mut roots: Vec<Option<Pid>> = Vec::with_capacity(entries.len());
+        let mut want_cmd: Vec<Pid> = Vec::new();
+        for e in &entries {
+            let root = alive(&self.sys, &e.state);
+            if let Some(r) = root {
+                want_cmd.push(r);
+                let mut stack = vec![(r, 0usize)];
+                let mut seen = HashSet::new();
+                while let Some((pid, depth)) = stack.pop() {
+                    if depth >= MAX_DEPTH || seen.len() >= MAX_NODES || !seen.insert(pid) {
+                        continue;
+                    }
+                    if let Some(kids) = children.get(&pid) {
+                        for k in kids {
+                            want_cmd.push(*k);
+                            stack.push((*k, depth + 1));
+                        }
+                    }
+                }
+            }
+            roots.push(root);
+        }
+        if !want_cmd.is_empty() {
+            want_cmd.sort_unstable();
+            want_cmd.dedup();
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&want_cmd),
+                false,
+                ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+            );
+        }
+
+        // A root shared by several sessions (a resumed Claude process, a Codex app server):
+        // the most recently active session gets the processes; Codex app servers host many
+        // threads at once, so nobody does.
+        let mut owner: HashMap<Pid, usize> = HashMap::new();
+        for (i, root) in roots.iter().enumerate() {
+            let Some(r) = root else { continue };
+            match owner.get(r) {
+                Some(&j) if entries[j].state.last_event_ms >= entries[i].state.last_event_ms => {}
+                _ => {
+                    owner.insert(*r, i);
+                }
+            }
+        }
+        let mut shared: HashSet<Pid> = HashSet::new();
+        {
+            let mut counts: HashMap<Pid, usize> = HashMap::new();
+            for r in roots.iter().flatten() {
+                *counts.entry(*r).or_default() += 1;
+            }
+            for (r, n) in counts {
+                if n > 1 {
+                    shared.insert(r);
+                }
+            }
+        }
+
+        for (i, e) in entries.iter_mut().enumerate() {
+            let root = roots[i];
+            let had_root = e.state.root_pid.is_some();
+            let root_dead = had_root && root.is_none();
+
+            e.state
+                .subagents
+                .retain(|_, started| now_ms - *started < SUBAGENT_EXPIRY_MS);
+
+            let mut tally = Tally::default();
+            if let Some(r) = root {
+                let is_app_server = shared.contains(&r)
+                    && self.sys.process(r).is_some_and(|p| {
+                        p.cmd().iter().any(|a| a.to_string_lossy() == "app-server")
+                    });
+                if owner.get(&r) == Some(&i) && !is_app_server {
+                    let claude_root = e.provider == "claude_code";
+                    walk(&self.sys, &children, r, 0, false, claude_root, &mut tally, &mut 0);
+                }
+            }
+            if !root_dead {
+                for started in e.state.subagents.values() {
+                    let secs = (*started / 1000).max(0) as u64;
+                    tally.add("subagent", secs);
+                }
+            }
+
+            let report: Vec<BackgroundItem> = tally
+                .kinds
+                .iter()
+                .map(|(kind, (count, oldest))| BackgroundItem {
+                    kind: kind.clone(),
+                    count: *count,
+                    oldest_started_at: (*oldest != u64::MAX)
+                        .then(|| ms_to_rfc3339_utc((*oldest as i64) * 1000)),
+                })
+                .collect();
+
+            if report != e.state.reported {
+                let meta = EnqueueMeta {
+                    source_kind: "observer".to_string(),
+                    provider: Some(e.provider.clone()),
+                    provider_version: None,
+                    session_id: Some(e.session_id.clone()),
+                    turn_id: None,
+                    occurred_at_ms: now_ms,
+                };
+                store::outbox_enqueue(
+                    conn,
+                    WireEvent::SessionBackground(SessionBackgroundPayload {
+                        items: report.clone(),
+                    }),
+                    meta,
+                )?;
+                e.state.reported = report;
+                if !root_dead {
+                    save_state(conn, &e.provider, &e.session_id, &e.state)?;
+                }
+            }
+
+            let idle_expired = !had_root
+                && e.state.subagents.is_empty()
+                && e.state.reported.is_empty()
+                && now_ms - e.state.last_event_ms > IDLE_ENTRY_EXPIRY_MS;
+            if root_dead || idle_expired {
+                delete_state(conn, &e.provider, &e.session_id)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Count agent CLIs (top-most only) and, under a Claude root, Bash-tool shells that run no
+/// agent. `in_shell` is true below a Bash-tool shell.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    sys: &System,
+    children: &HashMap<Pid, Vec<Pid>>,
+    pid: Pid,
+    depth: usize,
+    in_shell: bool,
+    claude_root: bool,
+    tally: &mut Tally,
+    visited: &mut usize,
+) {
+    if depth >= MAX_DEPTH {
+        return;
+    }
+    let Some(kids) = children.get(&pid) else { return };
+    for kid in kids {
+        *visited += 1;
+        if *visited > MAX_NODES {
+            return;
+        }
+        let Some(p) = sys.process(*kid) else { continue };
+        if let Some(kind) = agent_kind(p) {
+            tally.add(&kind, p.start_time());
+            continue;
+        }
+        let name = proc_name(p);
+        if claude_root && !in_shell && SHELLS.contains(&name.as_str()) && is_bash_tool_shell(p) {
+            let before = tally.agents();
+            walk(sys, children, *kid, depth + 1, true, claude_root, tally, visited);
+            if tally.agents() == before {
+                tally.add("shell", p.start_time());
+            }
+            continue;
+        }
+        walk(sys, children, *kid, depth + 1, in_shell, claude_root, tally, visited);
+    }
+}
+
+/// Claude Code runs Bash-tool commands through a shell that sources its shell snapshot.
+fn is_bash_tool_shell(p: &Process) -> bool {
+    p.cmd()
+        .iter()
+        .any(|a| a.to_string_lossy().contains("shell-snapshots"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_names() {
+        assert_eq!(base_name("C:\\Users\\b\\AppData\\Local\\agy\\bin\\agy.exe"), "agy");
+        assert_eq!(base_name("/usr/local/bin/codex"), "codex");
+        assert_eq!(base_name("Claude.EXE"), "claude");
+    }
+
+    #[test]
+    fn wants_pid_only_on_low_frequency_events() {
+        assert!(wants_agent_pid("Stop"));
+        assert!(wants_agent_pid("UserPromptSubmit"));
+        assert!(!wants_agent_pid("PreToolUse"));
+        assert!(!wants_agent_pid("PostToolUse"));
+    }
+
+    #[test]
+    fn tally_counts_agents_apart_from_shells() {
+        let mut t = Tally::default();
+        t.add("agy", 100);
+        t.add("agy", 50);
+        t.add("shell", 10);
+        t.add("subagent", 5);
+        assert_eq!(t.agents(), 2);
+        assert_eq!(t.kinds["agy"], (2, 50));
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    /// `AOC_BG_PID=<agent pid> cargo test -p aoc-observer --lib live_walk -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_walk() {
+        let pid: u32 = std::env::var("AOC_BG_PID").unwrap().parse().unwrap();
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            false,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+        );
+        let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
+        for (p, proc_) in sys.processes() {
+            if let Some(parent) = proc_.parent() {
+                children.entry(parent).or_default().push(*p);
+            }
+        }
+        let mut stack = vec![(Pid::from_u32(pid), 0usize)];
+        while let Some((p, d)) = stack.pop() {
+            if let Some(proc_) = sys.process(p) {
+                let cmd: Vec<String> = proc_.cmd().iter().take(3).map(|a| a.to_string_lossy().chars().take(60).collect()).collect();
+                println!("{}{} {} {:?} -> {:?}", "  ".repeat(d), p, proc_name(proc_), cmd, agent_kind(proc_));
+            }
+            for k in children.get(&p).cloned().unwrap_or_default() {
+                stack.push((k, d + 1));
+            }
+        }
+        let mut tally = Tally::default();
+        walk(&sys, &children, Pid::from_u32(pid), 0, false, true, &mut tally, &mut 0);
+        println!("TALLY {:?}", tally.kinds);
+    }
+}

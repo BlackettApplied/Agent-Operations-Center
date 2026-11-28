@@ -449,6 +449,11 @@ export function YourMoveRow({
           item.evidence.length > 0 && (
             <EvidenceList key="why" list={item.evidence} boardNow={boardNow} />
           ),
+          session?.activityLabel && (
+            <span key="bg" className="why">
+              {session.activityLabel}
+            </span>
+          ),
         ])}
       </div>
       <div className="act">
@@ -501,7 +506,19 @@ export function SessionRowView({
       : unk || idle
         ? session.stateSince
         : (session.turnStartedAt ?? session.stateSince);
-  const cap = lk ? "unseen" : fin ? "finished" : unk ? "no events" : idle ? "idle" : "turn";
+  // Working with no turn open: the lead is waiting on agents/subagents it started.
+  const bgBusy = session.state === "working" && session.turnStartedAt === null;
+  const cap = lk
+    ? "unseen"
+    : fin
+      ? "finished"
+      : unk
+        ? "no events"
+        : idle
+          ? "idle"
+          : bgBusy
+            ? "background"
+            : "turn";
 
   const classes = [
     "row",

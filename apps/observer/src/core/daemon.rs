@@ -152,6 +152,8 @@ pub async fn run_telemetry_loop(
         }
     }
 
+    let mut background = crate::adapters::background::BackgroundScanner::new();
+
     let mut fast_interval = tokio::time::interval(Duration::from_millis(FAST_TICK_MS));
     fast_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
@@ -170,6 +172,7 @@ pub async fn run_telemetry_loop(
                 if let Err(err) = crate::adapters::process_inbox(conn) {
                     tracing::warn!(error = %err, "adapters::process_inbox returned error");
                 }
+                background.tick(conn);
                 enqueue_unreported_gaps(conn);
 
                 for _ in 0..MAX_BATCHES_PER_TICK {

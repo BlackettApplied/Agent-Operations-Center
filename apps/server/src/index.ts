@@ -94,6 +94,7 @@ const KNOWN_EVENT_TYPES = new Set<string>([
   "subagent.completed",
   "signal.raised",
   "signal.cleared",
+  "session.background",
 ]);
 
 const SESSION_REQUIRED_TYPES = new Set<string>([
@@ -110,6 +111,7 @@ const SESSION_REQUIRED_TYPES = new Set<string>([
   "permission.requested",
   "subagent.started",
   "subagent.completed",
+  "session.background",
 ]);
 
 const VALID_PROVIDERS = new Set<string>(["claude_code", "codex"]);

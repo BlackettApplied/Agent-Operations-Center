@@ -31,7 +31,12 @@ import {
   machines,
   observerRegistrations,
 } from "../db/schema";
-import { buildSessionEvidence, FINISHED_LINGER_MS } from "../projection/engine";
+import {
+  backgroundSummary,
+  buildSessionEvidence,
+  FINISHED_LINGER_MS,
+  isBackgroundBusy,
+} from "../projection/engine";
 import { runtime } from "../state/runtime";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
@@ -352,6 +357,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         lastEventAt: s.lastEventAt,
         subagentsActive: isFinished ? 0 : s.subagentsActive,
         runningTool: isFinished ? null : runtime.getPrimaryRunningTool(s.id),
+        background: isFinished ? null : s.background,
+        turnActive: s.turnStartedAt !== null,
       });
     }
 
@@ -379,7 +386,9 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       facts: s.facts ?? [],
       activity,
       coverage,
-      activityLabel: null,
+      activityLabel: isFinished
+        ? null
+        : (backgroundSummary(s.background, s.turnStartedAt !== null)?.text ?? null),
       attended: s.attended,
       hostApp: normalizeHostApp(s.hostApp),
       endedAt: isFinished && s.endedAt ? s.endedAt.getTime() : null,
@@ -390,7 +399,12 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   const sessionConditions = openConditions.filter((c) => {
     if (c.sessionId === null) return false;
     const sess = sessionById.get(c.sessionId);
-    return sess !== undefined && sess.endedAt === null && sess.state !== "finished";
+    if (sess === undefined || sess.endedAt !== null || sess.state === "finished") return false;
+    // A lead whose turn ended but whose agents/subagents still run is busy, not waiting (M2).
+    if (c.tier === "your_move" && sess.turnStartedAt === null && isBackgroundBusy(sess.background)) {
+      return false;
+    }
+    return true;
   });
   const machineConditions = openConditions.filter(
     (c) => c.sessionId === null && machineById.has(c.machineId),

@@ -59,6 +59,7 @@ pub fn wire_event_type_name(event: &WireEvent) -> &'static str {
         WireEvent::SubagentCompleted(_) => "subagent.completed",
         WireEvent::SignalRaised(_) => "signal.raised",
         WireEvent::SignalCleared(_) => "signal.cleared",
+        WireEvent::SessionBackground(_) => "session.background",
     }
 }
 

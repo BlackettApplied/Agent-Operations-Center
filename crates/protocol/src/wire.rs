@@ -112,6 +112,10 @@ pub enum WireEvent {
     SignalRaised(SignalRaisedPayload),
     #[serde(rename = "signal.cleared")]
     SignalCleared(SignalClearedPayload),
+    /// M2: what a session is still running after its turn (agent CLIs it started, background
+    /// shells, open subagents). Full replacement; empty `items` means nothing is left.
+    #[serde(rename = "session.background")]
+    SessionBackground(SessionBackgroundPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -254,6 +258,25 @@ pub struct PermissionRequestedPayload {
 pub struct SubagentPayload {
     pub agent_id: String,
     pub agent_type: String,
+}
+
+/// M2: one kind of background work a session is running (counts only; no command lines).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BackgroundItem {
+    /// `agy`, `codex`, `claude`, `gemini`, ... for agent CLIs; `shell` for background shells;
+    /// `subagent` for open subagents.
+    pub kind: String,
+    pub count: u32,
+    /// RFC 3339 start of the oldest item of this kind, when known.
+    #[serde(default)]
+    pub oldest_started_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionBackgroundPayload {
+    pub items: Vec<BackgroundItem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

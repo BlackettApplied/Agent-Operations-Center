@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+pub mod background;
 pub mod claude;
 pub mod cli;
 pub mod codex;
@@ -107,6 +108,9 @@ pub fn process_inbox(conn: &Connection) -> Result<usize, String> {
     let mut acked_ids: Vec<i64> = Vec::with_capacity(rows.len());
 
     for row in &rows {
+        if let Err(err) = background::observe_row(conn, row) {
+            tracing::debug!(row_id = row.id, error = %err, "background bookkeeping failed");
+        }
         let res = match row.record.provider.as_str() {
             "claude_code" | "claude" => claude::normalize_and_enqueue(conn, row),
             "codex" => codex::normalize_and_enqueue(conn, row),
