@@ -40,7 +40,10 @@ fn main() -> ExitCode {
     // Keep `aoc emit` fast and silent unless RUST_LOG is explicitly configured.
     if !matches!(cli.command, Command::Emit(_)) || std::env::var_os("RUST_LOG").is_some() {
         let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr) // never stdout: hook runners may interpret it
+            .try_init();
     }
 
     let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
@@ -66,21 +69,23 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Doctor(args) => {
-            adapters::cli::doctor(args);
-            ExitCode::SUCCESS
-        }
-        Command::Hooks(args) => {
-            adapters::cli::hooks(args);
-            ExitCode::SUCCESS
-        }
+        Command::Doctor(args) => report("doctor", adapters::cli::doctor(args)),
+        Command::Hooks(args) => report("hooks", adapters::cli::hooks(args)),
+        // emit always exits 0 (fail-open for the agent), whatever happened.
         Command::Emit(args) => {
-            adapters::cli::emit(args);
+            let _ = adapters::cli::emit(args);
             ExitCode::SUCCESS
         }
-        Command::Signal(args) => {
-            adapters::cli::signal(args);
-            ExitCode::SUCCESS
+        Command::Signal(args) => report("signal", adapters::cli::signal(args)),
+    }
+}
+
+fn report(cmd: &str, res: Result<(), String>) -> ExitCode {
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("aoc {cmd} error: {err}");
+            ExitCode::FAILURE
         }
     }
 }
