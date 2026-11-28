@@ -63,8 +63,11 @@ The machine identity comes **only** from the authenticated registration.
   "metrics": { "cpu_pct":…, "mem_used_mb":…, "mem_total_mb":…, "disk_free_mb":… } | null,  // M2
   "coverage": [ { "provider":"claude_code", "hooks_installed":true, "last_event_at":"…", "inbox_dropped":0 } ],
   "sessions": { "complete": false, "items": [ { "provider":"…", "id":"…", "last_event_at":"…" } ] },
-  "outbox": { "depth": 12, "dropped_total": 0 } }
+  "outbox": { "depth": 12, "dropped_total": 0 },
+  "rustdesk_id": "123456789" }   // optional: what the local RustDesk reports (`--get-id`)
 ```
+
+`coverage[].inbox_dropped` counts hook events that provider lost to a busy inbox, and only while its latest drop is under 24 h old. `rustdesk_id` fills the machine's RustDesk ID on the wall when the owner hasn't entered one; an owner-entered ID wins.
 
 `sessions.complete=false` is the v0 default, and **an incomplete snapshot never ends a session**. Snapshots are latest-only; they are not stored as history.
 
