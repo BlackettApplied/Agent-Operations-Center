@@ -472,7 +472,7 @@ const ADOPT_INTERVAL: Duration = Duration::from_secs(30);
 /// each running session. Sessions that started before this observer (or whose turn has not
 /// ended since) are adopted from there so a lead already waiting on agents shows as busy.
 /// Hook-recorded processes always win.
-fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> {
+fn adopt_claude_sessions(conn: &Connection, sys: &mut System) -> Result<(), String> {
     let Some(home) = std::env::var_os("USERPROFILE")
         .filter(|_| cfg!(windows))
         .or_else(|| std::env::var_os("HOME"))
@@ -501,9 +501,20 @@ fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> 
         if now_epoch_ms() - updated > IDLE_ENTRY_EXPIRY_MS {
             continue; // quiet for a day: left to hooks
         }
-        let Some(p) = sys.process(Pid::from_u32(pid as u32)) else { continue };
+        let ppid = Pid::from_u32(pid as u32);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[ppid]),
+            false,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+        );
+        let Some(p) = sys.process(ppid) else { continue };
         if WRAPPERS.contains(&proc_name(p).as_str()) {
             continue; // stale file, pid reused
+        }
+        // `claude -p` registers too (as "interactive", with its parent's entrypoint). Those
+        // are one-shot calls, often run by tools with hooks turned off: not sessions to show.
+        if is_print_mode(p) {
+            continue;
         }
         let mut st = load_state(conn, "claude_code", session_id).unwrap_or_default();
         if st.root_pid.is_none() {
@@ -521,6 +532,31 @@ fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> 
             announce_registry_session(conn, &v, session_id, pid as u32, p.start_time())?;
         }
     }
+    Ok(())
+}
+
+/// A Claude process started with `-p` / `--print` (a one-shot, non-interactive call).
+fn is_print_mode(p: &Process) -> bool {
+    p.cmd().iter().any(|a| {
+        let a = a.to_string_lossy();
+        a == "-p" || a == "--print"
+    })
+}
+
+/// Queue a synthetic `SessionEnd` for a Claude session whose process exited without one
+/// (killed, crashed, or a run with hooks turned off that the registry announced).
+fn end_exited_claude_session(conn: &Connection, session_id: &str) -> Result<(), String> {
+    if !claude_announced(conn, session_id) {
+        return Ok(());
+    }
+    let fields = AllowlistedHookFields {
+        session_id: Some(session_id.to_string()),
+        hook_event_name: Some("SessionEnd".into()),
+        reason: Some("process_exited".into()),
+        ..Default::default()
+    };
+    insert_inbox(conn, "SessionEnd", &fields, now_epoch_ms())?;
+    tracing::info!(session_id, "Claude process exited without SessionEnd; ending the session");
     Ok(())
 }
 
@@ -668,7 +704,7 @@ impl BackgroundScanner {
             .refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
         if adopt {
             self.last_adopt = Some(Instant::now());
-            if let Err(err) = adopt_claude_sessions(conn, &self.sys) {
+            if let Err(err) = adopt_claude_sessions(conn, &mut self.sys) {
                 tracing::debug!(error = %err, "adopting Claude sessions failed");
             }
         }
@@ -878,6 +914,11 @@ impl BackgroundScanner {
                 && now_ms - e.state.last_event_ms > IDLE_ENTRY_EXPIRY_MS;
             if root_dead || idle_expired {
                 delete_state(conn, &e.provider, &e.session_id)?;
+            }
+            // A SessionEnd hook deletes this state, so a live entry whose process is gone
+            // never ended: close it rather than leave it working on the wall.
+            if root_dead && e.provider == "claude_code" {
+                end_exited_claude_session(conn, &e.session_id)?;
             }
         }
         let live: HashSet<(String, String)> =

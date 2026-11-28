@@ -41,8 +41,8 @@ The machine identity comes **only** from the authenticated registration.
 |---|---|---|---|
 | `observer.started` | `observer_version`, `os`, `arch` | daemon | daemon |
 | `observer.gap` | `dropped_count`, `reason` (`inbox_busy`/`outbox_full`/`reset`), `since` | emit counter / outbox cap | same |
-| `session.started` | `project` (repo name), `branch?`, `host_app` (`cli`/`vscode`/`unknown`), `source` (`startup`/`resume`/...) | SessionStart (+ `CLAUDE_CODE_ENTRYPOINT`) | SessionStart |
-| `session.ended` | `reason` | SessionEnd | *(none; server ages it)* |
+| `session.started` | `project` (repo name), `branch?`, `host_app` (`cli`/`vscode`/`unknown`), `source` (`startup`/`resume`/...) | SessionStart (+ `CLAUDE_CODE_ENTRYPOINT`); or `source: observed` for a running session found in `~/.claude/sessions` before any hook (`claude -p` entries are skipped) | SessionStart |
+| `session.ended` | `reason` | SessionEnd; or `reason: process_exited` when the observer sees the agent process gone without one | *(none; server ages it)* |
 | `turn.started` | — | UserPromptSubmit | UserPromptSubmit |
 | `turn.completed` | `excerpt?` (null until the M4 opt-in) | Stop | Stop (`notify` only as corroboration, never a second authority) |
 | `turn.failed` | `reason?` | StopFailure | — |
