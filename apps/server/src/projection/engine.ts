@@ -14,6 +14,7 @@ import {
   machines,
   observerRegistrations,
 } from "../db/schema";
+import { expirePendingEnrollments } from "../enrollment/service";
 import { type RunningToolInfo, runtime } from "../state/runtime";
 
 export type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -250,7 +251,7 @@ async function ensureSession(
       project: defaults?.project ?? providerSessionId,
       branch: defaults?.branch ?? null,
       hostApp: defaults?.hostApp ?? "unknown",
-      state: "working",
+      state: "idle",
       stateSince: eventTime,
       lastEventAt: eventTime,
       confidence: "confirmed",
@@ -422,7 +423,6 @@ async function recomputeSessionState(
     streamId?: string;
     seq?: number;
     eventTime?: Date;
-    keepWorkingIfNoTurn?: boolean;
   },
 ): Promise<void> {
   const endedAt =
@@ -499,15 +499,12 @@ async function recomputeSessionState(
     } else if (turnStartedAt) {
       nextState = "working";
       nextStateSince = turnStartedAt;
-    } else if (options?.keepWorkingIfNoTurn) {
-      nextState = "working";
-      nextStateSince =
-        session.state === "working"
-          ? session.stateSince
-          : (options.eventTime ?? serverNow);
     } else {
       nextState = "idle";
-      nextStateSince = options?.eventTime ?? serverNow;
+      nextStateSince =
+        session.state === "idle" && !session.endedAt
+          ? session.stateSince
+          : (options?.eventTime ?? serverNow);
     }
   }
 
@@ -676,6 +673,8 @@ export async function applyEventInTx(
       }
       await recomputeSessionState(tx, session, scratch, serverNow, {
         ended: false,
+        turnId: wasEndedOrIdle ? null : session.turnId,
+        turnStartedAt: wasEndedOrIdle ? null : session.turnStartedAt,
         project: ev.payload.project,
         branch: ev.payload.branch,
         hostApp: ev.payload.host_app,
@@ -684,7 +683,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: true,
       });
       break;
     }
@@ -754,7 +752,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: true,
       });
       break;
     }
@@ -871,7 +868,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: session.state === "working",
       });
       break;
     }
@@ -906,7 +902,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: true,
       });
       break;
     }
@@ -952,16 +947,19 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: true,
       });
       break;
     }
 
     case "permission.requested": {
       const turnKey = ev.turn_id ?? session.turnId ?? "_";
-      const dedupeKey = ev.payload.tool_use_id
-        ? `perm:${session.id}:${turnKey}:tid:${ev.payload.tool_use_id}`
-        : `perm:${session.id}:${turnKey}:lbl:${ev.payload.tool_label}`;
+      const toolUseId = ev.payload.tool_use_id?.trim() || null;
+      const requestId = ev.payload.request_id?.trim() || null;
+      const dedupeKey = toolUseId
+        ? `perm:${session.id}:${turnKey}:tid:${toolUseId}`
+        : requestId
+          ? `perm:${session.id}:${turnKey}:req:${requestId}`
+          : `perm:${session.id}:${turnKey}:ev:${ev.event_id}`;
 
       await upsertConditionNonRegressing(tx, {
         machineId,
@@ -990,7 +988,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: true,
       });
       break;
     }
@@ -1010,7 +1007,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: session.state === "working",
       });
       break;
     }
@@ -1029,7 +1025,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: session.state === "working",
       });
       break;
     }
@@ -1060,7 +1055,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: true,
       });
       break;
     }
@@ -1093,7 +1087,6 @@ export async function applyEventInTx(
         streamId: ev.stream_id,
         seq: ev.seq,
         eventTime,
-        keepWorkingIfNoTurn: session.turnStartedAt !== null,
       });
       break;
     }
@@ -1237,6 +1230,12 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
       }
     });
     commitBatchRuntimeScratch(scratch);
+    changed = true;
+  }
+
+  // 3. Lazily expire pending enrollment requests so Header.pendingEnrollmentCount stays fresh
+  const expiredEnrollments = await expirePendingEnrollments(now);
+  if (expiredEnrollments > 0) {
     changed = true;
   }
 

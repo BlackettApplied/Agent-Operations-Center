@@ -3,6 +3,8 @@ import type {
   EventBatchResponse,
   EventEnvelope,
   EventIngestResult,
+  MachineConnectivity,
+  Os,
   ProtocolVersion,
   SnapshotResponse,
   TelemetrySnapshot,
@@ -12,11 +14,40 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import {
+  authenticateOwnerPassword,
+  clearSessionCookie,
+  createWebSession,
+  destroyWebSessionFromRequest,
+  isDevNoAuthEnabled,
+  OWNER_USERNAME,
+  type OwnerUser,
+  requireOwnerSession,
+  resolveWebSessionFromRequest,
+  setSessionCookie,
+  waitForOwnerBootstrap,
+} from "./auth/owner";
+import {
+  type ObserverIdentity,
   type ResolvedRegistration,
   requireObserverSignature,
 } from "./auth/signature";
 import { db } from "./db";
-import { observerRegistrations, telemetryEvents } from "./db/schema";
+import {
+  machines,
+  observerRegistrations,
+  telemetryEvents,
+} from "./db/schema";
+import {
+  approveEnrollmentRequest,
+  EnrollmentHttpError,
+  getEnrollmentStatus,
+  issueEnrollmentChallenge,
+  listAdminEnrollments,
+  rejectEnrollmentRequest,
+  submitEnrollmentRequest,
+  VALID_ENROLLMENT_STATUSES,
+  validateRustdeskIdInput,
+} from "./enrollment/service";
 import {
   applyEventInTx,
   applySnapshotInTx,
@@ -31,10 +62,12 @@ import { SSE_HEARTBEAT_INTERVAL_MS, wallBroadcaster } from "./wall/sse";
 const PROTOCOL_VERSION: ProtocolVersion = { major: 1, minor: 0 };
 
 const port = Number(process.env.PORT ?? 3001);
-const hostname = process.env.HOST ?? "127.0.0.1";
+const hostname = (process.env.HOST ?? "127.0.0.1").trim();
 const audience = (
   process.env.AOC_AUDIENCE ?? `http://${hostname}:${port}`
-).replace(/\/+$/, "");
+)
+  .trim()
+  .replace(/\/+$/, "");
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -206,15 +239,40 @@ function validateSnapshot(raw: unknown): raw is TelemetrySnapshot {
   return true;
 }
 
-export const app = new Hono();
+type AppVariables = {
+  ownerUser?: OwnerUser;
+  ownerSessionExpiresAt?: Date;
+  observerIdentity?: ObserverIdentity;
+  observerRegistration?: ResolvedRegistration;
+};
 
-app.use("/api/*", cors());
+export const app = new Hono<{ Variables: AppVariables }>();
+
+app.use(
+  "/api/*",
+  cors({
+    origin: (origin) => origin ?? "*",
+    credentials: true,
+  }),
+);
 
 const telemetryAuth = requireObserverSignature({
   mode: "telemetry",
   audience,
   resolveRegistration: resolveApprovedRegistration,
 });
+
+const enrollmentAuth = requireObserverSignature({
+  mode: "enrollment",
+  audience,
+});
+
+const dashboardReadAuth = requireOwnerSession({ allowDevNoAuth: true });
+const adminAuth = requireOwnerSession({ allowDevNoAuth: false });
+
+// ---------------------------------------------------------------------------
+// Public health
+// ---------------------------------------------------------------------------
 
 app.get("/api/v1/health", (c) => {
   return c.json({
@@ -224,13 +282,105 @@ app.get("/api/v1/health", (c) => {
   });
 });
 
-app.get("/api/v1/wall", async (c) => {
+// ---------------------------------------------------------------------------
+// Owner authentication (HTTP-only, SameSite=Strict cookie backed by web_sessions)
+// ---------------------------------------------------------------------------
+
+app.post("/api/v1/auth/login", async (c) => {
+  const configured = await waitForOwnerBootstrap();
+  if (!configured) {
+    return c.json(
+      {
+        error: "AUTH_NOT_CONFIGURED",
+        message: "AOC_OWNER_PASSWORD is not configured on the server",
+      },
+      503,
+    );
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid JSON body" }, 400);
+  }
+
+  if (
+    typeof body?.username === "string" &&
+    body.username.trim() !== "" &&
+    body.username.trim() !== OWNER_USERNAME
+  ) {
+    return c.json(
+      { error: "INVALID_CREDENTIALS", message: "Invalid credentials" },
+      401,
+    );
+  }
+
+  const password = typeof body?.password === "string" ? body.password : "";
+  if (!password) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Password is required" },
+      400,
+    );
+  }
+
+  const user = await authenticateOwnerPassword(password);
+  if (!user) {
+    return c.json(
+      { error: "INVALID_CREDENTIALS", message: "Invalid credentials" },
+      401,
+    );
+  }
+
+  const { token, expiresAt } = await createWebSession(user.id);
+  setSessionCookie(c, token, audience);
+
+  return c.json({
+    authenticated: true,
+    user,
+    expiresAt: expiresAt.getTime(),
+  });
+});
+
+app.post("/api/v1/auth/logout", async (c) => {
+  await destroyWebSessionFromRequest(c);
+  clearSessionCookie(c, audience);
+  return c.json({ ok: true });
+});
+
+app.get("/api/v1/auth/me", async (c) => {
+  const session = await resolveWebSessionFromRequest(c);
+  const devNoAuth = isDevNoAuthEnabled();
+  if (!session) {
+    return c.json(
+      {
+        authenticated: false,
+        devNoAuth,
+        error: "UNAUTHORIZED",
+        message: "Not authenticated",
+      },
+      401,
+    );
+  }
+  return c.json({
+    authenticated: true,
+    user: session.user,
+    expiresAt: session.expiresAt.getTime(),
+    devNoAuth,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dashboard read routes (protected by owner session; AOC_DEV_NO_AUTH=1 skips reads only)
+// ---------------------------------------------------------------------------
+
+app.get("/api/v1/wall", dashboardReadAuth, async (c) => {
   const seq = runtime.currentSeq() || runtime.nextSeq();
   const snapshot = await buildWallSnapshot(seq);
   return c.json(snapshot);
 });
 
-app.get("/api/v1/stream", (c) => {
+app.get("/api/v1/stream", dashboardReadAuth, (c) => {
   c.header("Cache-Control", "no-cache");
   c.header("X-Accel-Buffering", "no");
 
@@ -268,6 +418,265 @@ app.get("/api/v1/stream", (c) => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Observer enrollment routes (spec §5.3)
+// ---------------------------------------------------------------------------
+
+app.post("/api/v1/enrollment/challenges", (c) => {
+  const challenge = issueEnrollmentChallenge();
+  return c.json(challenge);
+});
+
+app.post("/api/v1/enrollment/requests", enrollmentAuth, async (c) => {
+  const identity = c.get("observerIdentity");
+  if (!identity || identity.mode !== "enrollment") {
+    return c.json(
+      { error: "UNAUTHORIZED", message: "Missing enrollment signature identity" },
+      401,
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid JSON body" }, 400);
+  }
+
+  try {
+    const result = await submitEnrollmentRequest({
+      installId: identity.installId,
+      pubkey: identity.pubkey,
+      rawBody: body,
+    });
+    if (result.pendingChanged) {
+      wallBroadcaster.notifyChange();
+    }
+    return c.json(result.response, result.statusCode);
+  } catch (err) {
+    if (err instanceof EnrollmentHttpError) {
+      if (err.pendingChanged) {
+        wallBroadcaster.notifyChange();
+      }
+      return c.json({ error: err.code, message: err.message }, err.status);
+    }
+    throw err;
+  }
+});
+
+app.get("/api/v1/enrollment/requests/:id/status", enrollmentAuth, async (c) => {
+  const identity = c.get("observerIdentity");
+  if (!identity || identity.mode !== "enrollment") {
+    return c.json(
+      { error: "UNAUTHORIZED", message: "Missing enrollment signature identity" },
+      401,
+    );
+  }
+
+  try {
+    const result = await getEnrollmentStatus({
+      requestId: c.req.param("id"),
+      installId: identity.installId,
+      pubkey: identity.pubkey,
+    });
+    if (result.pendingChanged) {
+      wallBroadcaster.notifyChange();
+    }
+    return c.json(result.response);
+  } catch (err) {
+    if (err instanceof EnrollmentHttpError) {
+      if (err.pendingChanged) {
+        wallBroadcaster.notifyChange();
+      }
+      return c.json({ error: err.code, message: err.message }, err.status);
+    }
+    throw err;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Admin routes (ALWAYS protected by real owner session; never skipped by AOC_DEV_NO_AUTH)
+// ---------------------------------------------------------------------------
+
+app.use("/api/v1/admin/*", adminAuth);
+
+app.get("/api/v1/admin/enrollment", async (c) => {
+  const statusQuery = c.req.query("status");
+  if (statusQuery && !VALID_ENROLLMENT_STATUSES.has(statusQuery)) {
+    return c.json(
+      { error: "BAD_REQUEST", message: `Invalid status filter: ${statusQuery}` },
+      400,
+    );
+  }
+
+  const result = await listAdminEnrollments({ status: statusQuery });
+  if (result.pendingChanged) {
+    wallBroadcaster.notifyChange();
+  }
+  return c.json(result.items);
+});
+
+app.post("/api/v1/admin/enrollment/:id/approve", async (c) => {
+  const ownerUser = c.get("ownerUser");
+  if (!ownerUser) {
+    return c.json(
+      { error: "UNAUTHORIZED", message: "Owner login required" },
+      401,
+    );
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid JSON body" }, 400);
+  }
+
+  try {
+    const approved = await approveEnrollmentRequest({
+      requestId: c.req.param("id"),
+      ownerUserId: ownerUser.id,
+      rawBody: body,
+    });
+    wallBroadcaster.notifyChange();
+    return c.json(approved);
+  } catch (err) {
+    if (err instanceof EnrollmentHttpError) {
+      if (err.pendingChanged) {
+        wallBroadcaster.notifyChange();
+      }
+      return c.json({ error: err.code, message: err.message }, err.status);
+    }
+    throw err;
+  }
+});
+
+app.post("/api/v1/admin/enrollment/:id/reject", async (c) => {
+  const ownerUser = c.get("ownerUser");
+  if (!ownerUser) {
+    return c.json(
+      { error: "UNAUTHORIZED", message: "Owner login required" },
+      401,
+    );
+  }
+
+  try {
+    const rejected = await rejectEnrollmentRequest({
+      requestId: c.req.param("id"),
+      ownerUserId: ownerUser.id,
+    });
+    wallBroadcaster.notifyChange();
+    return c.json(rejected);
+  } catch (err) {
+    if (err instanceof EnrollmentHttpError) {
+      if (err.pendingChanged) {
+        wallBroadcaster.notifyChange();
+      }
+      return c.json({ error: err.code, message: err.message }, err.status);
+    }
+    throw err;
+  }
+});
+
+app.patch("/api/v1/admin/machines/:id", async (c) => {
+  const machineId = c.req.param("id");
+  if (!UUID_RE.test(machineId)) {
+    return c.json({ error: "NOT_FOUND", message: "Machine not found" }, 404);
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await c.req.json();
+  } catch {
+    return c.json({ error: "BAD_REQUEST", message: "Invalid JSON body" }, 400);
+  }
+
+  if (!rawBody || typeof rawBody !== "object") {
+    return c.json(
+      { error: "BAD_REQUEST", message: "Body must be a JSON object" },
+      400,
+    );
+  }
+
+  const body = rawBody as Record<string, unknown>;
+  const hasName = Object.prototype.hasOwnProperty.call(body, "name");
+  const hasRustdesk = Object.prototype.hasOwnProperty.call(body, "rustdeskId");
+
+  if (!hasName && !hasRustdesk) {
+    return c.json(
+      {
+        error: "BAD_REQUEST",
+        message: "Provide at least one of name or rustdeskId",
+      },
+      400,
+    );
+  }
+
+  const updates: {
+    alias?: string;
+    rustdeskId?: string | null;
+    updatedAt: Date;
+  } = { updatedAt: new Date() };
+
+  if (hasName) {
+    if (typeof body.name !== "string") {
+      return c.json(
+        { error: "BAD_REQUEST", message: "name must be a string" },
+        400,
+      );
+    }
+    const trimmed = body.name.trim();
+    if (trimmed.length === 0 || trimmed.length > 64) {
+      return c.json(
+        { error: "BAD_REQUEST", message: "name must be 1..64 characters" },
+        400,
+      );
+    }
+    updates.alias = trimmed;
+  }
+
+  if (hasRustdesk) {
+    const rdCheck = validateRustdeskIdInput(body.rustdeskId);
+    if (!rdCheck.ok) {
+      return c.json(
+        { error: "INVALID_RUSTDESK_ID", message: rdCheck.message },
+        400,
+      );
+    }
+    updates.rustdeskId = rdCheck.value;
+  }
+
+  const updatedRows = await db
+    .update(machines)
+    .set(updates)
+    .where(eq(machines.id, machineId))
+    .returning();
+
+  const updated = updatedRows[0];
+  if (!updated) {
+    return c.json({ error: "NOT_FOUND", message: "Machine not found" }, 404);
+  }
+
+  wallBroadcaster.notifyChange();
+
+  return c.json({
+    machineId: updated.id,
+    name: updated.alias,
+    os: updated.os as Os,
+    connectivity: updated.connectivity as MachineConnectivity,
+    lastHeartbeatAt: (
+      updated.lastHeartbeatAt ??
+      updated.lastSnapshotAt ??
+      updated.createdAt
+    ).getTime(),
+    rustdeskId: updated.rustdeskId,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Authenticated observer telemetry routes
+// ---------------------------------------------------------------------------
 
 app.post("/api/v1/telemetry/events", telemetryAuth, async (c) => {
   const reg = c.get("observerRegistration");
@@ -419,7 +828,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   return c.json(response);
 });
 
-// Boot hydration + 1 s internal sweep for machine connectivity & 8 h your_move aging
+// Boot hydration + 1 s internal sweep for machine connectivity, 8 h your_move aging, & enrollment expiry
 void runtime.hydrateActivityFromDb().catch((err) => {
   console.error("[aoc-server] Failed to hydrate activity buckets:", err);
 });
@@ -441,7 +850,7 @@ setInterval(async () => {
 }, 1_000);
 
 console.log(
-  `[aoc-server] listening on http://${hostname}:${port} (audience=${audience}, streamId=${runtime.streamId})`,
+  `[aoc-server] listening on http://${hostname}:${port} (audience=${audience}, streamId=${runtime.streamId}, devNoAuth=${isDevNoAuthEnabled()})`,
 );
 
 export default {
