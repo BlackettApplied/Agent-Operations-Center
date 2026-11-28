@@ -846,6 +846,11 @@ fn parse_signal_args(tokens: &[ShellToken]) -> Option<SignalIntent> {
         } else if word == "--data-dir" {
             iter.next();
         } else if word.starts_with("--data-dir=") || word == "--" {
+        } else if let Some(bare) = redirect_operator(word) {
+            // `2>&1`, `2>$null`, `> out.txt`: shell plumbing, not part of the message.
+            if bare && matches!(iter.clone().next(), Some(ShellToken::Word(_))) {
+                iter.next();
+            }
         } else {
             message.push(word.clone());
         }
@@ -858,6 +863,16 @@ fn parse_signal_args(tokens: &[ShellToken]) -> Option<SignalIntent> {
         }),
         _ => None,
     }
+}
+
+/// A redirection word (`>`, `2>`, `>>`, `*>`, `<`, `2>/dev/null`, `2>$null`): `Some(true)` when
+/// it is the bare operator, so its target is the next word.
+fn redirect_operator(word: &str) -> Option<bool> {
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '*');
+    if !(rest.starts_with('>') || rest.starts_with('<')) {
+        return None;
+    }
+    Some(rest.trim_start_matches(['>', '<']).is_empty())
 }
 
 fn tokenize_shell(input: &str) -> Vec<ShellToken> {
@@ -894,6 +909,8 @@ fn tokenize_shell(input: &str) -> Vec<ShellToken> {
                     }
                 }
             }
+            // `2>&1` / `<&3` duplicate a descriptor: the `&` belongs to the redirect.
+            '&' if in_word && (cur.ends_with('>') || cur.ends_with('<')) => cur.push(c),
             ';' | '|' | '&' | '\n' | '\r' | '(' | ')' => {
                 flush(&mut cur, &mut in_word, &mut out);
                 if out.last() != Some(&ShellToken::Sep) {
@@ -944,6 +961,18 @@ mod hook_fallback_tests {
         assert_eq!(
             parse_signal_invocation(r#"powershell.exe -NoProfile -Command "aoc signal --needs review 'ok'""#),
             raise("review", "ok")
+        );
+        assert_eq!(
+            parse_signal_invocation(r#"aoc signal --needs review "PR #5050 ready" 2>&1"#),
+            raise("review", "PR #5050 ready")
+        );
+        assert_eq!(
+            parse_signal_invocation(r#"aoc signal --needs review "ready" 2>$null"#),
+            raise("review", "ready")
+        );
+        assert_eq!(
+            parse_signal_invocation("aoc signal --needs playtest 'try it' > /dev/null 2>&1"),
+            raise("playtest", "try it")
         );
         assert_eq!(parse_signal_invocation("aoc signal --clear"), Some(SignalIntent::Clear));
         assert_eq!(parse_signal_invocation("echo aoc signal --clear"), None);
