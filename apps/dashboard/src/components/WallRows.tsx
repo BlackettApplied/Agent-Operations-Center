@@ -429,6 +429,7 @@ export function YourMoveRow({
         <span className="proj">{item.project}</span>
         {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
         <span className="meta">{formatMetaLine(item.provider, item.branch)}</span>
+        {session?.activityLabel && <span className="fact bg-work">{session.activityLabel}</span>}
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
             +{item.alsoOpen}
@@ -449,11 +450,7 @@ export function YourMoveRow({
           item.evidence.length > 0 && (
             <EvidenceList key="why" list={item.evidence} boardNow={boardNow} />
           ),
-          session?.activityLabel && (
-            <span key="bg" className="why">
-              {session.activityLabel}
-            </span>
-          ),
+
         ])}
       </div>
       <div className="act">
@@ -495,6 +492,11 @@ export function SessionRowView({
   } else if (session.confidence === "inferred") {
     lead = <ConfBadge kind="inferred" />;
   }
+
+  // The background label sits in the main line; drop its duplicate from the evidence line.
+  const evidence = session.activityLabel
+    ? session.evidence.filter((e) => e.code !== "background")
+    : session.evidence;
 
   // Finished rows keep their evidence line visible so "finished N min ago" never disappears in d2.
   const plain = !lead && !fin;
@@ -557,6 +559,9 @@ export function SessionRowView({
             {f.text} <span>{fmtAge((boardNow - f.since) / 1000)}</span>
           </span>
         ))}
+        {!fin && session.activityLabel && (
+          <span className="fact bg-work">{session.activityLabel}</span>
+        )}
         {!fin && <ActivityTrace activity={session.activity} />}
       </div>
       <div className="where">
@@ -579,20 +584,20 @@ export function SessionRowView({
             <span key="fin-ago" className="fin-ago">
               {fmtFinishedAgo((boardNow - endedTs) / 1000)}
             </span>,
-            session.evidence.length > 0 && (
-              <EvidenceList key="why" list={session.evidence} boardNow={boardNow} />
+            evidence.length > 0 && (
+              <EvidenceList key="why" list={evidence} boardNow={boardNow} />
             ),
           ])
         ) : plain ? (
           <>
             <ConfBadge kind="confirmed" iconOnly />
-            <EvidenceList list={session.evidence} boardNow={boardNow} />
+            <EvidenceList list={evidence} boardNow={boardNow} />
           </>
         ) : (
           joinSegments([
             lead,
-            session.evidence.length > 0 && (
-              <EvidenceList key="why" list={session.evidence} boardNow={boardNow} />
+            evidence.length > 0 && (
+              <EvidenceList key="why" list={evidence} boardNow={boardNow} />
             ),
           ])
         )}

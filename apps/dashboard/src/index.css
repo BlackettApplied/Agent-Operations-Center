@@ -829,6 +829,18 @@
   align-self: center;
 }
 
+/* What a lead is still running after its turn ("waiting on 3 agy agents"). */
+.bg-work {
+  margin-left: 1.2rem;
+  font-size: 1.1rem;
+  font-family: var(--mono);
+  color: var(--ink-2);
+  align-self: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .trace {
   margin-left: auto;
   padding-left: 2rem;
