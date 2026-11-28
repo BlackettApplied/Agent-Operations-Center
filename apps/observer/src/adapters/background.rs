@@ -506,16 +506,88 @@ fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> 
             continue; // stale file, pid reused
         }
         let mut st = load_state(conn, "claude_code", session_id).unwrap_or_default();
-        if st.root_pid.is_some() {
-            continue;
+        if st.root_pid.is_none() {
+            st.root_pid = Some(pid as u32);
+            st.root_start = Some(p.start_time());
+            if st.last_event_ms == 0 {
+                st.last_event_ms = updated;
+            }
+            save_state(conn, "claude_code", session_id, &st)?;
         }
-        st.root_pid = Some(pid as u32);
-        st.root_start = Some(p.start_time());
-        if st.last_event_ms == 0 {
-            st.last_event_ms = updated;
+        // A session no hook has reported yet is announced from the registry, so it shows on
+        // the wall now rather than at its next hook (which may be an hour away while it waits
+        // on background agents).
+        if !claude_announced(conn, session_id) {
+            announce_registry_session(conn, &v, session_id, pid as u32, p.start_time())?;
         }
-        save_state(conn, "claude_code", session_id, &st)?;
     }
+    Ok(())
+}
+
+/// Whether the Claude adapter has already announced this session (sent `session.started`).
+fn claude_announced(conn: &Connection, session_id: &str) -> bool {
+    store::adapter_state_get(conn, "claude_code", session_id)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("announced").and_then(|a| a.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Queue a synthetic `SessionStart` (and `UserPromptSubmit` when Claude says the session is
+/// busy) for a session found in `~/.claude/sessions`, as if its hooks had fired.
+fn announce_registry_session(
+    conn: &Connection,
+    v: &serde_json::Value,
+    session_id: &str,
+    pid: u32,
+    pid_start: u64,
+) -> Result<(), String> {
+    let cwd = v.get("cwd").and_then(|c| c.as_str());
+    let git = super::git_info::derive_git_info(cwd);
+    let entrypoint = v.get("entrypoint").and_then(|e| e.as_str()).unwrap_or("");
+    let host_app = if entrypoint.contains("vscode") {
+        "vscode"
+    } else if entrypoint.contains("desktop") {
+        "desktop"
+    } else if entrypoint == "cli" {
+        "cli"
+    } else {
+        "unknown"
+    };
+    let attended = v.get("kind").and_then(|k| k.as_str()).map(|k| k == "interactive");
+    let busy = v.get("status").and_then(|s| s.as_str()) == Some("busy");
+    let now = now_epoch_ms();
+
+    let mut fields = AllowlistedHookFields {
+        session_id: Some(session_id.to_string()),
+        hook_event_name: Some("SessionStart".into()),
+        source: Some("observed".into()),
+        project: Some(git.project),
+        branch: git.branch,
+        host_app: Some(host_app.into()),
+        attended,
+        agent_pid: Some(pid),
+        agent_pid_start: Some(pid_start),
+        ..Default::default()
+    };
+    insert_inbox(conn, "SessionStart", &fields, now)?;
+    if busy {
+        fields.hook_event_name = Some("UserPromptSubmit".into());
+        fields.source = None;
+        insert_inbox(conn, "UserPromptSubmit", &fields, now)?;
+    }
+    tracing::info!(session_id, project = ?fields.project, busy, "announced a running Claude session from its registry file");
+    Ok(())
+}
+
+fn insert_inbox(conn: &Connection, event: &str, fields: &AllowlistedHookFields, now_ms: i64) -> Result<(), String> {
+    let json = serde_json::to_string(fields).map_err(|e| format!("serialize fields: {e}"))?;
+    conn.execute(
+        "INSERT INTO hook_inbox (received_at, provider, event, fields_json, corr_hash) VALUES (?1, 'claude_code', ?2, ?3, NULL)",
+        params![now_ms.to_string(), event, json],
+    )
+    .map_err(|e| format!("insert synthetic {event}: {e}"))?;
     Ok(())
 }
 

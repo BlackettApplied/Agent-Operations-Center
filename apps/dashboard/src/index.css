@@ -15,11 +15,6 @@
   --sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, Menlo, monospace;
   --c-g: 4.6rem;
-  /* Right-hand columns are fixed and packed tight (activity, machine, age) so the left side
-     takes whatever width is left. Tiers with larger type widen them below. */
-  --c-trace: 13rem;
-  --c-where: 17rem;
-  --c-age: 7.5rem;
   /* density 0 = comfortable. fit() steps to .d1/.d2/.d3/.d4 only when the board would overflow. */
   --tier-gap: 2rem;
   --pad-big: 1.45rem;
@@ -537,8 +532,18 @@
   display: flex;
 }
 
+/* Each tier is one grid its rows share (subgrid), so a column is as wide as its widest entry
+   in that tier: activity, machine name (left-aligned), Connect/Copy, then the time, packed
+   on the right. The left side takes what is left. */
 .tier {
   margin-top: var(--tier-gap);
+  display: grid;
+  grid-template-columns: var(--c-g) minmax(0, 1fr) auto auto auto auto;
+  column-gap: 1.6rem;
+}
+
+.tier > * {
+  grid-column: 1 / -1;
 }
 
 .tier > h2 {
@@ -592,11 +597,10 @@
 
 .row {
   display: grid;
-  grid-template-columns: var(--c-g) minmax(0, 1fr) var(--c-trace) var(--c-where) var(--c-age);
+  grid-template-columns: subgrid;
   grid-template-areas:
-    "g main tr where age"
-    "g ev ev act cap";
-  column-gap: 1.6rem;
+    "g main tr where btns age"
+    "g ev ev act act cap";
   align-items: baseline;
   padding: var(--pad-wk) 1.6rem calc(var(--pad-wk) + 0.05rem);
   border-bottom: 1px solid var(--rule);
@@ -628,28 +632,23 @@
   visibility: hidden;
 }
 
-/* Attention rows carry no activity trace; the column folds away. */
-.row.ny,
-.row.ym,
-.row.mm {
-  --c-trace: 0rem;
-}
-
-.row.ym {
-  --c-where: 30rem;
-  --c-age: 9rem;
-}
-
-.row.ny,
-.row.mm {
-  --c-where: 34rem;
-  --c-age: 14rem;
-}
-
 .row > .where > .machine {
-  min-width: 0;
+  max-width: 18ch;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.row > .btns {
+  grid-area: btns;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.9rem;
+  white-space: nowrap;
+}
+
+.row > .btns:empty {
+  visibility: hidden;
 }
 
 .row > .where {
@@ -2150,7 +2149,7 @@
   background: rgba(255, 255, 255, 0.05);
 }
 
-.wk .where .rdid.compact .rdid-num {
+.wk .btns .rdid.compact .rdid-num {
   display: none;
 }
 
@@ -3073,6 +3072,7 @@
 
   .tier {
     margin-top: 1.8rem;
+    display: block;
   }
 
   .t-ny {
@@ -3105,12 +3105,13 @@
   /* Every row collapses to a clean single-column stacked layout */
   .row {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    /* The machine name spans the icon column and the next, so the buttons follow it. */
+    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
     grid-template-areas:
-      "g main age"
-      "where where cap"
-      "ev ev ev"
-      "act act act";
+      "g main main main age"
+      "where where btns . cap"
+      "ev ev ev ev ev"
+      "act act act act act";
     column-gap: 0.9rem;
     row-gap: 0.55rem;
     padding: 1.2rem 0.4rem;
@@ -3324,14 +3325,14 @@
     font-size: 1.35rem;
   }
 
-  .wk .where .rdid.compact {
+  .wk .btns .rdid.compact {
     min-height: 3.4rem;
     padding: 0.4rem 0.7rem;
     border: 1px solid var(--rule);
     font-size: 1.1rem;
   }
 
-  .wk .where .rdid.compact .rdid-num {
+  .wk .btns .rdid.compact .rdid-num {
     display: inline;
   }
 

@@ -461,6 +461,8 @@ export function YourMoveRow({
       </div>
       <div className="where">
         <MachineName machine={machine} onSelectMachine={onSelectMachine} />
+      </div>
+      <div className="btns">
         <ConnectButton machine={machine} kind="ghost" />
       </div>
       <div className="age">
@@ -601,6 +603,8 @@ export function SessionRowView({
           </span>
         )}
         <MachineName machine={machine} onSelectMachine={onSelectMachine} />
+      </div>
+      <div className="btns">
         <ConnectButton machine={machine} kind="mini" />
         <CopyRustdeskButton machine={machine} compact />
       </div>
