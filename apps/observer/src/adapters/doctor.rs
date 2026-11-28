@@ -56,7 +56,8 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
         .flatten()
         .map(|k| key_fingerprint(&k.verifying_key()));
 
-    let service_info = probe_service_status();
+    // Single source of truth for service state: lane C's OS-level query.
+    let svc = crate::core::service::query_service_status(None, &data_dir);
 
     println!("AOC Observer Doctor");
     println!("-------------------");
@@ -125,7 +126,20 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     }
 
     // 5. Service status (OS state + running daemon check)
-    println!("service           : {}", service_info.summary());
+    println!(
+        "service           : {}",
+        if !svc.installed {
+            format!("not installed (run `aoc service install`) [{}]", svc.name)
+        } else if svc.running {
+            format!(
+                "installed ({}), running{}",
+                svc.name,
+                svc.pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
+            )
+        } else {
+            format!("installed ({}), NOT running: {}", svc.name, svc.detail)
+        }
+    );
 
     // 6 & 7. Registration, outbox, drops, and per-provider last events (read-only SQLite)
     if !db_path.exists() {
