@@ -5,7 +5,8 @@ Unraid runs Docker 24 without the Compose plugin, so AOC is deployed with plain 
 - **Network:** `aoc-net` (private bridge; Postgres is not exposed on any host port)
 - **Appdata:** `/mnt/user/appdata/aoc/{pgdata,secrets,scripts}`
 - **Database:** `postgres:17` (`aoc-postgres`)
-- **Server + Dashboard:** `aoc-server:latest` (`aoc-server`), bound **only** to `<tailscale-ip>:3001` (Tailscale)
+- **Server + Dashboard:** `aoc-server:latest` (`aoc-server`), bound to `<tailscale-ip>:3001` (Tailscale) and `<lan-ip>:3001` (home LAN; `AOC_LAN_IP=` turns it off), never `0.0.0.0`
+- **HTTPS (installable app + phone notifications):** `https://<host>.<tailnet>.ts.net:3443`, served by the Tailscale container (see §6)
 - **Audience:** `AOC_AUDIENCE=http://<tailscale-ip>:3001`
 - **Migrations:** applied automatically on container startup before HTTP begins serving
 - **Secrets:** mounted read-only at `/run/secrets` (`db_password`, `owner_password`); never passed as plaintext env vars
@@ -74,11 +75,12 @@ curl -I http://<tailscale-ip>:3001/
 curl -I http://<tailscale-ip>:3001/pending
 ```
 
-Verify that port `3001` is bound **only** to `<tailscale-ip>` (not `0.0.0.0`):
+Verify that port `3001` is bound only to the Tailscale and LAN addresses (not `0.0.0.0`):
 
 ```bash
 ssh unraid "docker port aoc-server"
 # Expected: 3001/tcp -> <tailscale-ip>:3001
+#           3001/tcp -> <lan-ip>:3001
 ```
 
 Then open `http://<tailscale-ip>:3001/` in a browser and sign in with the owner password.
@@ -98,3 +100,30 @@ Pending SQL migrations run automatically at startup; existing Postgres data in `
 - **Logs:** `ssh unraid "docker logs -f --tail 100 aoc-server"`
 - **Stop both containers (preserves data):** `ssh unraid "/mnt/user/appdata/aoc/scripts/stop.sh"`
 - **Backup DB:** `ssh unraid "docker exec aoc-postgres pg_dump -U aoc aoc | gzip" > aoc-backup-$(date +%Y%m%d).sql.gz`
+
+## 6. HTTPS address, installable app, and phone notifications
+
+Phones only install a web app with notifications from an HTTPS address. The Tailscale
+container (not an `aoc-*` container; host networking, state in `/mnt/user/appdata/tailscale`)
+serves one with a Let's Encrypt certificate for the tailnet name. Port 443 belongs to the
+Unraid UI and 8443 to another service, so the wall uses 3443:
+
+```bash
+ssh unraid "docker exec tailscale tailscale --socket=/tmp/tailscaled.sock serve --bg --https=3443 http://<tailscale-ip>:3001"
+# Undo: ... serve --https=3443 off
+```
+
+The setting persists in the Tailscale state directory. Observers keep using
+`http://<tailscale-ip>:3001` (their signatures are bound to `AOC_AUDIENCE`).
+
+On an iPhone (iOS 16.4+): open `https://<host>.<tailnet>.ts.net:3443` in Safari, Share → Add
+to Home Screen, open AOC from the Home Screen, sign in, tap the bell. Android/desktop Chrome:
+open the address and tap the bell (install is optional there).
+
+The server keeps its VAPID key pair in `server_settings` and devices in `push_subscriptions`.
+While any device is subscribed it checks the wall every 5 s and pushes new Needs you items,
+missing machines (per-device toggle, on by default), and Your move (per-device toggle, off).
+Alerts travel through the browser vendor's push service, end-to-end encrypted; the server only
+needs outbound internet, and the phone gets alerts without being on Tailscale (opening the wall
+still needs it). Certificate names are published in public CT logs, so the tailnet name
+`<host>.<tailnet>.ts.net` is publicly visible (not reachable).
