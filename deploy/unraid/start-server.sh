@@ -2,7 +2,10 @@
 set -euo pipefail
 
 # Starts (or recreates) the AOC server + dashboard container on Unraid.
-# Publishes ONLY on the Tailscale IP (<tailscale-ip>:3001).
+# Publishes on the Tailscale IP (<tailscale-ip>:3001) and on the home LAN IP
+# (<lan-ip>:3001) so devices at home without Tailscale can open the wall.
+# Set AOC_LAN_IP= (empty) to publish on Tailscale only. Observers always use the
+# Tailscale address (AOC_AUDIENCE); the LAN address is for the wall in a browser.
 # Migrations run automatically on startup.
 
 APPDATA_DIR="${AOC_APPDATA_DIR:-/mnt/user/appdata/aoc}"
@@ -13,6 +16,7 @@ DB_HOST="${AOC_DB_CONTAINER:-aoc-postgres}"
 IMAGE="${AOC_IMAGE:-aoc-server:latest}"
 BIND_IP="${AOC_BIND_IP:-<tailscale-ip>}"
 PORT="${AOC_PORT:-3001}"
+LAN_IP="${AOC_LAN_IP-<lan-ip>}"
 AUDIENCE="${AOC_AUDIENCE:-http://<tailscale-ip>:3001}"
 
 if [[ ! -f "${SECRETS_DIR}/db_password" ]]; then
@@ -34,12 +38,17 @@ fi
 case "${CONTAINER_NAME}" in aoc-*) ;; *) echo "[aoc-server] refusing to manage container '${CONTAINER_NAME}': AOC only touches names starting with aoc-" >&2; exit 1 ;; esac
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
-echo "[aoc-server] Starting ${CONTAINER_NAME} (${IMAGE}) on ${BIND_IP}:${PORT}..."
+PUBLISH=(-p "${BIND_IP}:${PORT}:3001")
+if [[ -n "${LAN_IP}" ]]; then
+  PUBLISH+=(-p "${LAN_IP}:${PORT}:3001")
+fi
+
+echo "[aoc-server] Starting ${CONTAINER_NAME} (${IMAGE}) on ${BIND_IP}:${PORT}${LAN_IP:+ and ${LAN_IP}:${PORT}}..."
 docker run -d \
   --name "${CONTAINER_NAME}" \
   --network "${NETWORK_NAME}" \
   --restart unless-stopped \
-  -p "${BIND_IP}:${PORT}:3001" \
+  "${PUBLISH[@]}" \
   -v "${SECRETS_DIR}:/run/secrets:ro" \
   -e HOST=0.0.0.0 \
   -e PORT=3001 \
