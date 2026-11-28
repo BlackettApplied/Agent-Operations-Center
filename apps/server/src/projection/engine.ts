@@ -883,7 +883,13 @@ async function recomputeSessionState(
       );
     } else if (turnStartedAt) {
       nextState = "working";
-      nextStateSince = turnStartedAt;
+      // A lead that checks in on its background agents keeps one "working since":
+      // the earlier of this turn and the background work (no 0m/3h flip per turn).
+      const busySince = bgBusy ? session.background?.busySince : null;
+      nextStateSince =
+        busySince && busySince < turnStartedAt.getTime()
+          ? new Date(busySince)
+          : turnStartedAt;
     } else if (bgBusy) {
       // Turn over, but agents/subagents the session started are still running (M2).
       nextState = "working";
