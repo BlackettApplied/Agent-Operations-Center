@@ -176,6 +176,12 @@ pub fn reset_enrollment_and_stream(conn: &Connection) -> Result<(), String> {
     ] {
         meta_delete(conn, key)?;
     }
+    // A new registration starts with an empty queue: never deliver a previous
+    // collector's/registration's backlog or correlation state under the new identity.
+    conn.execute_batch(
+        "DELETE FROM outbox; DELETE FROM outbox_quarantine; DELETE FROM hook_inbox; DELETE FROM adapter_state;",
+    )
+    .map_err(|e| format!("failed to clear queues on enrollment reset: {e}"))?;
     let fresh_stream = new_uuid_v7();
     meta_set(conn, META_STREAM_ID, &fresh_stream)?;
     meta_set_u64(conn, META_NEXT_SEQ, 1)?;

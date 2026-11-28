@@ -131,9 +131,14 @@ export function useWallStream(
     let stallTimer: number | null = null;
     let lastAuthProbeAt = 0;
 
-    // Reset connectedAt when opening fresh stream
+    // A new subscription never trusts a board cached from a previous one (e.g. after
+    // visiting Pending Machines): show "connecting" until this stream sends a snapshot.
     setLive((prev) => ({
       ...prev,
+      snapshot: null,
+      status: "connecting",
+      lastMessageAt: null,
+      droppedAt: null,
       connectedAt: Date.now(),
     }));
 
@@ -161,6 +166,8 @@ export function useWallStream(
 
       const source = new EventSource(STREAM_URL);
       es = source;
+      // Heartbeats alone must not validate a board: only after this connection's snapshot.
+      let gotSnapshot = false;
 
       source.addEventListener("snapshot", (event) => {
         if (closed) return;
@@ -170,6 +177,7 @@ export function useWallStream(
         } catch {
           return;
         }
+        gotSnapshot = true;
         const now = Date.now();
         setClientNow(now);
         setLive((prev) => {
@@ -211,7 +219,7 @@ export function useWallStream(
         setClientNow(now);
         setLive((prev) => ({
           ...prev,
-          status: prev.snapshot ? "live" : prev.status,
+          status: gotSnapshot && prev.snapshot ? "live" : prev.status,
           lastMessageAt: now,
           lastServerTime: hb.serverTime,
           serverOffsetMs: hb.serverTime - now,

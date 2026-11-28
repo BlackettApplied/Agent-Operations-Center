@@ -59,8 +59,6 @@ const TURN_SCOPED_EVENTS = new Set<string>([
   "tool.failed",
   "tool.batch_completed",
   "permission.requested",
-  "subagent.started",
-  "subagent.completed",
 ]);
 
 export function createBatchRuntimeScratch(): BatchRuntimeScratch {
@@ -675,32 +673,34 @@ export async function applyEventInTx(
   }
 
   // Mid-turn adoption: a turn-scoped event for a turn we never saw start (observer
-  // came up, or hooks were installed, while the agent was already mid-turn) opens
-  // that turn implicitly. turn.completed keeps turnId, so late events of an
-  // already-finished turn don't reopen it. Only the stale "your move" is cleared
-  // here; permissions/signals keep their own clear rules.
+  // came up or hooks were installed mid-turn, or the turn start was lost) opens that
+  // turn with the same §5 clears as turn.started. Terminal turn events record their
+  // turn id, so late evidence from an already-finished turn never re-adopts it.
+  // Subagent events are excluded: their turn ids may be child turns (Codex).
   if (
     TURN_SCOPED_EVENTS.has(ev.type) &&
     ev.turn_id &&
     !session.endedAt &&
-    !session.turnStartedAt &&
     ev.turn_id !== session.turnId
   ) {
-    const staleYourMove = await tx
+    const openConds = await tx
       .select()
       .from(conditions)
       .where(
         and(
           eq(conditions.sessionId, session.id),
-          eq(conditions.tier, "your_move"),
           inArray(conditions.status, ["open", "stale"]),
         ),
       );
-    for (const cond of staleYourMove) {
-      await resolveConditionIfNewer(tx, cond, ev, eventTime, "next_turn", serverNow);
+    for (const cond of openConds) {
+      const outcome = cond.kind === "permission" ? "unknown" : "next_turn";
+      await resolveConditionIfNewer(tx, cond, ev, eventTime, outcome, serverNow);
     }
+    getScratchSubagents(scratch, session.id).clear();
+    getScratchTools(scratch, session.id).clear();
     session.turnId = ev.turn_id;
     session.turnStartedAt = eventTime;
+    session.subagentsActive = 0;
   }
 
   switch (ev.type) {
@@ -851,6 +851,7 @@ export async function applyEventInTx(
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
         ended: false,
+        turnId: ev.turn_id ?? session.turnId,
         turnStartedAt: null,
         lastEventAt: eventTime,
         subagentsActive: 0,
@@ -883,6 +884,7 @@ export async function applyEventInTx(
 
       await recomputeSessionState(tx, session, scratch, serverNow, {
         ended: false,
+        turnId: ev.turn_id ?? session.turnId,
         turnStartedAt: null,
         lastEventAt: eventTime,
         subagentsActive: 0,

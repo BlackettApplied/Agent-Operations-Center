@@ -341,7 +341,7 @@ export function Wall({
               h.lastKnownCount > 0 && m && (
                 <span key="lk" className="tag t-inf">
                   <LastKnownIcon />
-                  {`${h.lastKnownCount} ${h.lastKnownCount === 1 ? "agent" : "agents"} on ${m.name} shown as last known`}
+                  {`${h.lastKnownCount} ${h.lastKnownCount === 1 ? "agent" : "agents"}${h.machinesMissing === 1 ? ` on ${m.name}` : ""} shown as last known`}
                 </span>
               ),
             ])}
@@ -534,7 +534,7 @@ export function Wall({
               className="t-ny"
               icon={<BeaconIcon />}
               label="Needs you"
-              count={h.needsYouCount > 0 ? h.needsYouCount : null}
+              count={ny.length + liveMachineAttention.length}
               hint="blocked mid-turn"
             >
               {ny.map((item) => (
@@ -640,7 +640,7 @@ export function Wall({
               className="t-lk"
               icon={<LastKnownIcon />}
               label="Last known"
-              count={h.lastKnownCount > 0 ? h.lastKnownCount : null}
+              count={lastKnown.length + lastKnownMachineAttention.length}
               hint="machine not reporting; state may be out of date"
             >
               {lastKnownMachineAttention.map((item) => (

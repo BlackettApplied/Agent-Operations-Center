@@ -34,6 +34,9 @@ struct ClaudeSessionState {
     pending_tools: Vec<PendingTool>,
     #[serde(default)]
     open_permissions: Vec<OpenPermission>,
+    /// Whether a `session.started` (real or synthesized) has been emitted for this session.
+    #[serde(default)]
+    announced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,8 +83,26 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     let event_name = row.record.event.as_str();
     let mut emitted: Vec<(WireEvent, Option<String>)> = Vec::new();
 
+    // First sighting of a session that started before AOC was watching (hooks installed
+    // or observer started mid-session): announce it with the locally derived project and
+    // branch so the wall never shows an opaque session id as the project.
+    if !state.announced && event_name != "SessionStart" && event_name != "SessionEnd" {
+        emitted.push((
+            WireEvent::SessionStarted(SessionStartedPayload {
+                project: fields.project.clone().unwrap_or_else(|| "unknown".to_string()),
+                branch: fields.branch.clone(),
+                host_app: parse_host_app(fields.host_app.as_deref()),
+                source: "observed".to_string(),
+            }),
+            None,
+        ));
+        state.announced = true;
+        state_dirty = true;
+    }
+
     match event_name {
         "SessionStart" => {
+            state.announced = true;
             state.current_turn_id = None;
             state.pending_tools.clear();
             state.open_permissions.clear();
