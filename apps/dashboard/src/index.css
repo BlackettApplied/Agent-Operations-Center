@@ -395,6 +395,10 @@
   transition: opacity 0.5s, filter 0.5s;
 }
 
+.board.d5 {
+  overflow-y: auto;
+}
+
 .board.d1 {
   --tier-gap: 1.3rem;
   --pad-big: 1.08rem;
@@ -416,7 +420,8 @@
   display: none;
 }
 
-/* d4: Working, Idle, and Finished fold into compact count summaries so Needs you rows never shrink or clip. */
+/* d4: Idle and Finished fold into compact count summaries. Working rows never fold (owner:
+   which agents are working, and where, is the point); d5 lets the board scroll instead. */
 .wk-folded,
 .idle-folded,
 .fin-folded {
@@ -448,13 +453,11 @@
   color: var(--ink-4);
 }
 
-.board.d4 .t-wk > .row,
 .board.d4 .t-idle > .row,
 .board.d4 .t-fin > .row {
   display: none;
 }
 
-.board.d4 .t-wk > .wk-folded,
 .board.d4 .t-idle > .idle-folded,
 .board.d4 .t-fin > .fin-folded {
   display: flex;

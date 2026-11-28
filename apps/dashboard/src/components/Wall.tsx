@@ -186,9 +186,10 @@ export function Wall({
   const visualState = deriveVisualState(snapshot, status, liveMachineAttention.length > 0);
 
   // Density stepping on desktop (>600px): d0 comfortable -> d1 compact -> d2 drop plain Working & Idle
-  // evidence -> d3 drop Your move evidence -> d4 fold Working, Idle & Finished rows into count summaries.
+  // evidence -> d3 drop Your move evidence -> d4 fold Idle & Finished rows into count summaries
+  // -> d5 scroll. Working rows are never folded.
   // Needs you rows are never reduced. On phone (<=600px) the board scrolls vertically in a single column.
-  const hasFoldableRows = working.length > 0 || idle.length > 0 || finished.length > 0;
+  const hasFoldableRows = idle.length > 0 || finished.length > 0;
   const layoutKey = snapshot
     ? `${visualState}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}`
     : `empty:${status}`;
@@ -198,14 +199,15 @@ export function Wall({
     if (!el) return;
 
     const fit = () => {
-      el.classList.remove("d1", "d2", "d3", "d4");
+      el.classList.remove("d1", "d2", "d3", "d4", "d5");
       if (window.innerWidth <= 600) {
         el.dataset.density = "mobile";
         return;
       }
-      const steps: Array<"d1" | "d2" | "d3" | "d4"> = hasFoldableRows
-        ? ["d1", "d2", "d3", "d4"]
-        : ["d1", "d2", "d3"];
+      // d5: still too tall: scroll rather than hide Working rows.
+      const steps: Array<"d1" | "d2" | "d3" | "d4" | "d5"> = hasFoldableRows
+        ? ["d1", "d2", "d3", "d4", "d5"]
+        : ["d1", "d2", "d3", "d5"];
       let applied = "d0";
       for (const step of steps) {
         if (el.scrollHeight <= el.clientHeight + 1) break;
@@ -675,19 +677,6 @@ export function Wall({
                   onSelectMachine={openMachinePanel}
                 />
               ))}
-              <div className="wk-folded" aria-label="Working sessions folded summary">
-                <b>
-                  {`${h.workingCount} ${h.workingCount === 1 ? "agent" : "agents"} working`}
-                </b>
-                {h.longestTurnSince !== null && (
-                  <>
-                    <span className="sepdot">·</span>
-                    <span>{`longest turn ${fmtAge((boardNow - h.longestTurnSince) / 1000)}`}</span>
-                  </>
-                )}
-                <span className="sepdot">·</span>
-                <span>folded to fit the wall</span>
-              </div>
             </TierSection>
           )}
 
