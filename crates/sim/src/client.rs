@@ -337,6 +337,7 @@ impl MachineRuntime {
                     hooks_installed: true,
                     last_event_at: st.provider_last_event.get(&provider).cloned(),
                     inbox_dropped: 0,
+                    spool_backlog: 0,
                 })
                 .collect::<Vec<_>>();
             let items = st

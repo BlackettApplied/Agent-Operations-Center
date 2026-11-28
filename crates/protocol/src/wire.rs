@@ -388,6 +388,11 @@ pub struct ProviderCoverage {
     pub last_event_at: Option<String>,
     #[ts(type = "number")]
     pub inbox_dropped: u64,
+    /// Hook events that missed the database lock and are still waiting in the spool after
+    /// a minute (the daemon is not draining it). 0 when healthy; clears as soon as it drains.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub spool_backlog: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

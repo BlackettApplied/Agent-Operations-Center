@@ -5,4 +5,9 @@ export type ProviderCoverage = { provider: Provider, hooks_installed: boolean,
 /**
  * RFC3339 UTC timestamp of the last observed hook event, or `null` if none yet.
  */
-last_event_at: string | null, inbox_dropped: number, };
+last_event_at: string | null, inbox_dropped: number, 
+/**
+ * Hook events that missed the database lock and are still waiting in the spool after
+ * a minute (the daemon is not draining it). 0 when healthy; clears as soon as it drains.
+ */
+spool_backlog: number, };

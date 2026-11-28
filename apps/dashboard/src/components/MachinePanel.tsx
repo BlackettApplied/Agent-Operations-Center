@@ -40,20 +40,25 @@ function metricSeverity(pct: number): "ok" | "warn" | "high" {
 function CoverageChip({ cov }: { cov: MachineCoverage }) {
   const label = PROVIDER_SHORT_LABEL[cov.provider] ?? cov.provider;
   const hasDrops = cov.inboxDropped > 0;
-  const ok = cov.hooksInstalled && !hasDrops;
+  const stuck = cov.spoolBacklog > 0;
+  const ok = cov.hooksInstalled && !hasDrops && !stuck;
   const statusText = !cov.hooksInstalled
     ? "no hooks"
-    : hasDrops
-      ? `${cov.inboxDropped} drop`
-      : null;
+    : stuck
+      ? `${cov.spoolBacklog} stuck`
+      : hasDrops
+        ? `${cov.inboxDropped} drop`
+        : null;
 
   return (
     <span
-      className={`ms-cov${!cov.hooksInstalled ? " missing" : hasDrops ? " dropped" : " ok"}`}
+      className={`ms-cov${!cov.hooksInstalled ? " missing" : hasDrops || stuck ? " dropped" : " ok"}`}
       title={
         !cov.hooksInstalled
           ? `${PROVIDER_LABEL[cov.provider]}: hooks not installed`
-          : hasDrops
+          : stuck
+            ? `${PROVIDER_LABEL[cov.provider]}: ${cov.spoolBacklog} hook events waiting in the observer's spool for over a minute (the observer is not taking them in)`
+            : hasDrops
             ? `${PROVIDER_LABEL[cov.provider]}: hooks installed, ${cov.inboxDropped} inbox events dropped`
             : `${PROVIDER_LABEL[cov.provider]}: hooks installed`
       }
@@ -492,6 +497,7 @@ export function MachinePanel({
               <div className="mp-cov-list">
                 {machine.coverage.map((cov) => {
                   const hasDrops = cov.inboxDropped > 0;
+                  const stuck = cov.spoolBacklog > 0;
                   return (
                     <div key={cov.provider} className="mp-cov-row">
                       <div className="mp-cov-prov">
@@ -513,6 +519,12 @@ export function MachinePanel({
                         <span className={hasDrops ? "mp-drops-warn" : undefined}>
                           {hasDrops ? `${cov.inboxDropped} dropped` : "0 drops"}
                         </span>
+                        {stuck && (
+                          <>
+                            <span className="sepdot">·</span>
+                            <span className="mp-drops-warn">{`${cov.spoolBacklog} stuck in spool`}</span>
+                          </>
+                        )}
                       </div>
                     </div>
                   );

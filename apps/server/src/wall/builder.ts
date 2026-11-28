@@ -149,6 +149,10 @@ function projectMachineCoverage(
       inboxDropped: Number.isFinite(cov.inbox_dropped)
         ? Math.max(0, Math.trunc(cov.inbox_dropped))
         : 0,
+      // Older observers do not report it.
+      spoolBacklog: Number.isFinite(cov.spool_backlog)
+        ? Math.max(0, Math.trunc(cov.spool_backlog))
+        : 0,
     };
   });
 }

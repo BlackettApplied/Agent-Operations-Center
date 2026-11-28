@@ -301,6 +301,9 @@ pub struct MachineCoverage {
     pub last_event_at: Option<Ts>,
     #[ts(type = "number")]
     pub inbox_dropped: u64,
+    /// Hook events stuck in the observer's spool for over a minute (0 when healthy).
+    #[ts(type = "number")]
+    pub spool_backlog: u64,
 }
 
 // ---------------------------------------------------------------------------

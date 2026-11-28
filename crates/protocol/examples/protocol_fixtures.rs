@@ -268,12 +268,14 @@ fn build_snapshot() -> TelemetrySnapshot {
                 hooks_installed: true,
                 last_event_at: Some("2026-11-27T18:07:00Z".to_string()),
                 inbox_dropped: 0,
+                spool_backlog: 0,
             },
             ProviderCoverage {
                 provider: Provider::Codex,
                 hooks_installed: true,
                 last_event_at: Some("2026-11-27T18:06:12Z".to_string()),
                 inbox_dropped: 0,
+                spool_backlog: 0,
             },
         ],
         sessions: SnapshotSessions {

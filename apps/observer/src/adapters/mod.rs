@@ -43,6 +43,7 @@ pub fn provider_coverage(data_dir: &Path) -> Vec<ProviderCoverage> {
     let codex_status = hooks::check_codex_hooks_status(None, data_dir);
 
     let (claude_last, codex_last, claude_dropped, codex_dropped) = read_coverage_meta_readonly(data_dir);
+    let (claude_backlog, codex_backlog) = spool::backlog(&data_dir.join("aoc.db"));
 
     vec![
         ProviderCoverage {
@@ -50,12 +51,14 @@ pub fn provider_coverage(data_dir: &Path) -> Vec<ProviderCoverage> {
             hooks_installed: claude_status.is_fully_wired(),
             last_event_at: claude_last,
             inbox_dropped: claude_dropped,
+            spool_backlog: claude_backlog,
         },
         ProviderCoverage {
             provider: Provider::Codex,
             hooks_installed: codex_status.is_fully_wired(),
             last_event_at: codex_last,
             inbox_dropped: codex_dropped,
+            spool_backlog: codex_backlog,
         },
     ]
 }

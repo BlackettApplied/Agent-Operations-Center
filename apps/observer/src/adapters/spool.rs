@@ -18,6 +18,8 @@ use crate::outbox::api::InboxRecord;
 
 /// Files drained per inbox pass (the rest wait for the next one).
 const DRAIN_LIMIT: usize = 500;
+/// A spooled event normally waits a fraction of a second; one older than this is stuck.
+const BACKLOG_AFTER_MS: i64 = 60_000;
 
 #[derive(Serialize, Deserialize)]
 struct SpoolRecord {
@@ -65,17 +67,19 @@ pub fn write(db_path: &Path, rec: &InboxRecord) -> Result<(), String> {
         received_at_ms: rec.received_at_ms,
     })
     .map_err(|e| format!("serialize spool record: {e}"))?;
-    // Names sort by time, then process and sequence, which is replay order.
+    // Names sort by time, then process and sequence, which is replay order. The provider
+    // goes last so the backlog can be reported per provider without reading the files.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     let stem = format!(
-        "{:014}-{:09}-{:08}-{:04}",
+        "{:014}-{:09}-{:08}-{:04}-{}",
         rec.received_at_ms.max(0),
         nanos,
         std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+        if rec.provider == "codex" { "codex" } else { "claude_code" }
     );
     let tmp = dir.join(format!("{stem}.tmp"));
     let dst = dir.join(format!("{stem}.json"));
@@ -84,6 +88,26 @@ pub fn write(db_path: &Path, rec: &InboxRecord) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         format!("publish spool file: {e}")
     })
+}
+
+/// Spooled events older than a minute, per provider `(claude_code, codex)`: the daemon is
+/// not draining the spool. Zero when healthy, and back to zero as soon as it drains.
+pub fn backlog(db_path: &Path) -> (u64, u64) {
+    let cutoff = crate::outbox::time::now_ms().saturating_sub(BACKLOG_AFTER_MS);
+    let (mut claude, mut codex) = (0, 0);
+    for path in pending_files(&spool_dir(db_path)) {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let mut parts = stem.split('-');
+        let at = parts.next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+        if at > cutoff {
+            continue;
+        }
+        match parts.nth(3) {
+            Some("codex") => codex += 1,
+            _ => claude += 1,
+        }
+    }
+    (claude, codex)
 }
 
 /// Move spooled events into `hook_inbox`, oldest first. Returns how many were moved.
@@ -160,6 +184,17 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(events, ["UserPromptSubmit", "PreToolUse", "Stop"]);
+
+        // Only events waiting for over a minute count as backlog, per provider.
+        let now = crate::outbox::time::now_ms();
+        write(&db_path, &rec(now - 120_000, "Stop")).unwrap();
+        write(&db_path, &rec(now, "Stop")).unwrap();
+        let mut claude = rec(now - 90_000, "Stop");
+        claude.provider = "claude_code".into();
+        write(&db_path, &claude).unwrap();
+        assert_eq!(backlog(&db_path), (1, 1));
+        drain(&conn, &db_path).unwrap();
+        assert_eq!(backlog(&db_path), (0, 0));
         let _ = fs::remove_dir_all(&dir);
     }
 }
