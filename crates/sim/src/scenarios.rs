@@ -319,6 +319,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                             tool_label: "Bash".to_string(),
                             tool_use_id: Some(tool_id.clone()),
                             correlation: PermissionCorrelation::MatchedPreTool,
+                            request_id: Some(format!("pr-{}", tool_id)),
                         }),
                     ),
                 ])
@@ -378,6 +379,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                             tool_label: "Edit".to_string(),
                             tool_use_id: Some(tool_id.clone()),
                             correlation: PermissionCorrelation::Exact,
+                            request_id: Some(format!("pr-{}", tool_id)),
                         }),
                     ),
                 ])

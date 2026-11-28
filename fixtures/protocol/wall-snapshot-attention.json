@@ -14,7 +14,11 @@
     "unobservedCount": 1,
     "machinesTotal": 5,
     "machinesMissing": 0,
-    "missingMachineIds": []
+    "missingMachineIds": [],
+    "idleCount": 0,
+    "coverageObserved": 7,
+    "coverageTotal": 8,
+    "pendingEnrollmentCount": 0
   },
   "attention": [
     {
@@ -659,7 +663,8 @@
       "os": "windows",
       "connectivity": "online",
       "lastHeartbeatAt": 1795806164000,
-      "rustdeskId": "100200301"
+      "rustdeskId": "100200301",
+      "sessionCount": 0
     },
     {
       "machineId": "m-rip",
@@ -667,7 +672,8 @@
       "os": "windows",
       "connectivity": "online",
       "lastHeartbeatAt": 1795806162000,
-      "rustdeskId": "100200302"
+      "rustdeskId": "100200302",
+      "sessionCount": 0
     },
     {
       "machineId": "m-mbp",
@@ -675,7 +681,8 @@
       "os": "macos",
       "connectivity": "online",
       "lastHeartbeatAt": 1795806165000,
-      "rustdeskId": "100200303"
+      "rustdeskId": "100200303",
+      "sessionCount": 0
     },
     {
       "machineId": "m-mini",
@@ -683,7 +690,8 @@
       "os": "macos",
       "connectivity": "online",
       "lastHeartbeatAt": 1795806163000,
-      "rustdeskId": "100200304"
+      "rustdeskId": "100200304",
+      "sessionCount": 0
     },
     {
       "machineId": "m-air",
@@ -691,7 +699,8 @@
       "os": "macos",
       "connectivity": "online",
       "lastHeartbeatAt": 1795806164000,
-      "rustdeskId": "100200305"
+      "rustdeskId": "100200305",
+      "sessionCount": 0
     }
   ],
   "coverage": [
@@ -703,5 +712,6 @@
       "text": "Codex hooks not delivering",
       "since": 1795804306000
     }
-  ]
+  ],
+  "machineAttention": []
 }

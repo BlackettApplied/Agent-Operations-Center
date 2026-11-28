@@ -111,7 +111,8 @@
       "payload": {
         "tool_label": "Bash",
         "tool_use_id": "toolu_01ABC",
-        "correlation": "matched_pre_tool"
+        "correlation": "matched_pre_tool",
+        "request_id": "pr_01"
       }
     },
     {

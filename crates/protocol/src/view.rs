@@ -30,6 +30,9 @@ pub struct WallSnapshot {
     pub sessions: Vec<SessionRow>,
     pub machines: Vec<Machine>,
     pub coverage: Vec<CoverageGap>,
+    /// M1: attention raised without a resolvable agent session (`aoc signal` machine-scoped fallback).
+    #[serde(default)]
+    pub machine_attention: Vec<MachineAttentionItem>,
 }
 
 /// Payload for SSE `heartbeat` events (emitted every ~2 s).
@@ -65,6 +68,17 @@ pub struct Header {
     pub machines_total: u32,
     pub machines_missing: u32,
     pub missing_machine_ids: Vec<String>,
+    /// M1: observed sessions with no active turn and no open attention.
+    #[serde(default)]
+    pub idle_count: u32,
+    /// M1: sessions with working adapter coverage / all active sessions (footer "Coverage 7 of 8").
+    #[serde(default)]
+    pub coverage_observed: u32,
+    #[serde(default)]
+    pub coverage_total: u32,
+    /// M1: open (pending, unexpired) enrollment requests, for the admin indicator.
+    #[serde(default)]
+    pub pending_enrollment_count: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -78,6 +92,8 @@ pub enum SessionState {
     Working,
     NeedsYou,
     YourMove,
+    /// M1: observed, no active turn, not awaiting the owner (fresh session, failed/interrupted turn, aged Your move).
+    Idle,
     Unknown,
 }
 
@@ -220,6 +236,69 @@ pub struct Machine {
     #[ts(type = "number")]
     pub last_heartbeat_at: Ts,
     pub rustdesk_id: Option<String>,
+    /// M1: active (non-ended) sessions on this machine, server-computed.
+    #[serde(default)]
+    pub session_count: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Machine-scoped attention (M1, additive)
+// ---------------------------------------------------------------------------
+
+/// Attention not bound to an agent session. Never counted as an agent/session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MachineAttentionItem {
+    pub id: String,
+    pub machine_id: String,
+    pub kind: AttentionKind,
+    pub title: String,
+    pub detail: Option<String>,
+    #[ts(type = "number")]
+    pub since: Ts,
+    pub confidence: Confidence,
+    pub source_label: String,
+    pub clears_on: Option<String>,
+    pub status: AttentionStatus,
+    pub freshness: Freshness,
+}
+
+// ---------------------------------------------------------------------------
+// Admin: pending enrollment (M1, additive)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EnrollmentState {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+    Revoked,
+}
+
+/// One row on the Pending Machines page. Claimed identity is self-reported and unverified.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PendingEnrollment {
+    pub request_id: String,
+    pub status: EnrollmentState,
+    pub claimed_hostname: String,
+    pub os: Os,
+    pub os_version: Option<String>,
+    pub arch: Option<String>,
+    pub observer_version: String,
+    pub key_fingerprint: String,
+    pub verification_code: String,
+    #[ts(type = "number")]
+    pub first_seen_at: Ts,
+    #[ts(type = "number")]
+    pub expires_at: Ts,
+    #[ts(type = "number | null")]
+    pub decided_at: Option<Ts>,
 }
 
 // ---------------------------------------------------------------------------

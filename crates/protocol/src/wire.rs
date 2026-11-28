@@ -225,6 +225,9 @@ pub struct PermissionRequestedPayload {
     pub tool_label: String,
     pub tool_use_id: Option<String>,
     pub correlation: PermissionCorrelation,
+    /// M1: opaque adapter-assigned request identity; identical requests reuse it. Fallback condition key.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

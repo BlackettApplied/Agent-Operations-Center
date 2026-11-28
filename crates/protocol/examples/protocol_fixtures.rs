@@ -154,6 +154,7 @@ fn build_wire_batch() -> EventBatchRequest {
                     tool_label: "Bash".to_string(),
                     tool_use_id: Some("toolu_01ABC".to_string()),
                     correlation: PermissionCorrelation::MatchedPreTool,
+                    request_id: Some("pr_01".to_string()),
                 }),
             },
             EventEnvelope {
@@ -331,6 +332,7 @@ fn build_wall_attention() -> WallSnapshot {
             connectivity: MachineConnectivity::Online,
             last_heartbeat_at: ago(2),
             rustdesk_id: Some("100200301".to_string()),
+            session_count: 0,
         },
         Machine {
             machine_id: "m-rip".to_string(),
@@ -339,6 +341,7 @@ fn build_wall_attention() -> WallSnapshot {
             connectivity: MachineConnectivity::Online,
             last_heartbeat_at: ago(4),
             rustdesk_id: Some("100200302".to_string()),
+            session_count: 0,
         },
         Machine {
             machine_id: "m-mbp".to_string(),
@@ -347,6 +350,7 @@ fn build_wall_attention() -> WallSnapshot {
             connectivity: MachineConnectivity::Online,
             last_heartbeat_at: ago(1),
             rustdesk_id: Some("100200303".to_string()),
+            session_count: 0,
         },
         Machine {
             machine_id: "m-mini".to_string(),
@@ -355,6 +359,7 @@ fn build_wall_attention() -> WallSnapshot {
             connectivity: MachineConnectivity::Online,
             last_heartbeat_at: ago(3),
             rustdesk_id: Some("100200304".to_string()),
+            session_count: 0,
         },
         Machine {
             machine_id: "m-air".to_string(),
@@ -363,6 +368,7 @@ fn build_wall_attention() -> WallSnapshot {
             connectivity: MachineConnectivity::Online,
             last_heartbeat_at: ago(2),
             rustdesk_id: Some("100200305".to_string()),
+            session_count: 0,
         },
     ];
 
@@ -803,10 +809,15 @@ fn build_wall_attention() -> WallSnapshot {
             machines_total: 5,
             machines_missing: 0,
             missing_machine_ids: vec![],
+            idle_count: 0,
+            coverage_observed: 7,
+            coverage_total: 8,
+            pending_enrollment_count: 0,
         },
         attention,
         sessions,
         machines,
         coverage,
+        machine_attention: vec![],
     }
 }

@@ -3,9 +3,14 @@ import type { AttentionItem } from "./AttentionItem";
 import type { CoverageGap } from "./CoverageGap";
 import type { Header } from "./Header";
 import type { Machine } from "./Machine";
+import type { MachineAttentionItem } from "./MachineAttentionItem";
 import type { SessionRow } from "./SessionRow";
 
 /**
  * Full wall view-model sent on SSE `snapshot` events and the read route.
  */
-export type WallSnapshot = { serverTime: number, streamId: string, seq: number, header: Header, attention: Array<AttentionItem>, sessions: Array<SessionRow>, machines: Array<Machine>, coverage: Array<CoverageGap>, };
+export type WallSnapshot = { serverTime: number, streamId: string, seq: number, header: Header, attention: Array<AttentionItem>, sessions: Array<SessionRow>, machines: Array<Machine>, coverage: Array<CoverageGap>, 
+/**
+ * M1: attention raised without a resolvable agent session (`aoc signal` machine-scoped fallback).
+ */
+machineAttention: Array<MachineAttentionItem>, };

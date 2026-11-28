@@ -2,4 +2,8 @@
 import type { MachineConnectivity } from "./MachineConnectivity";
 import type { Os } from "./Os";
 
-export type Machine = { machineId: string, name: string, os: Os, connectivity: MachineConnectivity, lastHeartbeatAt: number, rustdeskId: string | null, };
+export type Machine = { machineId: string, name: string, os: Os, connectivity: MachineConnectivity, lastHeartbeatAt: number, rustdeskId: string | null, 
+/**
+ * M1: active (non-ended) sessions on this machine, server-computed.
+ */
+sessionCount: number, };

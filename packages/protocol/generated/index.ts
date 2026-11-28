@@ -30,6 +30,7 @@ export type { Header } from "./Header";
 export type { HostApp } from "./HostApp";
 export type { HostMetrics } from "./HostMetrics";
 export type { Machine } from "./Machine";
+export type { MachineAttentionItem } from "./MachineAttentionItem";
 export type { MachineConnectivity } from "./MachineConnectivity";
 export type { MinimalInventory } from "./MinimalInventory";
 export type { ObserverGapPayload } from "./ObserverGapPayload";
