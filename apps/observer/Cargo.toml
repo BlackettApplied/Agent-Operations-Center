@@ -13,3 +13,15 @@ clap.workspace = true
 rusqlite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# --- Lane D (adapters) dependencies ---
+rand.workspace = true
+serde.workspace = true
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2.workspace = true
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+
+[features]
+# Minimal SQLite test-double for outbox::api so Lane D can verify end-to-end before merge.
+adapter-test-double = []
+# --- end Lane D ---
