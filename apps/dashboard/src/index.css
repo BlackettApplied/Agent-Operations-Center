@@ -602,9 +602,9 @@
 /* What the session is about (agent title, else first prompt). Gives way before the project. */
 .topic {
   font-family: var(--sans);
-  font-size: 0.62em;
+  font-size: 1.4rem;
   color: var(--ink-3);
-  margin-left: 1rem;
+  margin-left: 1.1rem;
   flex: 0 4 auto;
   min-width: 3rem;
   max-width: 42ch;
@@ -796,6 +796,16 @@
 .ym .meta {
   font-size: 1.2rem;
   margin-left: 1.4rem;
+}
+
+.ny .topic {
+  font-size: 2rem;
+  color: var(--ink-2);
+}
+
+.ym .topic {
+  font-size: 1.6rem;
+  color: var(--ink-2);
 }
 
 .ym .machine {

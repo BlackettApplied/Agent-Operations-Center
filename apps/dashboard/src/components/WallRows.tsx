@@ -449,6 +449,7 @@ export function YourMoveRow({
       <div className="main">
         <span className="verb">{item.title}</span>
         <span className="proj">{item.project}</span>
+        <Topic session={session} />
         {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
         <span className="meta">{formatMetaLine(item.provider, item.branch)}</span>
         {session?.activityLabel && <span className="fact bg-work">{session.activityLabel}</span>}
