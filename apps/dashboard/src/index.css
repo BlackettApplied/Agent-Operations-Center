@@ -599,6 +599,18 @@
   text-overflow: ellipsis;
 }
 
+/* In the one-line main column the project and the background label keep their width; the
+   topic gives way first, then the provider/branch line. */
+.row > .main > .proj,
+.row > .main > .bg-work {
+  flex-shrink: 0;
+}
+
+.row > .main > .meta {
+  flex: 0 2 auto;
+  min-width: 4rem;
+}
+
 /* What the session is about (agent title, else first prompt). Gives way before the project. */
 .topic {
   font-family: var(--sans);
