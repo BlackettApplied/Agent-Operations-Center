@@ -181,7 +181,10 @@ fn remove_hooks(target: HooksTargetArgs) -> Result<(), String> {
     }
 
     let (mut root, existed) = read_settings_json(&settings_path)?;
-    let removed = strip_provider_aoc_hooks(&mut root, canonical);
+    let mut removed = strip_provider_aoc_hooks(&mut root, canonical);
+    if canonical == "claude_code" {
+        removed += strip_claude_signal_allow_rules(&mut root);
+    }
     if removed > 0 {
         write_settings_with_backup(&settings_path, &root, existed)?;
         println!(
@@ -528,7 +531,55 @@ pub fn merge_claude_hooks(
         changed = true;
     }
 
+    if ensure_claude_signal_allow_rules(root)? {
+        changed = true;
+    }
+
     Ok(changed)
+}
+
+/// `permissions.allow` rules so agents can run `aoc signal` without a permission prompt
+/// (Claude runs shell commands through `Bash`, or `PowerShell` on Windows). `aoc signal` only
+/// writes a local inbox row, so allowing it is safe; without it every signal interrupts the
+/// owner interactively and is denied outright in headless `claude -p` runs.
+pub const CLAUDE_SIGNAL_ALLOW_RULES: &[&str] = &["Bash(aoc signal:*)", "PowerShell(aoc signal:*)"];
+
+fn ensure_claude_signal_allow_rules(root: &mut Value) -> Result<bool, String> {
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| "settings.json top-level value must be a JSON object".to_string())?;
+    let permissions = root_obj
+        .entry("permissions")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| "settings.json \"permissions\" field must be a JSON object".to_string())?;
+    let allow = permissions
+        .entry("allow")
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| "settings.json \"permissions.allow\" must be an array".to_string())?;
+    let mut changed = false;
+    for rule in CLAUDE_SIGNAL_ALLOW_RULES {
+        if !allow.iter().any(|v| v.as_str() == Some(rule)) {
+            allow.push(Value::String((*rule).to_string()));
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Remove exactly the rules `ensure_claude_signal_allow_rules` adds. Returns how many were removed.
+fn strip_claude_signal_allow_rules(root: &mut Value) -> usize {
+    let Some(allow) = root
+        .get_mut("permissions")
+        .and_then(|p| p.get_mut("allow"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let before = allow.len();
+    allow.retain(|v| !v.as_str().is_some_and(|s| CLAUDE_SIGNAL_ALLOW_RULES.contains(&s)));
+    before - allow.len()
 }
 
 /// Append-only merge of AOC hook groups into a Codex `hooks.json` object.
