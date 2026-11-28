@@ -3,9 +3,17 @@ name = "aoc-observer"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+name = "aoc_observer"
+path = "src/lib.rs"
+
 [[bin]]
 name = "aoc"
 path = "src/main.rs"
+
+[[bin]]
+name = "aocw"
+path = "src/bin/aocw.rs"
 
 [dependencies]
 aoc-protocol.workspace = true
@@ -22,7 +30,7 @@ serde.workspace = true
 # preserve_order keeps ~/.claude/settings.json key order on hook install
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2.workspace = true
-sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 
 [features]
 # Minimal SQLite test-double for outbox::api so Lane D can verify end-to-end before merge.

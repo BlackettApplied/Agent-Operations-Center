@@ -1,16 +1,27 @@
-//! Observer core: identity, config, enrollment, signing, transport, and status (Lane C).
+//! Observer core: identity, config, enrollment, signing, transport, metrics, locking,
+//! binary installation, background service management, and status (Lane C).
 
 pub mod config;
 pub mod daemon;
 pub mod enroll;
 pub mod identity;
+pub mod install;
+pub mod lock;
+pub mod metrics;
 pub mod platform;
+pub mod service;
 pub mod status;
 
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use clap::Args;
+use tracing_subscriber::EnvFilter;
+
+pub use crate::core::install::InstallArgs;
+pub use crate::core::service::ServiceArgs;
 
 use crate::core::config::{effective_audience, load_config, normalize_server_url, save_config};
 use crate::core::daemon::run_telemetry_loop;
@@ -18,12 +29,18 @@ use crate::core::enroll::{ensure_enrolled, EnrollmentOutcome};
 use crate::core::identity::{
     db_path, ensure_data_dir, load_or_generate_signing_key, rotate_signing_key,
 };
+use crate::core::install::run_install;
+use crate::core::lock::acquire_daemon_lock;
+use crate::core::metrics::MetricsCollector;
+use crate::core::service::run_service;
 use crate::core::status::print_status;
 use crate::outbox::api::default_data_dir;
 use crate::outbox::schema::{open_db, META_ENROLLMENT_STATE};
 use crate::outbox::store::{
     ensure_installation_id, ensure_stream_id, meta_get, reset_enrollment_and_stream,
 };
+
+const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
@@ -36,6 +53,9 @@ pub struct RunArgs {
     /// Explicitly clear rejected/revoked enrollment state and request fresh enrollment
     #[arg(long)]
     pub re_enroll: bool,
+    /// Optional log file path (used by background services; logs append with startup rotation)
+    #[arg(long)]
+    pub log_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -43,6 +63,41 @@ pub struct StatusArgs {
     /// Override local data directory (defaults to ~/.aoc or AOC_DATA_DIR)
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
+}
+
+/// Initialize tracing to append to `log_path` (creating parent dirs and rotating once > 5 MiB).
+pub fn init_file_logging(log_path: &Path) -> Result<(), String> {
+    if let Some(parent) = log_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create log directory {}: {e}", parent.display()))?;
+        }
+    }
+
+    if let Ok(meta) = fs::metadata(log_path) {
+        if meta.len() > MAX_LOG_FILE_BYTES {
+            let mut rotated_os = log_path.as_os_str().to_os_string();
+            rotated_os.push(".1");
+            let rotated = PathBuf::from(rotated_os);
+            let _ = fs::remove_file(&rotated);
+            let _ = fs::rename(log_path, &rotated);
+        }
+    }
+
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map_err(|e| format!("failed to open log file {}: {e}", log_path.display()))?;
+
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(Mutex::new(file))
+        .try_init();
+
+    Ok(())
 }
 
 pub fn run(args: RunArgs) -> Result<(), String> {
@@ -58,9 +113,24 @@ pub fn status(args: StatusArgs) -> Result<(), String> {
     print_status(&data_dir)
 }
 
+pub fn install(args: InstallArgs) -> Result<(), String> {
+    run_install(args)
+}
+
+pub fn service(args: ServiceArgs) -> Result<(), String> {
+    run_service(args)
+}
+
 async fn run_async(args: RunArgs) -> Result<(), String> {
     let data_dir = args.data_dir.unwrap_or_else(default_data_dir);
     ensure_data_dir(&data_dir)?;
+
+    // Acquire exclusive per-data-dir daemon lock before opening SQLite or contacting the server.
+    // Released automatically by the OS kernel on exit or crash.
+    let _daemon_lock = acquire_daemon_lock(&data_dir)?;
+
+    // Start priming host metrics immediately so CPU deltas are ready by the first snapshot.
+    let mut metrics = MetricsCollector::new(&data_dir);
 
     let mut cfg = load_config(&data_dir)?;
     let previous_server = cfg.server_url.clone();
@@ -141,11 +211,13 @@ async fn run_async(args: RunArgs) -> Result<(), String> {
             run_telemetry_loop(
                 &conn,
                 &http,
+                &data_dir,
                 &server_url,
                 &audience,
                 &installation_id,
                 &reg.registration_id,
                 &signing_key,
+                &mut metrics,
             )
             .await
         }

@@ -1,4 +1,4 @@
-//! Lightweight cross-platform host inventory and hook-presence detection.
+//! Lightweight cross-platform host inventory, process helpers, and signal utilities.
 
 use std::env;
 use std::fs;
@@ -9,6 +9,49 @@ use aoc_protocol::wire::MinimalInventory;
 use aoc_protocol::Os;
 
 pub const OBSERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Build a `Command` that never flashes a console window when invoked from a GUI-subsystem
+/// Windows process (`aocw.exe` with `windows_subsystem = "windows"`).
+pub fn hidden_command(program: &str) -> Command {
+    let cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut cmd = cmd;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        return cmd;
+    }
+    #[cfg(not(windows))]
+    {
+        cmd
+    }
+}
+
+/// Wait for a graceful shutdown signal (`Ctrl-C` / `SIGINT` everywhere, plus `SIGTERM` on Unix
+/// so `launchctl bootout` stops the macOS LaunchAgent cleanly).
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
 
 pub fn current_os() -> Os {
     #[cfg(target_os = "windows")]
@@ -68,11 +111,28 @@ fn detect_hostname() -> String {
         }
     }
 
-    if let Ok(out) = Command::new("hostname").output() {
-        if out.status.success() {
-            let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !trimmed.is_empty() {
-                return trimmed;
+    #[cfg(target_os = "macos")]
+    {
+        for bin in ["/bin/hostname", "hostname"] {
+            if let Ok(out) = hidden_command(bin).output() {
+                if out.status.success() {
+                    let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !trimmed.is_empty() {
+                        return trimmed;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(out) = hidden_command("hostname").output() {
+            if out.status.success() {
+                let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !trimmed.is_empty() {
+                    return trimmed;
+                }
             }
         }
     }
@@ -83,11 +143,13 @@ fn detect_hostname() -> String {
 fn detect_os_version() -> String {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = Command::new("sw_vers").arg("-productVersion").output() {
-            if out.status.success() {
-                let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !v.is_empty() {
-                    return format!("macOS {v}");
+        for bin in ["/usr/bin/sw_vers", "sw_vers"] {
+            if let Ok(out) = hidden_command(bin).arg("-productVersion").output() {
+                if out.status.success() {
+                    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !v.is_empty() {
+                        return format!("macOS {v}");
+                    }
                 }
             }
         }
@@ -96,7 +158,7 @@ fn detect_os_version() -> String {
 
     #[cfg(target_os = "windows")]
     {
-        if let Ok(out) = Command::new("cmd").args(["/C", "ver"]).output() {
+        if let Ok(out) = hidden_command("cmd").args(["/C", "ver"]).output() {
             if out.status.success() {
                 let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !raw.is_empty() {
@@ -109,7 +171,7 @@ fn detect_os_version() -> String {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        if let Ok(out) = Command::new("uname").arg("-r").output() {
+        if let Ok(out) = hidden_command("uname").arg("-r").output() {
             if out.status.success() {
                 let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !v.is_empty() {
@@ -121,7 +183,8 @@ fn detect_os_version() -> String {
     }
 }
 
-/// Best-effort M1 coverage placeholder check: looks for an `aoc` hook reference in `~/.claude/settings.json`.
+/// Fallback coverage check used only under `--features adapter-test-double` before Lane D lands.
+#[cfg(feature = "adapter-test-double")]
 pub fn detect_claude_hooks_installed() -> bool {
     let home = user_home_dir();
     let Some(home) = home else {
@@ -134,7 +197,7 @@ pub fn detect_claude_hooks_installed() -> bool {
     }
 }
 
-fn user_home_dir() -> Option<PathBuf> {
+pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         if let Ok(profile) = env::var("USERPROFILE") {

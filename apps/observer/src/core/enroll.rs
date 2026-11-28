@@ -19,7 +19,7 @@ use rusqlite::Connection;
 
 use crate::core::config::{split_server_url, ObserverConfig};
 use crate::core::identity::{key_fingerprint, pubkey_b64url};
-use crate::core::platform::gather_inventory;
+use crate::core::platform::{gather_inventory, shutdown_signal};
 use crate::outbox::schema::{
     META_ENROLLMENT_CODE, META_ENROLLMENT_EXPIRES_AT, META_ENROLLMENT_FINGERPRINT,
     META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_MACHINE_ID, META_REGISTRATION_ID,
@@ -559,7 +559,7 @@ fn apply_jitter(base_ms: u64, fraction: f64) -> Duration {
 async fn sleep_or_ctrl_c(duration: Duration) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(duration) => false,
-        _ = tokio::signal::ctrl_c() => true,
+        _ = shutdown_signal() => true,
     }
 }
 
