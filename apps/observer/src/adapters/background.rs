@@ -246,9 +246,16 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
 struct Tally {
     /// kind -> (count, oldest start secs)
     kinds: BTreeMap<String, (u32, u64)>,
+    /// Every counted process, for attribution on shared roots.
+    found: Vec<(String, u64, Pid)>,
 }
 
 impl Tally {
+    fn add_proc(&mut self, kind: &str, start_secs: u64, pid: Pid) {
+        self.add(kind, start_secs);
+        self.found.push((kind.to_string(), start_secs, pid));
+    }
+
     fn add(&mut self, kind: &str, start_secs: u64) {
         let e = self.kinds.entry(kind.to_string()).or_insert((0, u64::MAX));
         e.0 += 1;
@@ -311,8 +318,8 @@ fn agent_kind(p: &Process) -> Option<String> {
 
     // Long-lived helpers are not background work: Electron helper processes, MCP servers,
     // and app servers.
-    if argv.iter().any(|a| a.starts_with("--type=")) {
-        return None;
+    if argv.iter().any(|a| a.starts_with("--type=") || a == "--hub") {
+        return None; // Electron helpers, agy's long-lived hub server
     }
     let sub = argv
         .iter()
@@ -521,9 +528,8 @@ impl BackgroundScanner {
             );
         }
 
-        // A root shared by several sessions (a resumed Claude process, a Codex app server):
-        // the most recently active session gets the processes; Codex app servers host many
-        // threads at once, so nobody does.
+        // Fallback owner of a shared root (a resumed Claude process): the most recently
+        // active session.
         let mut owner: HashMap<Pid, usize> = HashMap::new();
         for (i, root) in roots.iter().enumerate() {
             let Some(r) = root else { continue };
@@ -534,15 +540,51 @@ impl BackgroundScanner {
                 }
             }
         }
-        let mut shared: HashSet<Pid> = HashSet::new();
-        {
-            let mut counts: HashMap<Pid, usize> = HashMap::new();
-            for r in roots.iter().flatten() {
-                *counts.entry(*r).or_default() += 1;
+
+        // Walk each live root once. A root with one session gets its whole tree. A shared
+        // root (a Codex app server hosts many threads; a Claude process can be resumed into
+        // a new session) attributes each process by the session id agents pass to their tool
+        // commands (`CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`); unmatched work goes to the
+        // most recent session, except on an app server, where it is not counted.
+        let mut per_entry: HashMap<usize, Tally> = HashMap::new();
+        let mut walked: HashSet<Pid> = HashSet::new();
+        for (i, root) in roots.iter().enumerate() {
+            let Some(r) = *root else { continue };
+            if !walked.insert(r) {
+                continue;
             }
-            for (r, n) in counts {
-                if n > 1 {
-                    shared.insert(r);
+            let sharers: Vec<usize> = (0..entries.len()).filter(|j| roots[*j] == Some(r)).collect();
+            let is_app_server = self.sys.process(r).is_some_and(|p| {
+                p.cmd().iter().any(|a| a.to_string_lossy() == "app-server")
+            });
+            let claude_root = entries[i].provider == "claude_code";
+            let mut t = Tally::default();
+            walk(&self.sys, &children, r, 0, false, claude_root, &mut t, &mut 0);
+            if sharers.len() == 1 && !is_app_server {
+                per_entry.insert(i, t);
+                continue;
+            }
+            if t.found.is_empty() {
+                continue;
+            }
+            let pids: Vec<Pid> = t.found.iter().map(|f| f.2).collect();
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&pids),
+                false,
+                ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+            );
+            let var = if claude_root { "CLAUDE_CODE_SESSION_ID=" } else { "CODEX_THREAD_ID=" };
+            for (kind, start, pid) in &t.found {
+                let sid = self.sys.process(*pid).and_then(|p| {
+                    p.environ().iter().find_map(|kv| {
+                        kv.to_string_lossy().strip_prefix(var).map(|v| v.to_string())
+                    })
+                });
+                let target = sid
+                    .and_then(|sid| sharers.iter().copied().find(|j| entries[*j].session_id == sid))
+                    .or(if is_app_server { None } else { owner.get(&r).copied() });
+                if let Some(j) = target {
+                    per_entry.entry(j).or_default().add(kind, *start);
                 }
             }
         }
@@ -556,18 +598,7 @@ impl BackgroundScanner {
                 .subagents
                 .retain(|_, started| now_ms - *started < SUBAGENT_EXPIRY_MS);
 
-            let mut tally = Tally::default();
-            if let Some(r) = root {
-                // A Codex app server hosts many threads in one process: its children can't
-                // be attributed to a thread, so nobody gets them.
-                let is_app_server = self.sys.process(r).is_some_and(|p| {
-                    p.cmd().iter().any(|a| a.to_string_lossy() == "app-server")
-                });
-                if owner.get(&r) == Some(&i) && !is_app_server {
-                    let claude_root = e.provider == "claude_code";
-                    walk(&self.sys, &children, r, 0, false, claude_root, &mut tally, &mut 0);
-                }
-            }
+            let mut tally = per_entry.remove(&i).unwrap_or_default();
             if !root_dead {
                 for started in e.state.subagents.values() {
                     let secs = (*started / 1000).max(0) as u64;
@@ -645,7 +676,7 @@ fn walk(
         }
         let Some(p) = sys.process(*kid) else { continue };
         if let Some(kind) = agent_kind(p) {
-            tally.add(&kind, p.start_time());
+            tally.add_proc(&kind, p.start_time(), *kid);
             continue;
         }
         let name = proc_name(p);
@@ -653,7 +684,7 @@ fn walk(
             let before = tally.agents();
             walk(sys, children, *kid, depth + 1, true, claude_root, tally, visited);
             if tally.agents() == before {
-                tally.add("shell", p.start_time());
+                tally.add_proc("shell", p.start_time(), *kid);
             }
             continue;
         }
