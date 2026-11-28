@@ -141,8 +141,10 @@
   justify-content: space-between;
   align-items: center;
   gap: 2rem;
+  padding-bottom: 1.4rem;
+  border-bottom: 1px solid var(--rule);
   color: var(--ink-3);
-  font-size: 1.15rem;
+  font-size: 1.45rem;
 }
 
 .top-left {
@@ -162,7 +164,7 @@
   background: rgba(255, 182, 46, 0.08);
   color: var(--amber);
   font-family: var(--mono);
-  font-size: 1.05rem;
+  font-size: 1.35rem;
   white-space: nowrap;
   transition: background 0.15s, border-color 0.15s;
 }
@@ -173,7 +175,7 @@
 }
 
 .pending-pill svg {
-  font-size: 1.25rem;
+  font-size: 1.55rem;
 }
 
 .sound-ctrl {
@@ -204,12 +206,12 @@
   padding: 0.28rem 0.55rem;
   border-radius: 0.45rem;
   color: var(--ink-3);
-  font-size: 1.05rem;
+  font-size: 1.3rem;
   transition: color 0.15s, background 0.15s;
 }
 
 .sound-btn svg {
-  font-size: 1.35rem;
+  font-size: 1.75rem;
 }
 
 .sound-btn:hover {
@@ -301,10 +303,18 @@
   display: flex;
   align-items: center;
   gap: 0.9rem;
+  white-space: nowrap;
+}
+
+/* The bigger bar runs out of room on smaller desktops: drop the long name first. */
+@media (max-width: 1500px) {
+  .brand span {
+    display: none;
+  }
 }
 
 .brand svg {
-  font-size: 1.5rem;
+  font-size: 1.95rem;
   color: var(--ink-3);
 }
 
@@ -330,6 +340,7 @@
   display: flex;
   align-items: center;
   gap: 0.7rem;
+  white-space: nowrap;
 }
 
 .stream .dot {
@@ -344,8 +355,8 @@
    sparkles on uneven cycles flash bright now and then. */
 .stream .dot.live {
   position: relative;
-  width: 0.75rem;
-  height: 0.75rem;
+  width: 0.9rem;
+  height: 0.9rem;
   background: #1b5e3b;
   box-shadow: 0 0 0.5rem rgba(52, 168, 104, 0.22);
   animation: live-drift 6.7s ease-in-out infinite;
@@ -412,11 +423,11 @@
 }
 
 .stream svg {
-  font-size: 1.4rem;
+  font-size: 1.75rem;
 }
 
 .clock {
-  font-size: 1.5rem;
+  font-size: 2rem;
   color: var(--ink-2);
   letter-spacing: 0.04em;
 }
@@ -429,6 +440,12 @@
 .headline {
   margin-top: 1.9rem;
   min-height: 6.9rem;
+}
+
+/* On the wall the headline is only the stream-dropped banner; it needs no reserved height. */
+.wall > .top + .headline {
+  min-height: 0;
+  margin-bottom: 0.6rem;
 }
 
 .headline h1 {
@@ -535,7 +552,7 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  margin-top: 0.2rem;
+  margin-top: 0.6rem;
   overflow: hidden;
   transition: opacity 0.5s, filter 0.5s;
 }
@@ -2089,13 +2106,13 @@
   background: rgba(255, 255, 255, 0.025);
   color: var(--ink-2);
   font-family: var(--mono);
-  font-size: 1.05rem;
+  font-size: 1.35rem;
   white-space: nowrap;
   transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
 
 .machines-pill svg {
-  font-size: 1.25rem;
+  font-size: 1.55rem;
   color: var(--ink-3);
 }
 

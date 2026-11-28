@@ -1,5 +1,5 @@
 import type { AttentionItem, Machine, SessionRow, WallSnapshot } from "@aoc/protocol";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
 import type { MachineLocalPatch, StreamStatus } from "../hooks/useWallStream";
@@ -59,16 +59,6 @@ function deriveVisualState(
   if (snapshot.header.needsYouCount > 0 || hasLiveMachineAttention) return "attention";
   if (snapshot.header.machinesMissing > 0) return "missing";
   return "calm";
-}
-
-function joinDotSep(parts: Array<ReactNode | null | undefined | false>): ReactNode {
-  const valid = parts.filter((p): p is ReactNode => p !== null && p !== undefined && p !== false);
-  return valid.map((part, idx) => (
-    <Fragment key={idx}>
-      {idx > 0 && <span className="dotsep">·</span>}
-      {part}
-    </Fragment>
-  ));
 }
 
 /**
@@ -263,7 +253,9 @@ export function Wall({
       : Math.max(1, reconnectAttempt);
   const nextTryInSec = 5 - (droppedSinceSec % 5);
 
-  const renderHeadline = () => {
+  // Only a dropped stream gets a banner: then the wall itself is stale, which nothing below
+  // shows. Everything else the old headline said is already in the tiers and the top bar.
+  const renderStaleBanner = () => {
     if (status === "reconnecting") {
       return (
         <>
@@ -301,153 +293,7 @@ export function Wall({
       );
     }
 
-    if (!snapshot) {
-      return (
-        <>
-          <h1>
-            <span>Connecting to stream…</span>
-          </h1>
-          <p>Waiting for initial fleet snapshot</p>
-        </>
-      );
-    }
-
-    const h = snapshot.header;
-
-    if (h.waitingCount > 0) {
-      return (
-        <>
-          <h1>
-            <span>
-              <b>{h.waitingCount}</b>
-              {` of ${h.sessionCount} ${h.sessionCount === 1 ? "agent" : "agents"} waiting on you`}
-              {h.longestWaitSince !== null && (
-                <>
-                  {" "}
-                  <span className="sep">·</span> longest{" "}
-                  <b>{fmtAge((boardNow - h.longestWaitSince) / 1000)}</b>
-                </>
-              )}
-            </span>
-          </h1>
-          <p>
-            {joinDotSep([
-              h.needsYouCount > 0 && (
-                <span key="ny" className="tag t-ny">
-                  <BeaconIcon />
-                  {`${h.needsYouCount} need you now`}
-                </span>
-              ),
-              h.yourMoveCount > 0 && (
-                <span key="ym" className="tag t-ym">
-                  <TurnDoneIcon />
-                  {`${h.yourMoveCount} finished, your move`}
-                </span>
-              ),
-              h.workingCount > 0 && <span key="wk">{`${h.workingCount} working`}</span>,
-              h.idleCount > 0 && <span key="idle">{`${h.idleCount} idle`}</span>,
-              h.lastKnownCount > 0 && <span key="lk">{`${h.lastKnownCount} last known`}</span>,
-              h.unobservedCount > 0 && (
-                <span key="unk">{`${h.unobservedCount} not observed`}</span>
-              ),
-            ])}
-          </p>
-        </>
-      );
-    }
-
-    if (liveMachineAttention.length > 0) {
-      const oldestSince = liveMachineAttention[0].since;
-      return (
-        <>
-          <h1>
-            <span>
-              <b>Machine signal</b> waiting on you{" "}
-              <span className="sep">·</span> longest{" "}
-              <b>{fmtAge((boardNow - oldestSince) / 1000)}</b>
-            </span>
-          </h1>
-          <p>
-            {joinDotSep([
-              <span key="ny" className="tag t-ny">
-                <BeaconIcon />
-                machine-scoped attention
-              </span>,
-              h.workingCount > 0 && <span key="wk">{`${h.workingCount} working`}</span>,
-              h.idleCount > 0 && <span key="idle">{`${h.idleCount} idle`}</span>,
-              h.lastKnownCount > 0 && <span key="lk">{`${h.lastKnownCount} last known`}</span>,
-              h.unobservedCount > 0 && (
-                <span key="unk">{`${h.unobservedCount} not observed`}</span>
-              ),
-            ])}
-          </p>
-        </>
-      );
-    }
-
-    if (h.machinesMissing > 0) {
-      const firstMissingId = h.missingMachineIds[0] ?? missing[0]?.machineId;
-      const m = firstMissingId ? getMachine(firstMissingId) : null;
-      const inView = Math.max(0, h.sessionCount - h.lastKnownCount);
-      return (
-        <>
-          <h1>
-            <span>
-              <b>{h.machinesTotal - h.machinesMissing}</b>
-              {` of ${h.machinesTotal} machines reporting`}
-              {m && (
-                <>
-                  {" "}
-                  <span className="sep">·</span> <b>{m.name}</b> unseen for{" "}
-                  <b>{fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}</b>
-                </>
-              )}
-            </span>
-          </h1>
-          <p>
-            {joinDotSep([
-              <span key="inview">
-                {`Nothing needs you from the ${inView} ${inView === 1 ? "agent" : "agents"} still in view`}
-              </span>,
-              h.lastKnownCount > 0 && m && (
-                <span key="lk" className="tag t-inf">
-                  <LastKnownIcon />
-                  {`${h.lastKnownCount} ${h.lastKnownCount === 1 ? "agent" : "agents"}${h.machinesMissing === 1 ? ` on ${m.name}` : ""} shown as last known`}
-                </span>
-              ),
-            ])}
-          </p>
-        </>
-      );
-    }
-
-    return (
-      <>
-        <h1>
-          <span>Nothing needs you</span>
-        </h1>
-        <p>
-          {h.sessionCount === 0
-            ? "No active agent sessions"
-            : joinDotSep([
-                h.workingCount > 0 && (
-                  <span key="wk">
-                    {`${h.workingCount} ${h.workingCount === 1 ? "agent" : "agents"} working`}
-                  </span>
-                ),
-                h.longestTurnSince !== null && (
-                  <span key="lt">
-                    {`longest turn ${fmtAge((boardNow - h.longestTurnSince) / 1000)}`}
-                  </span>
-                ),
-                h.idleCount > 0 && <span key="idle">{`${h.idleCount} idle`}</span>,
-                h.unobservedCount > 0 && (
-                  <span key="unk">{`${h.unobservedCount} not observed`}</span>
-                ),
-              ])}
-        </p>
-      </>
-    );
+    return null;
   };
 
   const renderCoverage = () => {
@@ -565,15 +411,8 @@ export function Wall({
               {status === "reconnecting" ? (
                 <>
                   <StreamOffIcon />
-                  <span>
-                    Stream dropped
-                    {lastMessageAt !== null && (
-                      <>
-                        {" · last update "}
-                        <span>{fmtPrecise((clientNow - lastMessageAt) / 1000)}</span> ago
-                      </>
-                    )}
-                  </span>
+                  {/* The banner under the bar carries the last-update detail. */}
+                  <span>Stream dropped</span>
                 </>
               ) : status === "live" ? (
                 <>
@@ -597,9 +436,11 @@ export function Wall({
           </div>
         </header>
 
-        <section className="headline" role="status" aria-live="polite">
-          {renderHeadline()}
-        </section>
+        {status === "reconnecting" && (
+          <section className="headline" role="status" aria-live="polite">
+            {renderStaleBanner()}
+          </section>
+        )}
 
         <main className="board" ref={boardRef}>
           {snapshot && h && missing.length > 0 && (
