@@ -44,6 +44,7 @@ pub fn export_ts_types(out_dir: impl AsRef<Path>) -> Result<(), ts_rs::ExportErr
     // Dashboard view-model & SSE
     view::WallSnapshot::export_all_to(dir)?;
     view::SseHeartbeat::export_all_to(dir)?;
+    view::PendingEnrollment::export_all_to(dir)?;
 
     Ok(())
 }

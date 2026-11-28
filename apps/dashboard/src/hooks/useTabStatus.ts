@@ -20,8 +20,11 @@ export function useTabStatus(
   snapshot: WallSnapshot | null,
   streamStatus: "connecting" | "live" | "reconnecting",
   machineById: Record<string, Machine>,
+  enabled = true,
 ): void {
   useEffect(() => {
+    if (!enabled) return;
+
     if (streamStatus === "reconnecting") {
       document.title = "STALE · stream dropped · AOC";
       setFavicon("#ff7566", 0);
@@ -35,12 +38,19 @@ export function useTabStatus(
     }
 
     const h = snapshot.header;
+    const liveMachineAttn = (snapshot.machineAttention ?? []).filter(
+      (item) => item.freshness === "live",
+    );
+
     if (h.needsYouCount > 0) {
       document.title =
         h.yourMoveCount > 0
           ? `(${h.needsYouCount}) Needs you · ${h.yourMoveCount} your move · AOC`
           : `(${h.needsYouCount}) Needs you · AOC`;
       setFavicon("#ffb62e", h.needsYouCount);
+    } else if (liveMachineAttn.length > 0) {
+      document.title = `(${liveMachineAttn.length}) Needs you · AOC`;
+      setFavicon("#ffb62e", liveMachineAttn.length);
     } else if (h.yourMoveCount > 0) {
       document.title = `(${h.yourMoveCount}) Your move · AOC`;
       setFavicon("#8cc8ff", h.yourMoveCount);
@@ -55,5 +65,10 @@ export function useTabStatus(
       document.title = "All quiet · AOC";
       setFavicon("#727d89", 0);
     }
-  }, [snapshot, streamStatus, machineById]);
+  }, [snapshot, streamStatus, machineById, enabled]);
+}
+
+export function setStaticTabStatus(title: string, color = "#727d89", count = 0): void {
+  document.title = title;
+  setFavicon(color, count);
 }

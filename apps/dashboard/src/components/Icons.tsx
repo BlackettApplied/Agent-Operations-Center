@@ -82,6 +82,62 @@ export function WorkingIcon() {
   );
 }
 
+export function IdleIcon() {
+  return (
+    <Icon>
+      <circle cx="12" cy="12" r="8.2" />
+      <path d="M8.5 12h7" />
+    </Icon>
+  );
+}
+
+export function SoundOnIcon() {
+  return (
+    <Icon>
+      <path d="M4 9.5h3.6L12.5 5.5v13l-4.9-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" />
+      <path d="M16 9a4.2 4.2 0 0 1 0 6" />
+      <path d="M18.6 6.6a7.6 7.6 0 0 1 0 10.8" />
+    </Icon>
+  );
+}
+
+export function SoundOffIcon() {
+  return (
+    <Icon>
+      <path d="M4 9.5h3.6L12.5 5.5v13l-4.9-4H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" />
+      <path d="M16.2 9.2l5 5.6M21.2 9.2l-5 5.6" />
+    </Icon>
+  );
+}
+
+export function PendingMachineIcon() {
+  return (
+    <Icon>
+      <rect x="3" y="4.5" width="18" height="12" rx="1.8" />
+      <path d="M8 20.5h8M12 16.5v4" />
+      <path d="M12 8.2v4.6M9.7 10.5h4.6" />
+    </Icon>
+  );
+}
+
+export function ArrowLeftIcon() {
+  return (
+    <Icon>
+      <path d="M19 12H5" />
+      <path d="M11 6l-6 6 6 6" />
+    </Icon>
+  );
+}
+
+export function RefreshIcon() {
+  return (
+    <Icon>
+      <path d="M20 12a8 8 0 1 1-2.3-5.6" />
+      <path d="M20 4.5v4.3h-4.3" />
+    </Icon>
+  );
+}
+
 export function EyeOffIcon() {
   return (
     <Icon>
