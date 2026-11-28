@@ -11,3 +11,4 @@ spikes/hooks/logs
 .aoc-dev/
 apps/dashboard/.screens/
 .codex-reviews/*.log
+.playwright-cli/
