@@ -59,6 +59,20 @@ pub fn run_signal(args: SignalArgs) -> Result<(), String> {
     let data_dir = store::resolve_data_dir(args.data_dir);
     let db_path = data_dir.join("aoc.db");
     let resolved = resolve_calling_session();
+
+    if !args.clear {
+        if let Some(parent) = resolved
+            .provider
+            .as_deref()
+            .and_then(|p| parent_agent(p, resolved.session_id.as_deref(), &EnvLookup))
+        {
+            // Exit 0 so the agent doesn't retry; the message tells it what to do instead.
+            println!(
+                "signal not sent: this run was started by {parent}, which reads your results. Report this in your reply to it instead of signaling the human."
+            );
+            return Ok(());
+        }
+    }
     let now_ms = now_epoch_ms();
 
     let (event_name, fields, summary) = if args.clear {
@@ -529,6 +543,16 @@ pub fn hook_fallback_record(
     obj: &serde_json::Map<String, serde_json::Value>,
     received_at_ms: i64,
 ) -> Option<InboxRecord> {
+    hook_fallback_record_with_env(provider, event, obj, received_at_ms, &EnvLookup)
+}
+
+fn hook_fallback_record_with_env(
+    provider: &str,
+    event: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    received_at_ms: i64,
+    env: &dyn Env,
+) -> Option<InboxRecord> {
     if !matches!(event, "PostToolUse" | "PostToolUseFailure") {
         return None;
     }
@@ -563,6 +587,11 @@ pub fn hook_fallback_record(
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    if matches!(intent, SignalIntent::Raise { .. })
+        && parent_agent(provider, session_id.as_deref(), env).is_some()
+    {
+        return None; // a sub-run's findings belong to the agent that started it
+    }
     let provider = session_id.as_ref().map(|_| provider.to_string());
 
     let (event_name, fields) = match intent {
@@ -606,6 +635,46 @@ pub fn hook_fallback_record(
         corr_hash: None,
         received_at_ms,
     })
+}
+
+/// Environment access, abstracted so the nested-run rule is testable.
+trait Env {
+    fn get(&self, name: &str) -> Option<String>;
+}
+
+struct EnvLookup;
+
+impl Env for EnvLookup {
+    fn get(&self, name: &str) -> Option<String> {
+        read_nonempty_env(name)
+    }
+}
+
+/// Was this agent run started by another agent (a reviewer or worker spawned with
+/// `codex exec` / `claude -p` from an agent's shell)? Then its findings go back to that agent,
+/// not to the human, so it must not raise signals.
+///
+/// Evidence is inherited environment: Claude Code sets `CLAUDECODE=1` and
+/// `CLAUDE_CODE_SESSION_ID` on every command it runs; Codex sets `CODEX_THREAD_ID` /
+/// `CODEX_SESSION_ID`. A run of one provider that sees the other's markers was started by it.
+/// A run that sees its own provider's id with a *different* value than its own session was
+/// started by another session of the same agent (only checkable where the own id is known
+/// independently, i.e. in hooks).
+fn parent_agent(provider: &str, own_session_id: Option<&str>, env: &dyn Env) -> Option<&'static str> {
+    let claude_parent_id = env.get("CLAUDE_CODE_SESSION_ID");
+    let claude_marker = env.get("CLAUDECODE").as_deref() == Some("1") || claude_parent_id.is_some();
+    let codex_parent_id = env.get("CODEX_THREAD_ID").or_else(|| env.get("CODEX_SESSION_ID"));
+    let differs = |inherited: &Option<String>| match (inherited, own_session_id) {
+        (Some(inh), Some(own)) => inh != own,
+        _ => false,
+    };
+    match provider {
+        "codex" if claude_marker => Some("Claude Code"),
+        "codex" if differs(&codex_parent_id) => Some("another Codex session"),
+        "claude_code" if codex_parent_id.is_some() => Some("Codex"),
+        "claude_code" if differs(&claude_parent_id) => Some("another Claude Code session"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -855,6 +924,38 @@ mod hook_fallback_tests {
         assert_eq!(parse_signal_invocation("grep -r signal src"), None);
     }
 
+    struct FakeEnv(Vec<(&'static str, &'static str)>);
+    impl Env for FakeEnv {
+        fn get(&self, name: &str) -> Option<String> {
+            self.0.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
+        }
+    }
+
+    fn fallback_no_env(
+        provider: &str,
+        event: &str,
+        obj: &serde_json::Map<String, serde_json::Value>,
+        at: i64,
+    ) -> Option<InboxRecord> {
+        hook_fallback_record_with_env(provider, event, obj, at, &FakeEnv(vec![]))
+    }
+
+    #[test]
+    fn nested_runs_are_detected() {
+        let from_claude = FakeEnv(vec![("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "c1")]);
+        assert_eq!(parent_agent("codex", Some("x1"), &from_claude), Some("Claude Code"));
+        let from_codex = FakeEnv(vec![("CODEX_THREAD_ID", "p1")]);
+        assert_eq!(parent_agent("claude_code", Some("c9"), &from_codex), Some("Codex"));
+        assert_eq!(parent_agent("codex", Some("x1"), &from_codex), Some("another Codex session"));
+        // A session's own id in env is not evidence of a parent.
+        let own = FakeEnv(vec![("CODEX_THREAD_ID", "x1")]);
+        assert_eq!(parent_agent("codex", Some("x1"), &own), None);
+        assert_eq!(parent_agent("codex", None, &own), None);
+        let own_claude = FakeEnv(vec![("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "c1")]);
+        assert_eq!(parent_agent("claude_code", Some("c1"), &own_claude), None);
+        assert_eq!(parent_agent("codex", Some("x1"), &FakeEnv(vec![])), None);
+    }
+
     #[test]
     fn fallback_only_when_cli_did_not_succeed() {
         let failed = json!({
@@ -863,7 +964,7 @@ mod hook_fallback_tests {
             "tool_input": {"command": "aoc signal --needs review 'look'"},
             "tool_response": "Error: database is read-only"
         });
-        let rec = hook_fallback_record("codex", "PostToolUse", failed.as_object().unwrap(), 1)
+        let rec = fallback_no_env("codex", "PostToolUse", failed.as_object().unwrap(), 1)
             .expect("fallback record");
         assert_eq!(rec.provider, SIGNAL_PROVIDER_TAG);
         assert_eq!(rec.event, "signal.raised");
@@ -876,8 +977,8 @@ mod hook_fallback_tests {
             "tool_input": {"command": "aoc signal --needs review 'look'"},
             "tool_response": {"stdout": "signal raised (review, codex session s1, id=sig_1)\n"}
         });
-        assert!(hook_fallback_record("claude_code", "PostToolUse", ok.as_object().unwrap(), 1).is_none());
-        assert!(hook_fallback_record("codex", "PreToolUse", failed.as_object().unwrap(), 1).is_none());
+        assert!(fallback_no_env("claude_code", "PostToolUse", ok.as_object().unwrap(), 1).is_none());
+        assert!(fallback_no_env("codex", "PreToolUse", failed.as_object().unwrap(), 1).is_none());
 
         let patch = json!({
             "session_id": "s1",
@@ -885,7 +986,7 @@ mod hook_fallback_tests {
             "tool_input": {"command": "aoc signal --needs review 'look'"},
             "tool_response": ""
         });
-        assert!(hook_fallback_record("codex", "PostToolUse", patch.as_object().unwrap(), 1).is_none());
+        assert!(fallback_no_env("codex", "PostToolUse", patch.as_object().unwrap(), 1).is_none());
 
         // Same session + kind + message -> same id as the CLI would mint.
         assert!(rec.fields_json.contains(&session_signal_id(

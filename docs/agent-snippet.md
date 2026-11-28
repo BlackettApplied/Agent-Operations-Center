@@ -1,6 +1,6 @@
 ## Attention Signals (AOC)
 
-When you are genuinely blocked on the human — or when a headless run finishes with something the human needs to inspect or decide — run:
+When you are genuinely blocked on the human — or when a headless run the human started finishes with something they need to inspect or decide — run:
 
 ```sh
 aoc signal --needs playtest|review|auth|input "<action and target>"
@@ -12,5 +12,6 @@ aoc signal --needs playtest|review|auth|input "<action and target>"
 - `input`: missing requirements or an ambiguous product decision blocks progress.
 - Keep the message under 240 characters, name the concrete action and target, and never include secrets, tokens, or URL credentials.
 - Do not signal for routine tool approvals or normal turn completion — hooks already report those.
+- Signal only when the **human** must act. If another agent started you (for example as a reviewer or worker via `codex exec` or `claude -p`), put blockers in your final reply to that agent instead; it reads your results.
 - When unblocked or the issue is resolved, clear it with `aoc signal --clear` (interactive session signals also auto-clear on the next user prompt; headless signals remain visible on the machine until cleared).
 - Run it once. If it fails (for example inside a sandbox, or `aoc` is not found), do not retry, change the command, or ask for elevated permissions: AOC also picks the signal up from your tool hook. Just mention the signal in your reply.
