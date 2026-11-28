@@ -2,6 +2,8 @@ mod adapters;
 mod core;
 mod outbox;
 
+use std::process::ExitCode;
+
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -9,7 +11,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "aoc",
     version,
-    about = "Agent Operations Center observer CLI (M0 scaffold)"
+    about = "Agent Operations Center observer CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -19,45 +21,31 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the observer daemon loop
-    Run,
+    Run(core::RunArgs),
     /// Show enrollment status, verification code, and key fingerprint
-    Status,
+    Status(core::StatusArgs),
     /// Check hook installation, registration state, and outbox health
-    Doctor,
+    Doctor(adapters::cli::DoctorArgs),
     /// Manage local agent lifecycle hooks
-    Hooks {
-        #[command(subcommand)]
-        action: HooksAction,
-    },
-    /// Emit a normalized hook event into the local SQLite outbox
-    Emit,
+    Hooks(adapters::cli::HooksArgs),
+    /// Emit a normalized hook event into the local SQLite inbox
+    Emit(adapters::cli::EmitArgs),
     /// Raise or clear an explicit local attention signal
-    Signal {
-        /// Attention kind requested (e.g. playtest, review, auth, input)
-        #[arg(long)]
-        needs: Option<String>,
-        /// Clear open signals for the current session
-        #[arg(long)]
-        clear: bool,
-        /// Optional message describing what needs attention
-        message: Option<String>,
-    },
+    Signal(adapters::cli::SignalArgs),
 }
 
-#[derive(Debug, Subcommand)]
-enum HooksAction {
-    /// Install AOC hooks alongside existing user hooks
-    Install,
-    /// Remove AOC hooks without disturbing unrelated hooks
-    Remove,
-}
-
-fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::from_default_env())
-        .init();
-
+fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    // Keep `aoc emit` fast and silent unless RUST_LOG is explicitly configured.
+    if !matches!(cli.command, Command::Emit(_)) || std::env::var_os("RUST_LOG").is_some() {
+        let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr) // never stdout: hook runners may interpret it
+            .try_init();
+    }
+
     let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
     tracing::debug!(
         major = proto.major,
@@ -67,18 +55,37 @@ fn main() {
     );
 
     match cli.command {
-        Command::Run => core::run_stub(),
-        Command::Status => core::status_stub(),
-        Command::Doctor => adapters::doctor_stub(),
-        Command::Hooks { action } => match action {
-            HooksAction::Install => adapters::hooks_install_stub(),
-            HooksAction::Remove => adapters::hooks_remove_stub(),
+        Command::Run(args) => match core::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("aoc run error: {err}");
+                ExitCode::FAILURE
+            }
         },
-        Command::Emit => outbox::emit_stub(),
-        Command::Signal {
-            needs,
-            clear,
-            message,
-        } => adapters::signal_stub(needs.as_deref(), clear, message.as_deref()),
+        Command::Status(args) => match core::status(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("aoc status error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Doctor(args) => report("doctor", adapters::cli::doctor(args)),
+        Command::Hooks(args) => report("hooks", adapters::cli::hooks(args)),
+        // emit always exits 0 (fail-open for the agent), whatever happened.
+        Command::Emit(args) => {
+            let _ = adapters::cli::emit(args);
+            ExitCode::SUCCESS
+        }
+        Command::Signal(args) => report("signal", adapters::cli::signal(args)),
+    }
+}
+
+fn report(cmd: &str, res: Result<(), String>) -> ExitCode {
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("aoc {cmd} error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }

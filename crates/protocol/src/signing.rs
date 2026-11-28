@@ -152,6 +152,21 @@ pub fn canonical_string(
     format!("{SIGNATURE_VERSION}\n{method_upper}\n{path}\n{audience}\n{ts}\n{nonce}\n{body_hash}")
 }
 
+/// Compute the human-verifiable key fingerprint of a raw 32-byte Ed25519 public key:
+/// SHA-256 of the raw pubkey bytes, first 16 bytes lowercase hex grouped in 4s (`xxxx:xxxx:...`).
+pub fn key_fingerprint(key: &VerifyingKey) -> String {
+    let digest = Sha256::digest(key.to_bytes());
+    let mut out = String::with_capacity(39);
+    for (i, byte) in digest[..16].iter().enumerate() {
+        if i > 0 && i % 2 == 0 {
+            out.push(':');
+        }
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
 /// Encode raw 32-byte Ed25519 public key as unpadded base64url.
 pub fn encode_pubkey(key: &VerifyingKey) -> String {
     URL_SAFE_NO_PAD.encode(key.to_bytes())

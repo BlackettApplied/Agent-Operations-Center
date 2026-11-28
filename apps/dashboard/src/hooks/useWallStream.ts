@@ -1,10 +1,11 @@
 import type { SseHeartbeat, WallSnapshot } from "@aoc/protocol";
 import { useEffect, useRef, useState } from "react";
-import { createFixtureBundle, type FixtureName } from "../fixtures/wallFixtures";
+import { createFixtureBundle, type WallFixtureName } from "../fixtures/wallFixtures";
 
 const STREAM_DROP_MS = 5_000;
 const RETRY_INTERVAL_MS = 5_000;
 const STREAM_URL = "/api/v1/stream";
+const AUTH_ME_URL = "/api/v1/auth/me";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting";
 
@@ -39,11 +40,18 @@ interface InternalLiveState {
   connectedAt: number;
 }
 
-export function useWallStream(fixture: FixtureName | null): WallStreamState {
+export function useWallStream(
+  fixture: WallFixtureName | null,
+  options?: { enabled?: boolean; onUnauthorized?: () => void },
+): WallStreamState {
+  const enabled = options?.enabled ?? true;
+  const onUnauthorizedRef = useRef(options?.onUnauthorized);
+  onUnauthorizedRef.current = options?.onUnauthorized;
+
   const [clientNow, setClientNow] = useState<number>(() => Date.now());
 
   const [fixtureState, setFixtureState] = useState<{
-    name: FixtureName;
+    name: WallFixtureName;
     bundle: ReturnType<typeof createFixtureBundle>;
   } | null>(() => (fixture ? { name: fixture, bundle: createFixtureBundle(fixture) } : null));
 
@@ -76,6 +84,7 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
 
   // 1s wall clock ticker (drives live ages, clock, and 5s drop detection)
   useEffect(() => {
+    if (!enabled) return;
     const id = window.setInterval(() => {
       const now = Date.now();
       setClientNow(now);
@@ -111,15 +120,42 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [fixture]);
+  }, [fixture, enabled]);
 
-  // Live SSE subscription (disabled when rendering local fixtures)
+  // Live SSE subscription (disabled when rendering local fixtures or when not active/authenticated)
   useEffect(() => {
-    if (fixture) return;
+    if (fixture || !enabled) return;
 
     let closed = false;
     let es: EventSource | null = null;
     let stallTimer: number | null = null;
+    let lastAuthProbeAt = 0;
+
+    // A new subscription never trusts a board cached from a previous one (e.g. after
+    // visiting Pending Machines): show "connecting" until this stream sends a snapshot.
+    setLive((prev) => ({
+      ...prev,
+      snapshot: null,
+      status: "connecting",
+      lastMessageAt: null,
+      droppedAt: null,
+      connectedAt: Date.now(),
+    }));
+
+    const probeAuthOnError = () => {
+      const now = Date.now();
+      if (now - lastAuthProbeAt < 4_000) return;
+      lastAuthProbeAt = now;
+      void fetch(AUTH_ME_URL, { credentials: "same-origin" })
+        .then((res) => {
+          if (!closed && res.status === 401) {
+            onUnauthorizedRef.current?.();
+          }
+        })
+        .catch(() => {
+          // Network down — remain in reconnecting state
+        });
+    };
 
     const openStream = () => {
       if (closed) return;
@@ -130,6 +166,8 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
 
       const source = new EventSource(STREAM_URL);
       es = source;
+      // Heartbeats alone must not validate a board: only after this connection's snapshot.
+      let gotSnapshot = false;
 
       source.addEventListener("snapshot", (event) => {
         if (closed) return;
@@ -139,6 +177,7 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
         } catch {
           return;
         }
+        gotSnapshot = true;
         const now = Date.now();
         setClientNow(now);
         setLive((prev) => {
@@ -180,7 +219,7 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
         setClientNow(now);
         setLive((prev) => ({
           ...prev,
-          status: prev.snapshot ? "live" : prev.status,
+          status: gotSnapshot && prev.snapshot ? "live" : prev.status,
           lastMessageAt: now,
           lastServerTime: hb.serverTime,
           serverOffsetMs: hb.serverTime - now,
@@ -198,6 +237,7 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
           droppedAt: prev.droppedAt ?? now,
           reconnectAttempt: prev.reconnectAttempt + 1,
         }));
+        probeAuthOnError();
       };
     };
 
@@ -226,7 +266,7 @@ export function useWallStream(fixture: FixtureName | null): WallStreamState {
       if (stallTimer !== null) window.clearInterval(stallTimer);
       if (es) es.close();
     };
-  }, [fixture]);
+  }, [fixture, enabled]);
 
   if (fixture) {
     const active =

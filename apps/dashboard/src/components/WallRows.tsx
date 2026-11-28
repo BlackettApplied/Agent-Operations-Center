@@ -3,6 +3,7 @@ import type {
   CoverageGap,
   Evidence,
   Machine,
+  MachineAttentionItem,
   SessionRow,
 } from "@aoc/protocol";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
@@ -23,6 +24,7 @@ import {
   CopyIcon,
   CrossIcon,
   EyeOffIcon,
+  IdleIcon,
   InferredIcon,
   LastKnownIcon,
   MachineOffIcon,
@@ -208,7 +210,7 @@ export function NeedsYouRow({
 
   return (
     <article className={`row ny${isLastKnown ? " lk" : ""}`}>
-      <span className="g pulse">
+      <span className={`g${isLastKnown ? "" : " pulse"}`}>
         <AttentionKindIcon kind={item.kind} />
       </span>
       <div className="main">
@@ -240,6 +242,68 @@ export function NeedsYouRow({
               boardNow={boardNow}
               clearsOn={item.clearsOn}
             />
+          ),
+        ])}
+      </div>
+      <div className="act">
+        <ConnectButton machine={machine} kind="solid" />
+        <CopyRustdeskButton machine={machine} />
+      </div>
+      <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
+    </article>
+  );
+}
+
+/**
+ * M1: Machine-scoped attention item (`aoc signal` fallback without a resolved session).
+ * Rendered as a Needs-you-style row with the machine as the subject, never inventing
+ * a session or provider. When the machine is stale/unreachable, receives Last-known treatment.
+ */
+export function MachineNeedsYouRow({
+  item,
+  machine,
+  boardNow,
+}: {
+  item: MachineAttentionItem;
+  machine: Machine;
+  boardNow: number;
+}) {
+  const isLastKnown = item.freshness === "last_known";
+  const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
+  const osLabel = OS_LABEL[machine.os] ?? machine.os;
+
+  return (
+    <article className={`row ny ny-machine${isLastKnown ? " lk" : ""}`}>
+      <span className={`g${isLastKnown ? "" : " pulse"}`}>
+        <AttentionKindIcon kind={item.kind} />
+      </span>
+      <div className="main">
+        <span className="verb">{item.title}</span>
+        <span className="proj">{machine.name}</span>
+      </div>
+      <div className="where">
+        {isLastKnown && (
+          <span className="off" title={`${machine.name} is ${machine.connectivity}`}>
+            <MachineOffIcon />
+          </span>
+        )}
+        <span className="machine-scope">Machine signal</span>
+      </div>
+      <div className="age">
+        <span>{fmtAge((boardNow - item.since) / 1000)}</span>
+      </div>
+      <div className="ev">
+        {item.detail && <q>{item.detail}</q>}
+        {joinSegments([
+          <ConfBadge key="conf" kind={confKind} />,
+          <span key="src">{`${item.sourceLabel} · ${osLabel} · machine-scoped`}</span>,
+          isLastKnown && (
+            <span key="lk-age" className="why">
+              {`last report ${fmtAge((boardNow - machine.lastHeartbeatAt) / 1000)} ago`}
+            </span>
+          ),
+          item.clearsOn && (
+            <EvidenceList key="why" list={[]} boardNow={boardNow} clearsOn={item.clearsOn} />
           ),
         ])}
       </div>
@@ -314,6 +378,7 @@ export function SessionRowView({
 }) {
   const lk = session.freshness === "last_known";
   const unk = session.state === "unknown";
+  const idle = !lk && session.state === "idle";
 
   let lead: ReactNode = null;
   if (lk) {
@@ -332,19 +397,34 @@ export function SessionRowView({
   const plain = !lead;
   const ageTs = lk
     ? (session.lastReportedAt ?? machine.lastHeartbeatAt ?? session.stateSince)
-    : unk
+    : unk || idle
       ? session.stateSince
       : (session.turnStartedAt ?? session.stateSince);
-  const cap = lk ? "unseen" : unk ? "no events" : "turn";
+  const cap = lk ? "unseen" : unk ? "no events" : idle ? "idle" : "turn";
 
-  const classes = ["row", "wk", lk ? "lk" : "", unk ? "unk" : "", plain ? "plain" : ""]
+  const classes = [
+    "row",
+    "wk",
+    lk ? "lk" : "",
+    unk ? "unk" : "",
+    idle ? "idle" : "",
+    plain ? "plain" : "",
+  ]
     .filter(Boolean)
     .join(" ");
 
   return (
     <article className={classes}>
       <span className="g">
-        {lk ? <LastKnownIcon /> : unk ? <EyeOffIcon /> : <WorkingIcon />}
+        {lk ? (
+          <LastKnownIcon />
+        ) : unk ? (
+          <EyeOffIcon />
+        ) : idle ? (
+          <IdleIcon />
+        ) : (
+          <WorkingIcon />
+        )}
       </span>
       <div className="main">
         <span className="proj">{session.project}</span>
@@ -477,7 +557,7 @@ export function TierSection({
   className: string;
   icon: ReactNode;
   label: string;
-  count: string | number;
+  count?: string | number | null;
   hint?: string;
   extra?: ReactNode;
   children: ReactNode;
@@ -487,7 +567,7 @@ export function TierSection({
       <h2>
         {icon}
         {label}
-        <span className="n">{count}</span>
+        {count !== undefined && count !== null && <span className="n">{count}</span>}
         {extra ?? (hint ? <span className="hint">{hint}</span> : null)}
       </h2>
       {children}

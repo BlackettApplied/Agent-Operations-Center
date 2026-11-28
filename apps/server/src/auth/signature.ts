@@ -95,6 +95,23 @@ export async function sha256Hex(body: Uint8Array | string): Promise<string> {
   return hex;
 }
 
+/**
+ * Human-verifiable key fingerprint of a raw 32-byte Ed25519 public key:
+ * SHA-256 of the raw pubkey bytes, first 16 bytes lowercase hex grouped in 4s (`xxxx:xxxx:...`).
+ * Matches `aoc_protocol::signing::key_fingerprint`.
+ */
+export async function computeKeyFingerprint(
+  rawPubkeyBytes: Uint8Array,
+): Promise<string> {
+  const fullHex = await sha256Hex(rawPubkeyBytes);
+  const first16Hex = fullHex.slice(0, 32);
+  const groups: string[] = [];
+  for (let i = 0; i < 32; i += 4) {
+    groups.push(first16Hex.slice(i, i + 4));
+  }
+  return groups.join(":");
+}
+
 export async function canonicalString(params: CanonicalParams): Promise<string> {
   const methodUpper = params.method.toUpperCase();
   const bodyHash = await sha256Hex(params.body);

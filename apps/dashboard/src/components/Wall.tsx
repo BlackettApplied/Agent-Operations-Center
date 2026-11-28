@@ -1,14 +1,19 @@
-import type { Machine, WallSnapshot } from "@aoc/protocol";
+import type { AttentionItem, Machine, WallSnapshot } from "@aoc/protocol";
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
+import type { ChimeControls } from "../hooks/useNeedsYouChime";
 import type { StreamStatus } from "../hooks/useWallStream";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import {
   BeaconIcon,
   EyeOffIcon,
+  IdleIcon,
   LastKnownIcon,
   MachineOffIcon,
   OkIcon,
+  PendingMachineIcon,
+  SoundOffIcon,
+  SoundOnIcon,
   StreamOffIcon,
   TurnDoneIcon,
   WarnIcon,
@@ -18,6 +23,7 @@ import {
   ConfBadge,
   HeartbeatRail,
   MachineMissingRow,
+  MachineNeedsYouRow,
   NeedsYouRow,
   SessionRowView,
   TierSection,
@@ -33,12 +39,17 @@ const FALLBACK_MACHINE = (machineId: string, now: number): Machine => ({
   connectivity: "online",
   lastHeartbeatAt: now,
   rustdeskId: null,
+  sessionCount: 0,
 });
 
-function deriveVisualState(snapshot: WallSnapshot | null, status: StreamStatus): VisualState {
+function deriveVisualState(
+  snapshot: WallSnapshot | null,
+  status: StreamStatus,
+  hasLiveMachineAttention: boolean,
+): VisualState {
   if (status === "reconnecting") return "dropped";
   if (!snapshot) return "calm";
-  if (snapshot.header.needsYouCount > 0) return "attention";
+  if (snapshot.header.needsYouCount > 0 || hasLiveMachineAttention) return "attention";
   if (snapshot.header.machinesMissing > 0) return "missing";
   return "calm";
 }
@@ -53,6 +64,33 @@ function joinDotSep(parts: Array<ReactNode | null | undefined | false>): ReactNo
   ));
 }
 
+/**
+ * M1: `attention[]` may carry multiple open items per session (server-ordered,
+ * representative item first with `alsoOpen`). Render ONE row per session using
+ * the first live item for that session.
+ */
+function selectRepresentativeAttention(items: AttentionItem[]): {
+  ny: AttentionItem[];
+  ym: AttentionItem[];
+} {
+  const ny: AttentionItem[] = [];
+  const ym: AttentionItem[] = [];
+  const seenSessions = new Set<string>();
+
+  for (const item of items) {
+    if (item.freshness !== "live") continue;
+    if (seenSessions.has(item.sessionId)) continue;
+    seenSessions.add(item.sessionId);
+    if (item.tier === "needs_you") {
+      ny.push(item);
+    } else {
+      ym.push(item);
+    }
+  }
+
+  return { ny, ym };
+}
+
 export interface WallProps {
   snapshot: WallSnapshot | null;
   status: StreamStatus;
@@ -62,6 +100,8 @@ export interface WallProps {
   clientNow: number;
   boardNow: number;
   machineById: Record<string, Machine>;
+  chime: ChimeControls;
+  onOpenPending: () => void;
   activeFixture: FixtureName | null;
   onSelectFixture?: (name: FixtureName) => void;
 }
@@ -75,18 +115,27 @@ export function Wall({
   clientNow,
   boardNow,
   machineById,
+  chime,
+  onOpenPending,
   activeFixture,
   onSelectFixture,
 }: WallProps) {
   const boardRef = useRef<HTMLElement | null>(null);
-  const visualState = deriveVisualState(snapshot, status);
 
-  // One row per session: items on a non-reporting machine render only in the Last known tier.
-  const ny = snapshot ? snapshot.attention.filter((a) => a.tier === "needs_you" && a.freshness === "live") : [];
-  const ym = snapshot ? snapshot.attention.filter((a) => a.tier === "your_move" && a.freshness === "live") : [];
+  const { ny, ym } = snapshot
+    ? selectRepresentativeAttention(snapshot.attention)
+    : { ny: [], ym: [] };
+
+  const machineAttention = snapshot?.machineAttention ?? [];
+  const liveMachineAttention = machineAttention.filter((m) => m.freshness === "live");
+  const lastKnownMachineAttention = machineAttention.filter((m) => m.freshness === "last_known");
+
   const missing = snapshot ? snapshot.machines.filter((m) => m.connectivity !== "online") : [];
   const working = snapshot
     ? snapshot.sessions.filter((s) => s.state === "working" && s.freshness === "live")
+    : [];
+  const idle = snapshot
+    ? snapshot.sessions.filter((s) => s.state === "idle" && s.freshness === "live")
     : [];
   const lastKnown = snapshot
     ? snapshot.sessions.filter((s) => s.freshness === "last_known")
@@ -95,11 +144,14 @@ export function Wall({
     ? snapshot.sessions.filter((s) => s.state === "unknown" && s.freshness === "live")
     : [];
 
-  // Density stepping: d0 comfortable -> d1 compact -> d2 drop plain Working evidence ->
-  // d3 drop Your move evidence -> d4 fold Working rows into a single count summary.
+  const visualState = deriveVisualState(snapshot, status, liveMachineAttention.length > 0);
+
+  // Density stepping: d0 comfortable -> d1 compact -> d2 drop plain Working & Idle evidence ->
+  // d3 drop Your move evidence -> d4 fold Working & Idle rows into compact count summaries.
   // Needs you rows are never reduced.
+  const hasFoldableRows = working.length > 0 || idle.length > 0;
   const layoutKey = snapshot
-    ? `${visualState}:${ny.length}:${ym.length}:${working.length}:${lastKnown.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}`
+    ? `${visualState}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}`
     : `empty:${status}`;
 
   useLayoutEffect(() => {
@@ -108,8 +160,9 @@ export function Wall({
 
     const fit = () => {
       el.classList.remove("d1", "d2", "d3", "d4");
-      const steps: Array<"d1" | "d2" | "d3" | "d4"> =
-        working.length > 0 ? ["d1", "d2", "d3", "d4"] : ["d1", "d2", "d3"];
+      const steps: Array<"d1" | "d2" | "d3" | "d4"> = hasFoldableRows
+        ? ["d1", "d2", "d3", "d4"]
+        : ["d1", "d2", "d3"];
       let applied = "d0";
       for (const step of steps) {
         if (el.scrollHeight <= el.clientHeight + 1) break;
@@ -127,7 +180,7 @@ export function Wall({
       ro.disconnect();
       window.removeEventListener("resize", fit);
     };
-  }, [layoutKey, working.length]);
+  }, [layoutKey, hasFoldableRows]);
 
   const getMachine = (id: string): Machine => machineById[id] ?? FALLBACK_MACHINE(id, boardNow);
 
@@ -221,6 +274,36 @@ export function Wall({
                 </span>
               ),
               h.workingCount > 0 && <span key="wk">{`${h.workingCount} working`}</span>,
+              h.idleCount > 0 && <span key="idle">{`${h.idleCount} idle`}</span>,
+              h.lastKnownCount > 0 && <span key="lk">{`${h.lastKnownCount} last known`}</span>,
+              h.unobservedCount > 0 && (
+                <span key="unk">{`${h.unobservedCount} not observed`}</span>
+              ),
+            ])}
+          </p>
+        </>
+      );
+    }
+
+    if (liveMachineAttention.length > 0) {
+      const oldestSince = liveMachineAttention[0].since;
+      return (
+        <>
+          <h1>
+            <span>
+              <b>Machine signal</b> waiting on you{" "}
+              <span className="sep">·</span> longest{" "}
+              <b>{fmtAge((boardNow - oldestSince) / 1000)}</b>
+            </span>
+          </h1>
+          <p>
+            {joinDotSep([
+              <span key="ny" className="tag t-ny">
+                <BeaconIcon />
+                machine-scoped attention
+              </span>,
+              h.workingCount > 0 && <span key="wk">{`${h.workingCount} working`}</span>,
+              h.idleCount > 0 && <span key="idle">{`${h.idleCount} idle`}</span>,
               h.lastKnownCount > 0 && <span key="lk">{`${h.lastKnownCount} last known`}</span>,
               h.unobservedCount > 0 && (
                 <span key="unk">{`${h.unobservedCount} not observed`}</span>
@@ -258,7 +341,7 @@ export function Wall({
               h.lastKnownCount > 0 && m && (
                 <span key="lk" className="tag t-inf">
                   <LastKnownIcon />
-                  {`${h.lastKnownCount} ${h.lastKnownCount === 1 ? "agent" : "agents"} on ${m.name} shown as last known`}
+                  {`${h.lastKnownCount} ${h.lastKnownCount === 1 ? "agent" : "agents"}${h.machinesMissing === 1 ? ` on ${m.name}` : ""} shown as last known`}
                 </span>
               ),
             ])}
@@ -286,6 +369,7 @@ export function Wall({
                     {`longest turn ${fmtAge((boardNow - h.longestTurnSince) / 1000)}`}
                   </span>
                 ),
+                h.idleCount > 0 && <span key="idle">{`${h.idleCount} idle`}</span>,
                 h.unobservedCount > 0 && (
                   <span key="unk">{`${h.unobservedCount} not observed`}</span>
                 ),
@@ -297,7 +381,7 @@ export function Wall({
 
   const renderCoverage = () => {
     if (!snapshot) return null;
-    const observed = snapshot.sessions.filter((s) => s.state !== "unknown").length;
+    const h = snapshot.header;
     if (snapshot.coverage.length > 0) {
       const firstGap = snapshot.coverage[0];
       const gapMachine = getMachine(firstGap.machineId);
@@ -305,7 +389,7 @@ export function Wall({
         <>
           <WarnIcon />
           <span>
-            Coverage <b>{`${observed} of ${snapshot.sessions.length}`}</b>
+            Coverage <b>{`${h.coverageObserved} of ${h.coverageTotal}`}</b>
             {" · "}
             <b>{firstGap.text}</b>
             {` on ${gapMachine.name}`}
@@ -317,16 +401,16 @@ export function Wall({
       <>
         <OkIcon />
         <span>
-          Coverage <b>{`${observed} of ${snapshot.sessions.length}`}</b> agents observed
+          Coverage <b>{`${h.coverageObserved} of ${h.coverageTotal}`}</b> agents observed
         </span>
       </>
     );
   };
 
-  const longestWorkingTurn = working.reduce<number | null>((oldest, s) => {
-    const ts = s.turnStartedAt ?? s.stateSince;
-    return oldest === null || ts < oldest ? ts : oldest;
-  }, null);
+  const h = snapshot?.header;
+  const pendingCount = h?.pendingEnrollmentCount ?? 0;
+  const hasNeedsYouRows = ny.length > 0 || liveMachineAttention.length > 0;
+  const hasLastKnownRows = lastKnown.length > 0 || lastKnownMachineAttention.length > 0;
 
   return (
     <div data-state={visualState}>
@@ -335,12 +419,56 @@ export function Wall({
 
       <div className="wall">
         <header className="top">
-          <div className="brand">
-            <BeaconIcon />
-            <b>AOC</b>
-            <span>Agent Operations Center</span>
+          <div className="top-left">
+            <div className="brand">
+              <BeaconIcon />
+              <b>AOC</b>
+              <span>Agent Operations Center</span>
+            </div>
+            {pendingCount > 0 && (
+              <a
+                href={activeFixture ? "/pending?fixture=pending" : "/pending"}
+                className="pending-pill"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onOpenPending();
+                }}
+              >
+                <PendingMachineIcon />
+                <span>
+                  {`${pendingCount} ${pendingCount === 1 ? "machine" : "machines"} waiting for approval`}
+                </span>
+              </a>
+            )}
           </div>
+
           <div className="link">
+            {chime.audioSupported && (
+              <div className="sound-ctrl">
+                {!chime.muted && !chime.audioUnlocked && (
+                  <button
+                    type="button"
+                    className="sound-hint"
+                    onClick={chime.enableSound}
+                    title="Browsers require a click before playing alert audio"
+                  >
+                    click to enable sound
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`sound-btn${chime.muted ? " muted" : ""}`}
+                  onClick={chime.toggleMute}
+                  aria-pressed={chime.muted}
+                  aria-label={chime.muted ? "Unmute Needs-you chime" : "Mute Needs-you chime"}
+                  title={chime.muted ? "Unmute Needs-you chime" : "Mute Needs-you chime"}
+                >
+                  {chime.muted ? <SoundOffIcon /> : <SoundOnIcon />}
+                  {chime.muted && <span>muted</span>}
+                </button>
+              </div>
+            )}
+
             <div className="stream" role="status">
               {status === "reconnecting" ? (
                 <>
@@ -382,31 +510,31 @@ export function Wall({
         </section>
 
         <main className="board" ref={boardRef}>
-          {snapshot && missing.length > 0 && (
+          {snapshot && h && missing.length > 0 && (
             <TierSection
               className="t-mm"
               icon={<MachineOffIcon />}
               label="Machine missing"
-              count={`${missing.length} of ${snapshot.machines.length}`}
+              count={`${h.machinesMissing} of ${h.machinesTotal}`}
               extra={<HeartbeatRail machines={snapshot.machines} boardNow={boardNow} />}
             >
               {missing.map((m) => (
                 <MachineMissingRow
                   key={m.machineId}
                   machine={m}
-                  sessionCount={snapshot.sessions.filter((s) => s.machineId === m.machineId).length}
+                  sessionCount={m.sessionCount}
                   boardNow={boardNow}
                 />
               ))}
             </TierSection>
           )}
 
-          {ny.length > 0 && (
+          {h && hasNeedsYouRows && (
             <TierSection
               className="t-ny"
               icon={<BeaconIcon />}
               label="Needs you"
-              count={ny.length}
+              count={ny.length + liveMachineAttention.length}
               hint="blocked mid-turn"
             >
               {ny.map((item) => (
@@ -417,15 +545,23 @@ export function Wall({
                   boardNow={boardNow}
                 />
               ))}
+              {liveMachineAttention.map((item) => (
+                <MachineNeedsYouRow
+                  key={item.id}
+                  item={item}
+                  machine={getMachine(item.machineId)}
+                  boardNow={boardNow}
+                />
+              ))}
             </TierSection>
           )}
 
-          {ym.length > 0 && (
+          {h && ym.length > 0 && (
             <TierSection
               className="t-ym"
               icon={<TurnDoneIcon />}
               label="Your move"
-              count={ym.length}
+              count={h.yourMoveCount}
               hint="turn done, waiting for your prompt"
             >
               {ym.map((item) => (
@@ -439,12 +575,12 @@ export function Wall({
             </TierSection>
           )}
 
-          {working.length > 0 && (
+          {h && working.length > 0 && (
             <TierSection
               className="t-wk"
               icon={<WorkingIcon />}
               label="Working"
-              count={working.length}
+              count={h.workingCount}
               hint="turn in progress"
             >
               {working.map((s) => (
@@ -458,28 +594,63 @@ export function Wall({
               ))}
               <div className="wk-folded" aria-label="Working sessions folded summary">
                 <b>
-                  {`${working.length} ${working.length === 1 ? "agent" : "agents"} working`}
+                  {`${h.workingCount} ${h.workingCount === 1 ? "agent" : "agents"} working`}
                 </b>
-                {longestWorkingTurn !== null && (
+                {h.longestTurnSince !== null && (
                   <>
                     <span className="sepdot">·</span>
-                    <span>{`longest turn ${fmtAge((boardNow - longestWorkingTurn) / 1000)}`}</span>
+                    <span>{`longest turn ${fmtAge((boardNow - h.longestTurnSince) / 1000)}`}</span>
                   </>
                 )}
                 <span className="sepdot">·</span>
-                <span>folded while Needs you fills the wall</span>
+                <span>folded to fit the wall</span>
               </div>
             </TierSection>
           )}
 
-          {lastKnown.length > 0 && (
+          {h && idle.length > 0 && (
+            <TierSection
+              className="t-idle"
+              icon={<IdleIcon />}
+              label="Idle"
+              count={h.idleCount}
+              hint="observed, no active turn"
+            >
+              {idle.map((s) => (
+                <SessionRowView
+                  key={s.sessionId}
+                  session={s}
+                  machine={getMachine(s.machineId)}
+                  gap={undefined}
+                  boardNow={boardNow}
+                />
+              ))}
+              <div className="idle-folded" aria-label="Idle sessions folded summary">
+                <b>
+                  {`${h.idleCount} ${h.idleCount === 1 ? "agent" : "agents"} idle`}
+                </b>
+                <span className="sepdot">·</span>
+                <span>folded to fit the wall</span>
+              </div>
+            </TierSection>
+          )}
+
+          {h && hasLastKnownRows && (
             <TierSection
               className="t-lk"
               icon={<LastKnownIcon />}
               label="Last known"
-              count={lastKnown.length}
+              count={lastKnown.length + lastKnownMachineAttention.length}
               hint="machine not reporting; state may be out of date"
             >
+              {lastKnownMachineAttention.map((item) => (
+                <MachineNeedsYouRow
+                  key={item.id}
+                  item={item}
+                  machine={getMachine(item.machineId)}
+                  boardNow={boardNow}
+                />
+              ))}
               {lastKnown.map((s) => (
                 <SessionRowView
                   key={s.sessionId}
@@ -492,12 +663,12 @@ export function Wall({
             </TierSection>
           )}
 
-          {unknown.length > 0 && (
+          {h && unknown.length > 0 && (
             <TierSection
               className="t-unk"
               icon={<EyeOffIcon />}
               label="Not observed"
-              count={unknown.length}
+              count={h.unobservedCount}
               hint="adapter coverage gap; state unknown, not idle"
             >
               {unknown.map((s) => (

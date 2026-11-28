@@ -11,7 +11,7 @@ use aoc_protocol::wire::{
 use aoc_protocol::Provider;
 use clap::ValueEnum;
 use rand::Rng;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard, TryLockError};
 use tokio::time::sleep;
 
 use crate::client::{hook_source, observer_source, signal_source, MachineRuntime, PendingEvent};
@@ -33,14 +33,15 @@ struct SessionState {
     tool_seq: u64,
     signal_seq: u64,
     subagent_seq: u64,
-    /// True while a focused scenario owns this session (permission / signal / your-move).
-    scenario_busy: bool,
 }
 
 pub struct SessionRuntime {
     pub spec: SessionSpec,
     pub machine: Arc<MachineRuntime>,
     state: Mutex<SessionState>,
+    /// Serializes focused scenarios and background operations on this session so a
+    /// background op that already emitted starts always finishes its terminal events.
+    activity_lock: Mutex<()>,
 }
 
 impl SessionRuntime {
@@ -55,8 +56,8 @@ impl SessionRuntime {
                 tool_seq: 0,
                 signal_seq: 0,
                 subagent_seq: 0,
-                scenario_busy: false,
             }),
+            activity_lock: Mutex::new(()),
         }
     }
 
@@ -96,12 +97,12 @@ impl SessionRuntime {
         format!("sub_{}_{:03}", self.spec.key, st.subagent_seq)
     }
 
-    async fn set_busy(&self, busy: bool) {
-        self.state.lock().await.scenario_busy = busy;
+    async fn lock_activity(&self) -> MutexGuard<'_, ()> {
+        self.activity_lock.lock().await
     }
 
-    async fn is_busy(&self) -> bool {
-        self.state.lock().await.scenario_busy
+    fn try_lock_activity(&self) -> Result<MutexGuard<'_, ()>, TryLockError> {
+        self.activity_lock.try_lock()
     }
 
     fn hook_event(&self, turn_id: Option<String>, event: WireEvent) -> PendingEvent {
@@ -296,7 +297,7 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
 
         // 1. Foliage engine (workstation, Claude Code): Approve Bash
         if let Some(s) = fleet.session("foliage") {
-            s.set_busy(true).await;
+            let _guard = s.lock_activity().await;
             let turn_id = s.current_turn().await;
             let tool_id = s.next_tool_id().await;
 
@@ -349,14 +350,13 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     ))
                     .await;
             }
-            s.set_busy(false).await;
         }
 
         sleep(fleet.scaled(10.0)).await;
 
         // 2. Shader cache (buildbox, Claude Code): Approve Edit
         if let Some(s) = fleet.session("shader") {
-            s.set_busy(true).await;
+            let _guard = s.lock_activity().await;
             let turn_id = s.current_turn().await;
             let tool_id = s.next_tool_id().await;
 
@@ -407,7 +407,6 @@ async fn run_permission_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     ))
                     .await;
             }
-            s.set_busy(false).await;
         }
 
         sleep(fleet.scaled(10.0)).await;
@@ -432,7 +431,7 @@ async fn run_playtest_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
 
         // 1. Metal rendering (mini, Codex): Playtest signal
         if let Some(s) = fleet.session("metal") {
-            s.set_busy(true).await;
+            let _guard = s.lock_activity().await;
             let turn_id = s.current_turn().await;
             let tool_id = s.next_tool_id().await;
 
@@ -495,14 +494,13 @@ async fn run_playtest_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     )
                     .await;
             }
-            s.set_busy(false).await;
         }
 
         sleep(fleet.scaled(10.0)).await;
 
         // 2. Agent Operations Center (MacBook Pro, Claude Code): Review signal
         if let Some(s) = fleet.session("aoc") {
-            s.set_busy(true).await;
+            let _guard = s.lock_activity().await;
             let turn_id = s.current_turn().await;
             let signal_id = s.next_signal_id().await;
 
@@ -540,7 +538,6 @@ async fn run_playtest_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                     ))
                     .await;
             }
-            s.set_busy(false).await;
         }
 
         sleep(fleet.scaled(12.0)).await;
@@ -562,41 +559,44 @@ async fn run_your_move_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
         );
 
         let targets = ["water", "terrain", "game-client"];
+        let target_sessions: Vec<Arc<SessionRuntime>> = targets
+            .iter()
+            .filter_map(|key| fleet.session(key))
+            .collect();
+        let mut guards = Vec::with_capacity(target_sessions.len());
 
         // Enter Your move, staggered
-        for (i, key) in targets.iter().enumerate() {
-            if let Some(s) = fleet.session(key) {
-                s.set_busy(true).await;
-                let turn_id = s.current_turn().await;
-                let tool_id = s.next_tool_id().await;
-                let tool_label = match s.spec.provider {
-                    Provider::ClaudeCode => "Edit",
-                    Provider::Codex => "apply_patch",
-                };
-                s.machine
-                    .send_events(vec![
-                        s.hook_event(
-                            Some(turn_id.clone()),
-                            WireEvent::ToolStarted(ToolStartedPayload {
-                                tool_use_id: tool_id.clone(),
-                                tool_label: tool_label.to_string(),
-                            }),
-                        ),
-                        s.hook_event(
-                            Some(turn_id.clone()),
-                            WireEvent::ToolCompleted(ToolCompletedPayload {
-                                tool_use_id: tool_id,
-                                duration_ms: Some(1_350),
-                            }),
-                        ),
-                        s.hook_event(
-                            Some(turn_id),
-                            WireEvent::TurnCompleted(TurnCompletedPayload { excerpt: None }),
-                        ),
-                    ])
-                    .await;
-            }
-            if i + 1 < targets.len() {
+        for (i, s) in target_sessions.iter().enumerate() {
+            guards.push(s.lock_activity().await);
+            let turn_id = s.current_turn().await;
+            let tool_id = s.next_tool_id().await;
+            let tool_label = match s.spec.provider {
+                Provider::ClaudeCode => "Edit",
+                Provider::Codex => "apply_patch",
+            };
+            s.machine
+                .send_events(vec![
+                    s.hook_event(
+                        Some(turn_id.clone()),
+                        WireEvent::ToolStarted(ToolStartedPayload {
+                            tool_use_id: tool_id.clone(),
+                            tool_label: tool_label.to_string(),
+                        }),
+                    ),
+                    s.hook_event(
+                        Some(turn_id.clone()),
+                        WireEvent::ToolCompleted(ToolCompletedPayload {
+                            tool_use_id: tool_id,
+                            duration_ms: Some(1_350),
+                        }),
+                    ),
+                    s.hook_event(
+                        Some(turn_id),
+                        WireEvent::TurnCompleted(TurnCompletedPayload { excerpt: None }),
+                    ),
+                ])
+                .await;
+            if i + 1 < target_sessions.len() {
                 sleep(fleet.scaled(6.0)).await;
             }
         }
@@ -605,17 +605,15 @@ async fn run_your_move_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
         sleep(fleet.scaled(20.0)).await;
 
         // Owner sends next prompts -> clear Your move back to Working
-        for (i, key) in targets.iter().enumerate() {
-            if let Some(s) = fleet.session(key) {
-                let next_turn = s.next_turn().await;
-                s.machine
-                    .send_event(
-                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(EmptyPayload {})),
-                    )
-                    .await;
-                s.set_busy(false).await;
-            }
-            if i + 1 < targets.len() {
+        for (i, (s, guard)) in target_sessions.iter().zip(guards.into_iter()).enumerate() {
+            let next_turn = s.next_turn().await;
+            s.machine
+                .send_event(
+                    s.hook_event(Some(next_turn), WireEvent::TurnStarted(EmptyPayload {})),
+                )
+                .await;
+            drop(guard);
+            if i + 1 < target_sessions.len() {
                 sleep(fleet.scaled(6.0)).await;
             }
         }
@@ -641,10 +639,13 @@ async fn run_disconnect_loop(
         return;
     };
 
+    let game_session = fleet.session("game-client");
+    let mut game_guard = None;
+
     if prime_your_move {
         sleep(fleet.scaled(3.0)).await;
-        if let Some(game-client) = fleet.session("game-client") {
-            game-client.set_busy(true).await;
+        if let Some(ref game-client) = game_session {
+            game_guard = Some(game-client.lock_activity().await);
             let turn_id = game-client.current_turn().await;
             game-client
                 .machine
@@ -676,6 +677,8 @@ async fn run_disconnect_loop(
             now_rfc3339_utc()
         );
         air.set_paused(false);
+        // Deliver any terminal events from background ops that started just before pause
+        air.flush_deferred().await;
         air.send_snapshot().await;
 
         // Emit fresh activity on air's sessions upon reconnect
@@ -688,7 +691,7 @@ async fn run_disconnect_loop(
                     )
                     .await;
                 if prime_your_move && key == "game-client" {
-                    s.set_busy(false).await;
+                    drop(game_guard.take());
                 }
             }
         }
@@ -696,8 +699,8 @@ async fn run_disconnect_loop(
         sleep(fleet.scaled(recovery_s)).await;
 
         if prime_your_move {
-            if let Some(game-client) = fleet.session("game-client") {
-                game-client.set_busy(true).await;
+            if let Some(ref game-client) = game_session {
+                let _ = game_guard.replace(game-client.lock_activity().await);
                 let turn_id = game-client.current_turn().await;
                 game-client
                     .machine
@@ -732,7 +735,13 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
         for offset in 0..2 {
             let idx = ((tick as usize) * 2 + offset) % count;
             let s = Arc::clone(&fleet.session_order[idx]);
-            if s.machine.is_paused() || s.is_busy().await {
+            if s.machine.is_paused() {
+                continue;
+            }
+            let Ok(_guard) = s.try_lock_activity() else {
+                continue;
+            };
+            if s.machine.is_paused() {
                 continue;
             }
 
@@ -750,7 +759,8 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
                 (label, dur, fail)
             };
 
-            s.machine
+            let started_tool = s
+                .machine
                 .send_event(s.hook_event(
                     Some(turn_id.clone()),
                     WireEvent::ToolStarted(ToolStartedPayload {
@@ -759,12 +769,16 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
                     }),
                 ))
                 .await;
+            if !started_tool {
+                continue;
+            }
 
             // Occasionally also spin up and complete a short-lived subagent
             let spawned_sub = if tick % 3 == 0 && offset == 0 {
                 let agent_id = s.next_subagent_id().await;
                 let agent_type = subagent_types[(tick as usize) % subagent_types.len()].to_string();
-                s.machine
+                let started_sub = s
+                    .machine
                     .send_event(s.hook_event(
                         Some(turn_id.clone()),
                         WireEvent::SubagentStarted(SubagentPayload {
@@ -773,17 +787,19 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
                         }),
                     ))
                     .await;
-                Some((agent_id, agent_type))
+                if started_sub {
+                    Some((agent_id, agent_type))
+                } else {
+                    None
+                }
             } else {
                 None
             };
 
             sleep(fleet.scaled(1.6)).await;
 
-            if s.machine.is_paused() || s.is_busy().await {
-                continue;
-            }
-
+            // Always emit matching terminal events for every start we emitted;
+            // if the machine paused during the sleep, defer them for delivery on resume.
             let mut finish_events = Vec::new();
             if should_fail {
                 finish_events.push(s.hook_event(
@@ -811,7 +827,7 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
                     }),
                 ));
             }
-            s.machine.send_events(finish_events).await;
+            s.machine.send_or_defer_terminals(finish_events).await;
         }
     }
 }
