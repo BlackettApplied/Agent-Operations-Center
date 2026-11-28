@@ -237,10 +237,14 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
     let name_raw = proc_info.name().to_string_lossy().to_ascii_lowercase();
     let name = name_raw.strip_suffix(".exe").unwrap_or(&name_raw);
 
-    if name == "claude" || name == "claude-code" {
+    if name == "claude" || name == "claude-code" || name.starts_with("claude-") {
         return Some("claude_code");
     }
-    if name == "codex" || name == "codex-cli" {
+    if name == "codex"
+        || name == "codex-cli"
+        || name.starts_with("codex-")
+        || name.starts_with("codex ")
+    {
         return Some("codex");
     }
 
@@ -258,7 +262,7 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
             if base == "claude" || base == "claude-code" || a.contains("@anthropic-ai/claude-code") {
                 return Some("claude_code");
             }
-            if base == "codex" || a.contains("@openai/codex") {
+            if base == "codex" || base == "codex-cli" || a.contains("@openai/codex") {
                 return Some("codex");
             }
         }
