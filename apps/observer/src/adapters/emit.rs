@@ -28,8 +28,9 @@ pub const EMIT_BUSY_TIMEOUT_MS: u64 = 150;
 
 /// Strict allowlisted fields stored in `hook_inbox.fields_json`.
 ///
-/// Raw `prompt`, `tool_input`, `tool_response`, `last_assistant_message`,
-/// `transcript_path`, `cwd`, and `permission_suggestions` are NEVER kept here.
+/// Raw `tool_input`, `tool_response`, `cwd`, and `permission_suggestions` are NEVER kept
+/// here. `prompt` and `last_assistant_message` are kept only as one capped, scrubbed line
+/// (`adapters::context`); `transcript_path` is local-only (the daemon reads the title).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AllowlistedHookFields {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,6 +102,15 @@ pub struct AllowlistedHookFields {
     /// Local-only: background task ids a Claude wake-up prompt reports as finished.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finished_task_ids: Vec<String>,
+    /// Latest user prompt as one capped, scrubbed line (`session.context`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_preview: Option<String>,
+    /// First paragraph of the agent's last reply, capped and scrubbed (`session.context`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    /// Local-only: the Claude transcript, read by the daemon for the session title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_path: Option<String>,
 }
 
 /// `session.started.parent` from the allowlisted parent fields.
@@ -239,6 +249,24 @@ pub fn build_inbox_record(
         Vec::new()
     };
 
+    let prompt_preview = if event == "UserPromptSubmit" {
+        obj.get("prompt").and_then(Value::as_str).and_then(super::context::prompt_preview)
+    } else {
+        None
+    };
+    let last_message = if matches!(event.as_str(), "Stop" | "StopFailure") {
+        obj.get("last_assistant_message")
+            .and_then(Value::as_str)
+            .and_then(super::context::message_preview)
+    } else {
+        None
+    };
+    let transcript_path = if is_claude && super::background::wants_agent_pid(&event) {
+        get_str(obj, "transcript_path")
+    } else {
+        None
+    };
+
     let session_id = get_str(obj, "session_id");
     let (parent_provider, parent_session_id) =
         match super::signal::parent_session(&canonical_provider, session_id.as_deref()) {
@@ -273,6 +301,9 @@ pub fn build_inbox_record(
         parent_session_id,
         background_tasks,
         finished_task_ids,
+        prompt_preview,
+        last_message,
+        transcript_path,
     };
 
     let fields_json = serde_json::to_string(&fields).unwrap_or_else(|_| "{}".to_string());

@@ -291,6 +291,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "vscode",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-water",
@@ -317,6 +320,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-shader",
@@ -350,6 +356,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-asset",
@@ -377,6 +386,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "desktop",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-metal",
@@ -403,6 +415,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "desktop",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-aoc",
@@ -429,6 +444,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "vscode",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-game-client",
@@ -452,6 +470,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-terrain",
@@ -475,6 +496,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
   ];
 }
@@ -884,6 +908,9 @@ function buildHeadless(now: number): WallSnapshot {
       attended: true,
       hostApp: "vscode",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-codex-app",
@@ -907,6 +934,9 @@ function buildHeadless(now: number): WallSnapshot {
       attended: true,
       hostApp: "desktop",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-nightly-eval",
@@ -933,6 +963,9 @@ function buildHeadless(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-codex-exec-live",
@@ -956,6 +989,9 @@ function buildHeadless(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     // Finished headless runs: remain visible dimmed for 10 min, excluded from header counts
     {
@@ -980,6 +1016,9 @@ function buildHeadless(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: ago(3 * 60 + 20),
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-fin-2",
@@ -1003,6 +1042,9 @@ function buildHeadless(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: ago(7 * 60 + 45),
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
   ];
 
@@ -1255,6 +1297,9 @@ function buildPhone(now: number): WallSnapshot {
       attended: true,
       hostApp: "vscode",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-metal",
@@ -1278,6 +1323,9 @@ function buildPhone(now: number): WallSnapshot {
       attended: true,
       hostApp: "desktop",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-water",
@@ -1301,6 +1349,9 @@ function buildPhone(now: number): WallSnapshot {
       attended: true,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-nightly",
@@ -1324,6 +1375,9 @@ function buildPhone(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: null,
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
     {
       sessionId: "s-phone-fin",
@@ -1347,6 +1401,9 @@ function buildPhone(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: ago(4 * 60 + 10),
+      topic: null,
+      lastPrompt: null,
+      lastMessage: null,
     },
   ];
 

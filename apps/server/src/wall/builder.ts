@@ -409,6 +409,9 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       attended: s.attended,
       hostApp: normalizeHostApp(s.hostApp),
       endedAt: isFinished && s.endedAt ? s.endedAt.getTime() : null,
+      topic: s.title ?? s.firstPrompt ?? null,
+      lastPrompt: s.lastPrompt ?? null,
+      lastMessage: s.lastMessage ?? null,
     };
   });
 

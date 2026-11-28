@@ -116,6 +116,8 @@ pub enum WireEvent {
     /// shells, open subagents). Full replacement; empty `items` means nothing is left.
     #[serde(rename = "session.background")]
     SessionBackground(SessionBackgroundPayload),
+    #[serde(rename = "session.context")]
+    SessionContext(SessionContextPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -281,6 +283,22 @@ pub struct BackgroundItem {
 #[ts(export)]
 pub struct SessionBackgroundPayload {
     pub items: Vec<BackgroundItem>,
+}
+
+/// M2: what a session is about, one capped line each (owner opt-in: the wall is personal).
+/// Sent by the observer when any field changes; `null` means "unknown, keep what you have".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionContextPayload {
+    /// The agent's own session title (Claude `ai-title`/rename, Codex thread title).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// The latest user prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// First paragraph of the agent's last reply.
+    #[serde(default)]
+    pub last_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

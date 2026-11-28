@@ -161,6 +161,15 @@ pub struct SessionRow {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub ended_at: Option<Ts>,
+    /// M2: what the session is about: its title, else its first prompt.
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// M2: the latest user prompt.
+    #[serde(default)]
+    pub last_prompt: Option<String>,
+    /// M2: first paragraph of the agent's last reply.
+    #[serde(default)]
+    pub last_message: Option<String>,
 }
 
 fn default_true() -> bool {

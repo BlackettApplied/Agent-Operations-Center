@@ -299,6 +299,7 @@ export function NeedsYouRow({
       <div className="main">
         <span className="verb">{item.title}</span>
         <span className="proj">{item.project}</span>
+        <Topic session={session} />
         {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
@@ -403,6 +404,27 @@ export function MachineNeedsYouRow({
   );
 }
 
+/** Hover text for a session's topic: the latest ask and what the agent last said. */
+function contextTip(session?: SessionRow): string | undefined {
+  if (!session) return undefined;
+  const lines = [
+    session.topic && `${session.topic}`,
+    session.lastPrompt && `Asked: ${session.lastPrompt}`,
+    session.lastMessage && `Said: ${session.lastMessage}`,
+  ].filter(Boolean);
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
+/** What the session is about, next to the project (Claude/Codex title, else first prompt). */
+function Topic({ session }: { session?: SessionRow }) {
+  if (!session?.topic) return null;
+  return (
+    <span className="topic" title={contextTip(session)}>
+      {session.topic}
+    </span>
+  );
+}
+
 export function YourMoveRow({
   item,
   machine,
@@ -447,6 +469,7 @@ export function YourMoveRow({
         {joinSegments([
           <ConfBadge key="conf" kind={confKind} />,
           <span key="src">{item.sourceLabel}</span>,
+          session?.lastMessage && <q key="said">{session.lastMessage}</q>,
           item.evidence.length > 0 && (
             <EvidenceList key="why" list={item.evidence} boardNow={boardNow} />
           ),
@@ -510,6 +533,11 @@ export function SessionRowView({
         : (session.turnStartedAt ?? session.stateSince);
   // Working with no turn open: the lead is waiting on agents/subagents it started.
   const bgBusy = session.state === "working" && session.turnStartedAt === null;
+  // Between turns, what the agent last said tells you where it stands.
+  const said =
+    session.turnStartedAt === null && session.lastMessage ? (
+      <q key="said">{session.lastMessage}</q>
+    ) : null;
   const cap = lk
     ? "unseen"
     : fin
@@ -551,6 +579,7 @@ export function SessionRowView({
       </span>
       <div className="main">
         <span className="proj">{session.project}</span>
+        <Topic session={session} />
         <SessionBadges attended={session.attended} hostApp={session.hostApp} />
         <span className="meta">{formatMetaLine(session.provider, session.branch)}</span>
         {session.facts.map((f, idx) => (
@@ -584,6 +613,7 @@ export function SessionRowView({
             <span key="fin-ago" className="fin-ago">
               {fmtFinishedAgo((boardNow - endedTs) / 1000)}
             </span>,
+            said,
             evidence.length > 0 && (
               <EvidenceList key="why" list={evidence} boardNow={boardNow} />
             ),
@@ -591,11 +621,13 @@ export function SessionRowView({
         ) : plain ? (
           <>
             <ConfBadge kind="confirmed" iconOnly />
+            {said}
             <EvidenceList list={evidence} boardNow={boardNow} />
           </>
         ) : (
           joinSegments([
             lead,
+            said,
             evidence.length > 0 && (
               <EvidenceList key="why" list={evidence} boardNow={boardNow} />
             ),

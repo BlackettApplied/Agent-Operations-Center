@@ -426,6 +426,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-water".to_string(),
@@ -462,6 +465,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-shader".to_string(),
@@ -503,6 +509,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-asset".to_string(),
@@ -545,6 +554,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-metal".to_string(),
@@ -581,6 +593,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-aoc".to_string(),
@@ -617,6 +632,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-game-client".to_string(),
@@ -645,6 +663,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
         SessionRow {
             session_id: "s-terrain".to_string(),
@@ -673,6 +694,9 @@ fn build_wall_attention() -> WallSnapshot {
             attended: true,
             host_app: None,
             ended_at: None,
+            topic: None,
+            last_prompt: None,
+            last_message: None,
         },
     ];
 

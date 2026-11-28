@@ -48,6 +48,7 @@ export type { ProtocolVersion } from "./ProtocolVersion";
 export type { Provider } from "./Provider";
 export type { ProviderCoverage } from "./ProviderCoverage";
 export type { SessionBackgroundPayload } from "./SessionBackgroundPayload";
+export type { SessionContextPayload } from "./SessionContextPayload";
 export type { SessionCoverage } from "./SessionCoverage";
 export type { SessionEndedPayload } from "./SessionEndedPayload";
 export type { SessionRef } from "./SessionRef";

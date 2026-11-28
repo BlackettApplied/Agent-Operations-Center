@@ -185,6 +185,11 @@ export const agentSessions = pgTable(
     /** M2: the session that launched this run (agent-spawned workers), as provider + id. */
     parentProvider: text("parent_provider"),
     parentProviderSessionId: text("parent_provider_session_id"),
+    /** M2 `session.context`: the agent's own title, the first and latest prompt, its last reply. */
+    title: text("title"),
+    firstPrompt: text("first_prompt"),
+    lastPrompt: text("last_prompt"),
+    lastMessage: text("last_message"),
     lastStreamId: text("last_stream_id"),
     lastSeq: bigint("last_seq", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

@@ -24,4 +24,16 @@ hostApp: HostApp | null,
 /**
  * M2: set for `Finished` rows.
  */
-endedAt: number | null, };
+endedAt: number | null, 
+/**
+ * M2: what the session is about: its title, else its first prompt.
+ */
+topic: string | null, 
+/**
+ * M2: the latest user prompt.
+ */
+lastPrompt: string | null, 
+/**
+ * M2: first paragraph of the agent's last reply.
+ */
+lastMessage: string | null, };

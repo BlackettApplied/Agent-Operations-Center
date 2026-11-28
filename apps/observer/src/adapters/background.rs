@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use aoc_protocol::wire::{BackgroundItem, SessionBackgroundPayload, WireEvent};
+use aoc_protocol::wire::{BackgroundItem, SessionBackgroundPayload, SessionContextPayload, WireEvent};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -92,6 +92,19 @@ struct BgState {
     /// Claude's own inventory from the last `Stop` (`background_tasks`): task id -> kind.
     #[serde(default)]
     inventory: Option<Inventory>,
+    /// Session context (`session.context`): latest prompt and last reply, one line each.
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default)]
+    last_message: Option<String>,
+    /// Local-only: Claude transcript, read for the session title.
+    #[serde(default)]
+    transcript_path: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    /// Last `session.context` sent: (title, prompt, last message).
+    #[serde(default)]
+    context_sent: Option<(Option<String>, Option<String>, Option<String>)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -181,6 +194,44 @@ fn delete_state(conn: &Connection, provider: &str, session_id: &str) -> Result<(
     Ok(())
 }
 
+/// The agent's own title for a session, if it keeps one.
+fn lookup_title(provider: &str, session_id: &str, st: &BgState) -> Option<String> {
+    match provider {
+        "claude_code" => st
+            .transcript_path
+            .as_deref()
+            .and_then(|p| super::context::claude_title(std::path::Path::new(p))),
+        "codex" => super::context::codex_title(session_id),
+        _ => None,
+    }
+}
+
+/// Send `session.context` when title, prompt or last reply changed. Returns whether it sent.
+fn send_context(conn: &Connection, provider: &str, session_id: &str, st: &mut BgState, now_ms: i64) -> Result<bool, String> {
+    let ctx = (st.title.clone(), st.prompt.clone(), st.last_message.clone());
+    if (ctx.0.is_none() && ctx.1.is_none() && ctx.2.is_none()) || st.context_sent.as_ref() == Some(&ctx) {
+        return Ok(false);
+    }
+    store::outbox_enqueue(
+        conn,
+        WireEvent::SessionContext(SessionContextPayload {
+            title: ctx.0.clone(),
+            prompt: ctx.1.clone(),
+            last_message: ctx.2.clone(),
+        }),
+        EnqueueMeta {
+            source_kind: "observer".to_string(),
+            provider: Some(provider.to_string()),
+            provider_version: None,
+            session_id: Some(session_id.to_string()),
+            turn_id: None,
+            occurred_at_ms: now_ms,
+        },
+    )?;
+    st.context_sent = Some(ctx);
+    Ok(true)
+}
+
 /// Inbox hook: keep the per-session agent process and open subagents up to date.
 pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     let provider = match row.record.provider.as_str() {
@@ -197,6 +248,13 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     let at_ms = row.record.received_at_ms;
 
     if event == "SessionEnd" {
+        // Headless runs end right after their last Stop: send what they were about first.
+        if let Some(mut st) = load_state(conn, provider, session_id) {
+            if st.title.is_none() {
+                st.title = lookup_title(provider, session_id, &st);
+            }
+            send_context(conn, provider, session_id, &mut st, at_ms)?;
+        }
         return delete_state(conn, provider, session_id);
     }
 
@@ -247,6 +305,16 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
             changed = true;
         }
         st.inventory = Some(inv);
+    }
+    for (slot, value) in [
+        (&mut st.prompt, &fields.prompt_preview),
+        (&mut st.last_message, &fields.last_message),
+        (&mut st.transcript_path, &fields.transcript_path),
+    ] {
+        if value.is_some() && slot != value {
+            *slot = value.clone();
+            changed = true;
+        }
     }
     if !fields.finished_task_ids.is_empty() {
         if let Some(inv) = st.inventory.as_mut() {
@@ -383,7 +451,12 @@ pub struct BackgroundScanner {
     sys: System,
     last_scan: Option<Instant>,
     last_adopt: Option<Instant>,
+    /// When each session's title was last looked up.
+    title_checked: HashMap<(String, String), Instant>,
 }
+
+/// How often a session's title is looked up (Claude retitles as the work changes).
+const TITLE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How often to look for running Claude sessions that no hook has reported yet.
 const ADOPT_INTERVAL: Duration = Duration::from_secs(30);
@@ -457,6 +530,7 @@ impl BackgroundScanner {
             sys: System::new(),
             last_scan: None,
             last_adopt: None,
+            title_checked: HashMap::new(),
         }
     }
 
@@ -703,6 +777,21 @@ impl BackgroundScanner {
                 }
             }
 
+            // What the session is about (title from the agent's own records).
+            if !root_dead {
+                let key = (e.provider.clone(), e.session_id.clone());
+                let due = self.title_checked.get(&key).is_none_or(|t| t.elapsed() >= TITLE_INTERVAL);
+                if due {
+                    self.title_checked.insert(key, Instant::now());
+                    if let Some(t) = lookup_title(&e.provider, &e.session_id, &e.state) {
+                        e.state.title = Some(t);
+                    }
+                }
+                if send_context(conn, &e.provider, &e.session_id, &mut e.state, now_ms)? {
+                    save_state(conn, &e.provider, &e.session_id, &e.state)?;
+                }
+            }
+
             // Quiet sessions are dropped even while their process lives (Codex has no
             // SessionEnd); a later hook or adoption brings them back.
             let idle_expired = e.state.subagents.is_empty()
@@ -712,6 +801,9 @@ impl BackgroundScanner {
                 delete_state(conn, &e.provider, &e.session_id)?;
             }
         }
+        let live: HashSet<(String, String)> =
+            entries.iter().map(|e| (e.provider.clone(), e.session_id.clone())).collect();
+        self.title_checked.retain(|k, _| live.contains(k));
         Ok(())
     }
 }

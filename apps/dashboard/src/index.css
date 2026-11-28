@@ -599,6 +599,20 @@
   text-overflow: ellipsis;
 }
 
+/* What the session is about (agent title, else first prompt). Gives way before the project. */
+.topic {
+  font-family: var(--sans);
+  font-size: 0.62em;
+  color: var(--ink-3);
+  margin-left: 1rem;
+  flex: 0 4 auto;
+  min-width: 3rem;
+  max-width: 42ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The evidence line is always one line. Label and source never shrink; the message and the tail truncate. */
 .ev > * {
   flex: none;

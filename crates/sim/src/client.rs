@@ -590,6 +590,10 @@ fn describe_wire_event(event: &WireEvent) -> (&'static str, String) {
                 .collect::<Vec<_>>()
                 .join(" "),
         ),
+        WireEvent::SessionContext(p) => (
+            "session.context",
+            format!("title={:?}", p.title.as_deref().unwrap_or("")),
+        ),
     }
 }
 

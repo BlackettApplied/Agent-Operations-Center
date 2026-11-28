@@ -698,6 +698,41 @@ async function resolveQuestions(
   return any;
 }
 
+const clip = (v: unknown, max: number): string | null =>
+  typeof v === "string" && v.trim().length > 0 ? v.trim().slice(0, max) : null;
+
+/** M2 `session.context`: title, latest prompt, last reply. `null` keeps the stored value. */
+async function applySessionContext(
+  tx: DbTx,
+  machineId: string,
+  ev: Extract<EventEnvelope, { type: "session.context" }>,
+): Promise<void> {
+  if (!ev.session) return;
+  const rows = await tx
+    .select()
+    .from(agentSessions)
+    .where(
+      and(
+        eq(agentSessions.machineId, machineId),
+        eq(agentSessions.provider, ev.session.provider),
+        eq(agentSessions.providerSessionId, ev.session.id),
+      ),
+    )
+    .limit(1);
+  const session = rows[0];
+  if (!session) return;
+  const title = clip(ev.payload.title, 160);
+  const prompt = clip(ev.payload.prompt, 240);
+  const lastMessage = clip(ev.payload.last_message, 320);
+  const set: Partial<typeof agentSessions.$inferInsert> = {};
+  if (title && title !== session.title) set.title = title;
+  if (prompt && prompt !== session.lastPrompt) set.lastPrompt = prompt;
+  if (prompt && !session.firstPrompt) set.firstPrompt = prompt;
+  if (lastMessage && lastMessage !== session.lastMessage) set.lastMessage = lastMessage;
+  if (Object.keys(set).length === 0) return;
+  await tx.update(agentSessions).set(set).where(eq(agentSessions.id, session.id));
+}
+
 async function applySessionBackground(
   tx: DbTx,
   machineId: string,
@@ -1052,6 +1087,12 @@ export async function applyEventInTx(
   // Background report: never creates a session; ignored once the session ended.
   if (ev.type === "session.background") {
     await applySessionBackground(tx, machineId, ev, eventTime, serverNow, scratch);
+    return;
+  }
+
+  // What the session is about: never creates a session; also kept for finished rows.
+  if (ev.type === "session.context") {
+    await applySessionContext(tx, machineId, ev);
     return;
   }
 

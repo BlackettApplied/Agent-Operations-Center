@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 pub mod background;
+pub mod context;
 pub mod claude;
 pub mod cli;
 pub mod codex;
