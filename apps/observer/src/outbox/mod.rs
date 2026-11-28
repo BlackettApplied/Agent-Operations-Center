@@ -2,7 +2,5 @@
 
 pub mod api;
 pub mod schema;
-
-pub fn emit_stub() {
-    println!("aoc emit: not implemented yet (M1)");
-}
+pub mod store;
+pub mod time;
