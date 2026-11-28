@@ -234,10 +234,12 @@ export function backgroundSummary(
   }
   const sub = items.find((i) => i.kind === "subagent");
   if (sub) parts.push(`${sub.count} subagent${sub.count === 1 ? "" : "s"}`);
-  const shell = items.find((i) => i.kind === "shell");
-  if (shell) parts.push(`${shell.count} background shell${shell.count === 1 ? "" : "s"}`);
   const busy = agents.length > 0 || sub !== undefined;
+  // Shells only matter when nothing else runs; next to agents they are noise.
+  const shell = busy ? undefined : items.find((i) => i.kind === "shell");
+  if (shell) parts.push(`${shell.count} background shell${shell.count === 1 ? "" : "s"}`);
   const starts = items
+    .filter((i) => !busy || i.kind !== "shell")
     .map((i) => i.oldestStartedAt)
     .filter((t): t is number => typeof t === "number");
   return {

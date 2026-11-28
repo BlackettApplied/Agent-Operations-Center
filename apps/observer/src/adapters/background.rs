@@ -325,6 +325,57 @@ fn agent_kind(p: &Process) -> Option<String> {
 pub struct BackgroundScanner {
     sys: System,
     last_scan: Option<Instant>,
+    last_adopt: Option<Instant>,
+}
+
+/// How often to look for running Claude sessions that no hook has reported yet.
+const ADOPT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Claude Code writes `~/.claude/sessions/<pid>.json` (`pid`, `sessionId`, `updatedAt`) for
+/// each running session. Sessions that started before this observer (or whose turn has not
+/// ended since) are adopted from there so a lead already waiting on agents shows as busy.
+/// Hook-recorded processes always win.
+fn adopt_claude_sessions(conn: &Connection, sys: &System) -> Result<(), String> {
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .filter(|_| cfg!(windows))
+        .or_else(|| std::env::var_os("HOME"))
+    else {
+        return Ok(());
+    };
+    let dir = std::path::Path::new(&home).join(".claude").join("sessions");
+    let Ok(read) = std::fs::read_dir(&dir) else { return Ok(()) };
+    for entry in read.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let (Some(pid), Some(session_id)) = (
+            v.get("pid").and_then(|p| p.as_u64()),
+            v.get("sessionId").and_then(|s| s.as_str()),
+        ) else {
+            continue;
+        };
+        if session_id.is_empty() || pid > u32::MAX as u64 {
+            continue;
+        }
+        let Some(p) = sys.process(Pid::from_u32(pid as u32)) else { continue };
+        if WRAPPERS.contains(&proc_name(p).as_str()) {
+            continue; // stale file, pid reused
+        }
+        let mut st = load_state(conn, "claude_code", session_id).unwrap_or_default();
+        if st.root_pid.is_some() {
+            continue;
+        }
+        st.root_pid = Some(pid as u32);
+        st.root_start = Some(p.start_time());
+        if st.last_event_ms == 0 {
+            st.last_event_ms = v.get("updatedAt").and_then(|u| u.as_i64()).unwrap_or(0);
+        }
+        save_state(conn, "claude_code", session_id, &st)?;
+    }
+    Ok(())
 }
 
 impl Default for BackgroundScanner {
@@ -344,6 +395,7 @@ impl BackgroundScanner {
         Self {
             sys: System::new(),
             last_scan: None,
+            last_adopt: None,
         }
     }
 
@@ -384,14 +436,23 @@ impl BackgroundScanner {
     }
 
     fn scan(&mut self, conn: &Connection) -> Result<(), String> {
+        let adopt = self.last_adopt.is_none_or(|t| t.elapsed() >= ADOPT_INTERVAL);
+        if !adopt && Self::load_entries(conn)?.is_empty() {
+            return Ok(());
+        }
+        self.sys
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        if adopt {
+            self.last_adopt = Some(Instant::now());
+            if let Err(err) = adopt_claude_sessions(conn, &self.sys) {
+                tracing::debug!(error = %err, "adopting Claude sessions failed");
+            }
+        }
         let mut entries = Self::load_entries(conn)?;
         if entries.is_empty() {
             return Ok(());
         }
         let now_ms = now_epoch_ms();
-
-        self.sys
-            .refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
 
         let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
         for (pid, p) in self.sys.processes() {
