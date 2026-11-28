@@ -60,6 +60,15 @@ import {
   runConnectivityAndAgingSweep,
 } from "./projection/engine";
 import { runtime } from "./state/runtime";
+import {
+  agentCountsFor,
+  fleetMetrics,
+  machineHistory,
+  parseRange,
+  parseTz,
+  recordSnapshotSample,
+  startMetrics,
+} from "./metrics/store";
 import { buildWallSnapshot } from "./wall/builder";
 import {
   ensureRunning as ensurePushNotifier,
@@ -394,6 +403,23 @@ app.get("/api/v1/wall", dashboardReadAuth, async (c) => {
   const seq = runtime.currentSeq() || runtime.nextSeq();
   const snapshot = await buildWallSnapshot(seq);
   return c.json(snapshot);
+});
+
+// Machine utilization history (contract: packages/protocol/src/metrics.ts).
+
+app.get("/api/v1/metrics/machines/:machineId", dashboardReadAuth, async (c) => {
+  const machineId = c.req.param("machineId");
+  const range = parseRange(c.req.query("range"));
+  if (!UUID_RE.test(machineId) || !range) {
+    return c.json({ error: "BAD_REQUEST", message: "Unknown machine or range" }, 400);
+  }
+  return c.json(await machineHistory(machineId, range, await parseTz(c.req.query("tz"))));
+});
+
+app.get("/api/v1/metrics/fleet", dashboardReadAuth, async (c) => {
+  const range = parseRange(c.req.query("range"));
+  if (!range) return c.json({ error: "BAD_REQUEST", message: "Unknown range" }, 400);
+  return c.json(await fleetMetrics(range, await parseTz(c.req.query("tz"))));
 });
 
 app.get("/api/v1/stream", dashboardReadAuth, (c) => {
@@ -892,6 +918,8 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
     );
   }
 
+  // Agent counts to pair with this snapshot's utilization sample (cached, seconds old).
+  const agents = await agentCountsFor(reg.machineId);
   const serverNow = new Date();
   await db.transaction(async (tx) => {
     await applySnapshotInTx(
@@ -901,6 +929,12 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
       body,
       serverNow,
     );
+    // In a savepoint: a metrics failure must never fail the heartbeat.
+    try {
+      await tx.transaction((sp) => recordSnapshotSample(sp, reg.machineId, body, serverNow, agents));
+    } catch (err) {
+      console.error("[aoc-server] Recording utilization sample failed:", err);
+    }
   });
 
   wallBroadcaster.notifyChange();
@@ -986,6 +1020,7 @@ await runtime.hydrateActivityFromDb().catch((err) => {
 });
 
 ensurePushNotifier();
+startMetrics();
 
 let sweeping = false;
 setInterval(async () => {

@@ -12,6 +12,8 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
+  real,
   text,
   timestamp,
   uniqueIndex,
@@ -70,6 +72,8 @@ export const machines = pgTable(
     lastStreamId: text("last_stream_id"),
     reconciledThroughSeq: bigint("reconciled_through_seq", { mode: "number" }),
     latestSnapshot: jsonb("latest_snapshot").$type<TelemetrySnapshot>(),
+    /** First utilization sample ever recorded (kept when old history is pruned). */
+    metricsSince: timestamp("metrics_since", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -349,3 +353,72 @@ export const pushSubscriptions = pgTable(
   },
   (table) => [uniqueIndex("uq_push_subscriptions_endpoint").on(table.endpoint)],
 );
+
+/**
+ * Machine utilization history: one row per machine per minute, built from the ~10 s samples
+ * (host metrics from the observer snapshot + agent counts as the wall shows them). Each row
+ * keeps sums, peaks and *counts of samples* at or above the warm/saturated thresholds, overall
+ * and while busy (1+ agent working), so shares stay exact at any chart resolution.
+ * `*_n` columns count samples where that metric was reported (older observers, no GPU).
+ */
+export const machineMetricMinutes = pgTable(
+  "machine_metric_minutes",
+  {
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    bucketAt: timestamp("bucket_at", { withTimezone: true }).notNull(),
+    samples: integer("samples").notNull().default(0),
+    busySamples: integer("busy_samples").notNull().default(0),
+    /** Busy samples that reported each resource: the denominators for busy shares. */
+    busyCpuN: integer("busy_cpu_n").notNull().default(0),
+    busyMemN: integer("busy_mem_n").notNull().default(0),
+    busyGpuN: integer("busy_gpu_n").notNull().default(0),
+    cpuN: integer("cpu_n").notNull().default(0),
+    cpuSum: real("cpu_sum").notNull().default(0),
+    cpuMax: real("cpu_max"),
+    cpuWarm: integer("cpu_warm").notNull().default(0),
+    cpuSat: integer("cpu_sat").notNull().default(0),
+    busyCpuWarm: integer("busy_cpu_warm").notNull().default(0),
+    busyCpuSat: integer("busy_cpu_sat").notNull().default(0),
+    coreMax: real("core_max"),
+    memN: integer("mem_n").notNull().default(0),
+    memPctSum: real("mem_pct_sum").notNull().default(0),
+    memPctMax: real("mem_pct_max"),
+    memSat: integer("mem_sat").notNull().default(0),
+    busyMemSat: integer("busy_mem_sat").notNull().default(0),
+    memTotalMb: integer("mem_total_mb"),
+    swapUsedMaxMb: integer("swap_used_max_mb"),
+    swapTotalMb: integer("swap_total_mb"),
+    gpuN: integer("gpu_n").notNull().default(0),
+    gpuSum: real("gpu_sum").notNull().default(0),
+    gpuMax: real("gpu_max"),
+    gpuSat: integer("gpu_sat").notNull().default(0),
+    busyGpuSat: integer("busy_gpu_sat").notNull().default(0),
+    vramPctMax: real("vram_pct_max"),
+    vramTotalMb: integer("vram_total_mb"),
+    diskFreeMinMb: bigint("disk_free_min_mb", { mode: "number" }),
+    diskFreeLastMb: bigint("disk_free_last_mb", { mode: "number" }),
+    workingSum: integer("working_sum").notNull().default(0),
+    workingMax: integer("working_max").notNull().default(0),
+    waitingSum: integer("waiting_sum").notNull().default(0),
+    waitingMax: integer("waiting_max").notNull().default(0),
+  },
+  (table) => [
+    primaryKey({ columns: [table.machineId, table.bucketAt] }),
+    index("idx_machine_metric_minutes_bucket_at").on(table.bucketAt),
+  ],
+);
+
+/**
+ * Fleet-wide agent totals per minute, from one wall snapshot per ~10 s tick, so peaks and
+ * averages are of simultaneous counts (summing per-machine peaks would overstate them).
+ */
+export const fleetMetricMinutes = pgTable("fleet_metric_minutes", {
+  bucketAt: timestamp("bucket_at", { withTimezone: true }).primaryKey(),
+  samples: integer("samples").notNull().default(0),
+  workingSum: integer("working_sum").notNull().default(0),
+  workingMax: integer("working_max").notNull().default(0),
+  waitingSum: integer("waiting_sum").notNull().default(0),
+  waitingMax: integer("waiting_max").notNull().default(0),
+});

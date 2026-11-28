@@ -464,6 +464,7 @@ impl MachineRuntime {
             mem_used_mb,
             mem_total_mb: mem_total,
             disk_free_mb: disk_free,
+            ..Default::default()
         }
     }
 }

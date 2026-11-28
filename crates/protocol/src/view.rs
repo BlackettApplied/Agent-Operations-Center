@@ -287,6 +287,21 @@ pub struct MachineMetrics {
     pub mem_total_mb: u64,
     #[ts(type = "number")]
     pub disk_free_mb: u64,
+    /// Busiest single core, whole percent. Null from observers that don't report it.
+    #[ts(type = "number | null")]
+    pub core_max_pct: Option<u8>,
+    #[ts(type = "number | null")]
+    pub swap_used_mb: Option<u64>,
+    #[ts(type = "number | null")]
+    pub swap_total_mb: Option<u64>,
+    /// Primary GPU, whole percent. Null when the machine reports no supported GPU.
+    #[ts(type = "number | null")]
+    pub gpu_pct: Option<u8>,
+    #[ts(type = "number | null")]
+    pub vram_used_mb: Option<u64>,
+    #[ts(type = "number | null")]
+    pub vram_total_mb: Option<u64>,
+    pub gpu_name: Option<String>,
     #[ts(type = "number")]
     pub at: Ts,
 }

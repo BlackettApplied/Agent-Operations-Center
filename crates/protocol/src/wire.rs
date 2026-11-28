@@ -367,7 +367,7 @@ pub struct SnapshotHeartbeat {
     pub observer_version: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct HostMetrics {
     pub cpu_pct: f32,
@@ -377,6 +377,33 @@ pub struct HostMetrics {
     pub mem_total_mb: u64,
     #[ts(type = "number")]
     pub disk_free_mb: u64,
+    /// Busiest single logical core (0-100). Global CPU hides one saturated core on a
+    /// many-core machine. Absent from older observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub core_max_pct: Option<f32>,
+    /// Swap (pagefile on Windows) in use and its size, MiB. Swap growth is the clearest
+    /// memory-pressure sign, especially on macOS. Absent from older observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub swap_used_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub swap_total_mb: Option<u64>,
+    /// Primary GPU utilization (0-100), where the machine exposes it (NVIDIA via NVML).
+    /// Absent when there is no supported GPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gpu_pct: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub vram_used_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub vram_total_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gpu_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

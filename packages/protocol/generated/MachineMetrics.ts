@@ -4,4 +4,12 @@ export type MachineMetrics = {
 /**
  * Whole-percent CPU (0–100).
  */
-cpuPct: number, memUsedMb: number, memTotalMb: number, diskFreeMb: number, at: number, };
+cpuPct: number, memUsedMb: number, memTotalMb: number, diskFreeMb: number, 
+/**
+ * Busiest single core, whole percent. Null from observers that don't report it.
+ */
+coreMaxPct: number | null, swapUsedMb: number | null, swapTotalMb: number | null, 
+/**
+ * Primary GPU, whole percent. Null when the machine reports no supported GPU.
+ */
+gpuPct: number | null, vramUsedMb: number | null, vramTotalMb: number | null, gpuName: string | null, at: number, };

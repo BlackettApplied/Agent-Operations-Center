@@ -100,6 +100,15 @@ function buildLastKnownEvidence(
   ];
 }
 
+/** Optional observer percentages: whole 0-100, or null when absent or not a number. */
+function pctOrNull(v: number | undefined): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : null;
+}
+
+function mbOrNull(v: number | undefined): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : null;
+}
+
 function projectMachineMetrics(
   snap: TelemetrySnapshot | null,
   fallbackAtMs: number,
@@ -125,6 +134,13 @@ function projectMachineMetrics(
     diskFreeMb: Number.isFinite(m.disk_free_mb)
       ? Math.max(0, Math.round(m.disk_free_mb))
       : 0,
+    coreMaxPct: pctOrNull(m.core_max_pct),
+    swapUsedMb: mbOrNull(m.swap_used_mb),
+    swapTotalMb: mbOrNull(m.swap_total_mb),
+    gpuPct: pctOrNull(m.gpu_pct),
+    vramUsedMb: mbOrNull(m.vram_used_mb),
+    vramTotalMb: mbOrNull(m.vram_total_mb),
+    gpuName: typeof m.gpu_name === "string" && m.gpu_name.trim() ? m.gpu_name.trim().slice(0, 80) : null,
     at,
   };
 }

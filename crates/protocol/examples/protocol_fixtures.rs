@@ -261,6 +261,7 @@ fn build_snapshot() -> TelemetrySnapshot {
             mem_used_mb: 18_432,
             mem_total_mb: 65_536,
             disk_free_mb: 412_000,
+            ..Default::default()
         }),
         coverage: vec![
             ProviderCoverage {

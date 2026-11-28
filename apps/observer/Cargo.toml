@@ -32,6 +32,9 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2.workspace = true
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+nvml-wrapper = "0.13"
+
 [features]
 # Minimal SQLite test-double for outbox::api so Lane D can verify end-to-end before merge.
 adapter-test-double = []
