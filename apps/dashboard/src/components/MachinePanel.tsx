@@ -1,0 +1,573 @@
+import type { Machine, MachineCoverage } from "@aoc/protocol";
+import { type FormEvent, useEffect, useState } from "react";
+import {
+  fmtAge,
+  fmtClock,
+  fmtDiskCompactMb,
+  fmtDiskMb,
+  fmtMemoryCompactPair,
+  fmtMemoryMb,
+  fmtRustdeskId,
+  isValidRustdeskId,
+  normalizeRustdeskInput,
+  OS_LABEL,
+  OS_SHORT_LABEL,
+  PROVIDER_LABEL,
+  PROVIDER_SHORT_LABEL,
+} from "../lib/format";
+import {
+  CrossIcon,
+  MachineIcon,
+  MachineOffIcon,
+  OkIcon,
+  SlidersIcon,
+  WarnIcon,
+} from "./Icons";
+import { ConnectButton, CopyRustdeskButton } from "./WallRows";
+
+export interface MachinePatch {
+  name?: string;
+  rustdeskId?: string | null;
+}
+
+function metricSeverity(pct: number): "ok" | "warn" | "high" {
+  if (pct >= 92) return "high";
+  if (pct >= 80) return "warn";
+  return "ok";
+}
+
+function CoverageChip({ cov }: { cov: MachineCoverage }) {
+  const label = PROVIDER_SHORT_LABEL[cov.provider] ?? cov.provider;
+  const hasDrops = cov.inboxDropped > 0;
+  const ok = cov.hooksInstalled && !hasDrops;
+  const statusText = !cov.hooksInstalled
+    ? "no hooks"
+    : hasDrops
+      ? `${cov.inboxDropped} drop`
+      : null;
+
+  return (
+    <span
+      className={`ms-cov${!cov.hooksInstalled ? " missing" : hasDrops ? " dropped" : " ok"}`}
+      title={
+        !cov.hooksInstalled
+          ? `${PROVIDER_LABEL[cov.provider]}: hooks not installed`
+          : hasDrops
+            ? `${PROVIDER_LABEL[cov.provider]}: hooks installed, ${cov.inboxDropped} inbox events dropped`
+            : `${PROVIDER_LABEL[cov.provider]}: hooks installed`
+      }
+    >
+      {ok ? <OkIcon /> : <WarnIcon />}
+      <span>{label}</span>
+      {statusText && <em>{statusText}</em>}
+    </span>
+  );
+}
+
+export function MachineStrip({
+  machines,
+  boardNow,
+  selectedMachineId,
+  onSelectMachine,
+}: {
+  machines: Machine[];
+  boardNow: number;
+  selectedMachineId: string | null;
+  onSelectMachine: (machineId: string) => void;
+}) {
+  if (machines.length === 0) return null;
+
+  const onlineCount = machines.filter((m) => m.connectivity === "online").length;
+
+  return (
+    <section className="machine-strip" aria-label="Fleet machines">
+      <div className="ms-head">
+        <span className="ms-title">
+          <MachineIcon />
+          <span>Machines</span>
+          <span className="ms-count">
+            {onlineCount === machines.length
+              ? `${machines.length}`
+              : `${onlineCount}/${machines.length}`}
+          </span>
+        </span>
+      </div>
+      <div className="ms-list">
+        {machines.map((m) => {
+          const isOnline = m.connectivity === "online";
+          const isSelected = selectedMachineId === m.machineId;
+          const mtr = m.metrics;
+          const memPct =
+            mtr && mtr.memTotalMb > 0 ? Math.round((mtr.memUsedMb / mtr.memTotalMb) * 100) : null;
+
+          return (
+            <div
+              key={m.machineId}
+              className={`ms-card${!isOnline ? " bad" : ""}${isSelected ? " selected" : ""}`}
+            >
+              <button
+                type="button"
+                className="ms-open"
+                onClick={() => onSelectMachine(m.machineId)}
+                aria-label={`Inspect and configure ${m.name}`}
+              >
+                <div className="ms-top">
+                  <span className={`ms-dot ${m.connectivity}`} aria-hidden="true" />
+                  <span className="ms-name">{m.name}</span>
+                  <span className="ms-os">{OS_SHORT_LABEL[m.os] ?? m.os}</span>
+                  {m.observerVersion && <span className="ms-ver">v{m.observerVersion}</span>}
+                </div>
+
+                <div className="ms-stats">
+                  {mtr ? (
+                    <>
+                      <span className={`ms-stat ${metricSeverity(mtr.cpuPct)}`}>
+                        CPU <b>{mtr.cpuPct}%</b>
+                      </span>
+                      <span className="sepdot">·</span>
+                      <span className={`ms-stat ${memPct !== null ? metricSeverity(memPct) : "ok"}`}>
+                        RAM <b>{fmtMemoryCompactPair(mtr.memUsedMb, mtr.memTotalMb)}</b>
+                      </span>
+                      <span className="sepdot">·</span>
+                      <span className="ms-stat">
+                        <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b> free
+                      </span>
+                    </>
+                  ) : (
+                    <span className="ms-stat muted">
+                      {isOnline
+                        ? `heartbeat ${fmtAge((boardNow - m.lastHeartbeatAt) / 1000)} ago · no metrics`
+                        : `${m.connectivity} ${fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}`}
+                    </span>
+                  )}
+                </div>
+
+                {m.coverage.length > 0 && (
+                  <div className="ms-covs">
+                    {m.coverage.map((cov) => (
+                      <CoverageChip key={cov.provider} cov={cov} />
+                    ))}
+                  </div>
+                )}
+              </button>
+
+              <div className="ms-actions">
+                {isValidRustdeskId(m.rustdeskId) ? (
+                  <>
+                    <ConnectButton machine={m} kind="mini" />
+                    <CopyRustdeskButton machine={m} compact />
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="ms-edit-hint"
+                    onClick={() => onSelectMachine(m.machineId)}
+                    title={`Configure ${m.name} display name or RustDesk ID`}
+                  >
+                    <SlidersIcon />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export interface MachinePanelProps {
+  machines: Machine[];
+  selectedMachineId: string;
+  boardNow: number;
+  fixtureMode: boolean;
+  onSelectMachine: (machineId: string) => void;
+  onClose: () => void;
+  onMachinePatched: (machineId: string, patch: MachinePatch) => void;
+  onUnauthorized: () => void;
+}
+
+export function MachinePanel({
+  machines,
+  selectedMachineId,
+  boardNow,
+  fixtureMode,
+  onSelectMachine,
+  onClose,
+  onMachinePatched,
+  onUnauthorized,
+}: MachinePanelProps) {
+  const machine = machines.find((m) => m.machineId === selectedMachineId) ?? machines[0] ?? null;
+
+  const [nameInput, setNameInput] = useState(machine?.name ?? "");
+  const [rustdeskInput, setRustdeskInput] = useState(
+    machine?.rustdeskId ? fmtRustdeskId(machine.rustdeskId) : "",
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  // Sync form fields when switching selected machine or when server updates values
+  useEffect(() => {
+    if (!machine) return;
+    setNameInput(machine.name);
+    setRustdeskInput(machine.rustdeskId ? fmtRustdeskId(machine.rustdeskId) : "");
+  }, [machine?.machineId, machine?.name, machine?.rustdeskId]);
+
+  // Clear status banners only when switching to a different machine
+  useEffect(() => {
+    setError(null);
+    setSavedNotice(null);
+  }, [machine?.machineId]);
+
+  // Close on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  if (!machine) return null;
+
+  const trimmedName = nameInput.trim();
+  const normalizedRd = normalizeRustdeskInput(rustdeskInput);
+  const nextRdValue = normalizedRd === "" ? null : normalizedRd;
+  const isDirty = trimmedName !== machine.name || nextRdValue !== machine.rustdeskId;
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setError(null);
+    setSavedNotice(null);
+
+    if (trimmedName.length === 0 || trimmedName.length > 64) {
+      setError("Display name must be 1 to 64 characters.");
+      return;
+    }
+
+    if (nextRdValue !== null && !/^\d{1,32}$/.test(nextRdValue)) {
+      setError("RustDesk ID must contain digits only (spaces are stripped automatically).");
+      return;
+    }
+
+    setSaving(true);
+
+    if (fixtureMode) {
+      onMachinePatched(machine.machineId, {
+        name: trimmedName,
+        rustdeskId: nextRdValue,
+      });
+      setSaving(false);
+      setSavedNotice("Saved (fixture preview)");
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/v1/admin/machines/${encodeURIComponent(machine.machineId)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: trimmedName,
+          rustdeskId: nextRdValue,
+        }),
+      });
+
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+
+      if (!res.ok) {
+        let msg = `Could not save machine settings (${res.status}).`;
+        try {
+          const body = (await res.json()) as { message?: string; error?: string };
+          if (body.message) msg = body.message;
+          else if (body.error) msg = body.error;
+        } catch {
+          // non-JSON response
+        }
+        setError(msg);
+        return;
+      }
+
+      const updated = (await res.json()) as { name?: string; rustdeskId?: string | null };
+      onMachinePatched(machine.machineId, {
+        name: updated.name ?? trimmedName,
+        rustdeskId: updated.rustdeskId !== undefined ? updated.rustdeskId : nextRdValue,
+      });
+      setSavedNotice("Saved");
+    } catch {
+      setError("Network error communicating with the server.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const mtr = machine.metrics;
+  const memPct =
+    mtr && mtr.memTotalMb > 0 ? Math.min(100, Math.round((mtr.memUsedMb / mtr.memTotalMb) * 100)) : 0;
+
+  return (
+    <div
+      className="mp-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Machine details: ${machine.name}`}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside className="mp-drawer">
+        <header className="mp-head">
+          <div className="mp-head-title">
+            <MachineIcon />
+            <h2>Machines</h2>
+            <span className="mp-count">{machines.length}</span>
+          </div>
+          <button
+            type="button"
+            className="mp-close"
+            onClick={onClose}
+            aria-label="Close machine panel"
+            title="Close (Esc)"
+          >
+            <CrossIcon />
+          </button>
+        </header>
+
+        <nav className="mp-tabs" aria-label="Select machine">
+          {machines.map((m) => (
+            <button
+              key={m.machineId}
+              type="button"
+              className={`mp-tab${m.machineId === machine.machineId ? " active" : ""}${m.connectivity !== "online" ? " bad" : ""}`}
+              onClick={() => onSelectMachine(m.machineId)}
+              aria-pressed={m.machineId === machine.machineId}
+            >
+              <span className={`ms-dot ${m.connectivity}`} aria-hidden="true" />
+              <span>{m.name}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="mp-body">
+          {/* Identity & connectivity */}
+          <section className="mp-section mp-identity">
+            <div className="mp-id-row">
+              <h3>{machine.name}</h3>
+              <span className={`mp-conn ${machine.connectivity}`}>
+                {machine.connectivity === "online" ? <OkIcon /> : <MachineOffIcon />}
+                {machine.connectivity}
+              </span>
+            </div>
+            <div className="mp-meta-line">
+              <span>{OS_LABEL[machine.os] ?? machine.os}</span>
+              <span className="sepdot">·</span>
+              <span>
+                {`${machine.sessionCount} active ${machine.sessionCount === 1 ? "session" : "sessions"}`}
+              </span>
+              <span className="sepdot">·</span>
+              <span>
+                {`heartbeat ${fmtAge((boardNow - machine.lastHeartbeatAt) / 1000)} ago (${fmtClock(machine.lastHeartbeatAt)})`}
+              </span>
+            </div>
+            <div className="mp-meta-line">
+              <span>
+                observer <b>{machine.observerVersion ? `v${machine.observerVersion}` : "unknown"}</b>
+              </span>
+              <span className="sepdot">·</span>
+              <span className="mp-id-code" title={machine.machineId}>
+                id {machine.machineId}
+              </span>
+            </div>
+          </section>
+
+          {/* RustDesk quick actions */}
+          <section className="mp-section">
+            <h4 className="mp-sec-title">RustDesk</h4>
+            {isValidRustdeskId(machine.rustdeskId) ? (
+              <div className="mp-rd-actions">
+                <ConnectButton machine={machine} kind="panel" />
+                <CopyRustdeskButton machine={machine} />
+              </div>
+            ) : (
+              <p className="mp-empty">
+                No RustDesk ID configured. Set one below to enable one-click Connect on the wall.
+              </p>
+            )}
+          </section>
+
+          {/* Host metrics */}
+          <section className="mp-section">
+            <div className="mp-sec-head">
+              <h4 className="mp-sec-title">Host metrics</h4>
+              {mtr && (
+                <span className="mp-sec-sub">
+                  {`sampled ${fmtAge((boardNow - mtr.at) / 1000)} ago`}
+                </span>
+              )}
+            </div>
+
+            {mtr ? (
+              <div className="mp-metrics-grid">
+                <div className="mp-metric">
+                  <div className="mp-metric-top">
+                    <span className="mp-metric-lbl">CPU</span>
+                    <b className={`mp-metric-val ${metricSeverity(mtr.cpuPct)}`}>{mtr.cpuPct}%</b>
+                  </div>
+                  <div className="mp-bar">
+                    <i
+                      className={metricSeverity(mtr.cpuPct)}
+                      style={{ width: `${Math.min(100, Math.max(0, mtr.cpuPct))}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="mp-metric">
+                  <div className="mp-metric-top">
+                    <span className="mp-metric-lbl">RAM</span>
+                    <b className={`mp-metric-val ${metricSeverity(memPct)}`}>
+                      {fmtMemoryMb(mtr.memUsedMb)} / {fmtMemoryMb(mtr.memTotalMb)}
+                    </b>
+                  </div>
+                  <div className="mp-bar">
+                    <i className={metricSeverity(memPct)} style={{ width: `${memPct}%` }} />
+                  </div>
+                  <span className="mp-metric-note">{memPct}% used</span>
+                </div>
+
+                <div className="mp-metric">
+                  <div className="mp-metric-top">
+                    <span className="mp-metric-lbl">Disk free</span>
+                    <b className="mp-metric-val">{fmtDiskMb(mtr.diskFreeMb)}</b>
+                  </div>
+                  <span className="mp-metric-note">data-dir volume</span>
+                </div>
+              </div>
+            ) : (
+              <p className="mp-empty">No host metrics reported yet.</p>
+            )}
+          </section>
+
+          {/* Provider hook coverage */}
+          <section className="mp-section">
+            <h4 className="mp-sec-title">Hook coverage</h4>
+            {machine.coverage.length > 0 ? (
+              <div className="mp-cov-list">
+                {machine.coverage.map((cov) => {
+                  const hasDrops = cov.inboxDropped > 0;
+                  return (
+                    <div key={cov.provider} className="mp-cov-row">
+                      <div className="mp-cov-prov">
+                        <b>{PROVIDER_LABEL[cov.provider] ?? cov.provider}</b>
+                        <span
+                          className={`mp-cov-badge ${cov.hooksInstalled ? "installed" : "missing"}`}
+                        >
+                          {cov.hooksInstalled ? <OkIcon /> : <WarnIcon />}
+                          {cov.hooksInstalled ? "Installed" : "Not installed"}
+                        </span>
+                      </div>
+                      <div className="mp-cov-meta">
+                        <span>
+                          {cov.lastEventAt !== null
+                            ? `last event ${fmtAge((boardNow - cov.lastEventAt) / 1000)} ago`
+                            : "no events yet"}
+                        </span>
+                        <span className="sepdot">·</span>
+                        <span className={hasDrops ? "mp-drops-warn" : undefined}>
+                          {hasDrops ? `${cov.inboxDropped} dropped` : "0 drops"}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mp-empty">No per-provider hook coverage reported yet.</p>
+            )}
+          </section>
+
+          {/* Machine settings form */}
+          <section className="mp-section mp-form-sec">
+            <h4 className="mp-sec-title">
+              <SlidersIcon />
+              <span>Machine settings</span>
+            </h4>
+            <form className="mp-form" onSubmit={handleSubmit} noValidate>
+              <label className="mp-field" htmlFor="mp-machine-name">
+                <span>Display name</span>
+                <input
+                  id="mp-machine-name"
+                  type="text"
+                  maxLength={64}
+                  value={nameInput}
+                  onChange={(e) => {
+                    setNameInput(e.target.value);
+                    setError(null);
+                    setSavedNotice(null);
+                  }}
+                  disabled={saving}
+                  placeholder="e.g. workstation"
+                />
+              </label>
+
+              <label className="mp-field" htmlFor="mp-rustdesk-id">
+                <span>RustDesk ID</span>
+                <input
+                  id="mp-rustdesk-id"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={40}
+                  value={rustdeskInput}
+                  onChange={(e) => {
+                    setRustdeskInput(e.target.value);
+                    setError(null);
+                    setSavedNotice(null);
+                  }}
+                  disabled={saving}
+                  placeholder="Digits only, e.g. 100 200 301 (blank clears)"
+                />
+              </label>
+
+              {error && (
+                <p className="mp-form-err" role="alert">
+                  {error}
+                </p>
+              )}
+
+              {savedNotice && (
+                <p className="mp-form-ok" role="status">
+                  <OkIcon />
+                  <span>{savedNotice}</span>
+                </p>
+              )}
+
+              <div className="mp-form-actions">
+                <button type="submit" className="mp-save" disabled={saving || !isDirty}>
+                  {saving ? "Saving…" : "Save changes"}
+                </button>
+                {isDirty && (
+                  <button
+                    type="button"
+                    className="mp-reset"
+                    disabled={saving}
+                    onClick={() => {
+                      setNameInput(machine.name);
+                      setRustdeskInput(machine.rustdeskId ? fmtRustdeskId(machine.rustdeskId) : "");
+                      setError(null);
+                      setSavedNotice(null);
+                    }}
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </form>
+          </section>
+        </div>
+      </aside>
+    </div>
+  );
+}

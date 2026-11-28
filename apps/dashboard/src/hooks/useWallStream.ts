@@ -1,5 +1,5 @@
 import type { SseHeartbeat, WallSnapshot } from "@aoc/protocol";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createFixtureBundle, type WallFixtureName } from "../fixtures/wallFixtures";
 
 const STREAM_DROP_MS = 5_000;
@@ -8,6 +8,11 @@ const STREAM_URL = "/api/v1/stream";
 const AUTH_ME_URL = "/api/v1/auth/me";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting";
+
+export interface MachineLocalPatch {
+  name?: string;
+  rustdeskId?: string | null;
+}
 
 export interface WallStreamState {
   snapshot: WallSnapshot | null;
@@ -27,6 +32,8 @@ export interface WallStreamState {
   boardNow: number;
   /** Server clock offset (serverTime - clientNow). */
   serverOffsetMs: number;
+  /** Applies an immediate local update to a machine (fixture edits + live optimistic PATCH). */
+  patchMachine: (machineId: string, patch: MachineLocalPatch) => void;
 }
 
 interface InternalLiveState {
@@ -268,6 +275,43 @@ export function useWallStream(
     };
   }, [fixture, enabled]);
 
+  const patchMachine = useCallback(
+    (machineId: string, patch: MachineLocalPatch) => {
+      const applyPatch = (snap: WallSnapshot): WallSnapshot => ({
+        ...snap,
+        machines: snap.machines.map((m) =>
+          m.machineId === machineId
+            ? {
+                ...m,
+                ...(patch.name !== undefined ? { name: patch.name } : {}),
+                ...(patch.rustdeskId !== undefined ? { rustdeskId: patch.rustdeskId } : {}),
+              }
+            : m,
+        ),
+      });
+
+      if (fixture) {
+        setFixtureState((prev) =>
+          prev
+            ? {
+                ...prev,
+                bundle: {
+                  ...prev.bundle,
+                  snapshot: applyPatch(prev.bundle.snapshot),
+                },
+              }
+            : prev,
+        );
+        return;
+      }
+
+      setLive((prev) =>
+        prev.snapshot ? { ...prev, snapshot: applyPatch(prev.snapshot) } : prev,
+      );
+    },
+    [fixture],
+  );
+
   if (fixture) {
     const active =
       fixtureState && fixtureState.name === fixture
@@ -286,6 +330,7 @@ export function useWallStream(
       clientNow,
       boardNow,
       serverOffsetMs: 0,
+      patchMachine,
     };
   }
 
@@ -306,5 +351,6 @@ export function useWallStream(
     clientNow,
     boardNow,
     serverOffsetMs: live.serverOffsetMs,
+    patchMachine,
   };
 }

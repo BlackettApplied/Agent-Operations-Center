@@ -9,21 +9,38 @@ import type {
   WallSnapshot,
 } from "@aoc/protocol";
 
-export type WallFixtureName = "calm" | "attention" | "dropped" | "missing" | "overflow";
+export type WallFixtureName =
+  | "calm"
+  | "attention"
+  | "headless"
+  | "machines"
+  | "rustdesk"
+  | "phone"
+  | "dropped"
+  | "missing"
+  | "overflow";
 export type FixtureName = WallFixtureName | "pending" | "login";
 
 export const DEMO_FIXTURES: ReadonlyArray<{ id: FixtureName; keyNum: string; label: string }> = [
   { id: "calm", keyNum: "1", label: "Calm" },
   { id: "attention", keyNum: "2", label: "Attention" },
-  { id: "dropped", keyNum: "3", label: "Dropped" },
-  { id: "missing", keyNum: "4", label: "Missing" },
-  { id: "pending", keyNum: "5", label: "Pending" },
+  { id: "headless", keyNum: "3", label: "Headless" },
+  { id: "machines", keyNum: "4", label: "Machines" },
+  { id: "rustdesk", keyNum: "5", label: "RustDesk" },
+  { id: "phone", keyNum: "6", label: "Phone" },
+  { id: "missing", keyNum: "7", label: "Missing" },
+  { id: "dropped", keyNum: "8", label: "Dropped" },
+  { id: "pending", keyNum: "9", label: "Pending" },
 ];
 
 export function isWallFixture(name: FixtureName | null): name is WallFixtureName {
   return (
     name === "calm" ||
     name === "attention" ||
+    name === "headless" ||
+    name === "machines" ||
+    name === "rustdesk" ||
+    name === "phone" ||
     name === "dropped" ||
     name === "missing" ||
     name === "overflow"
@@ -35,6 +52,10 @@ export function parseFixtureParam(search: string): FixtureName | null {
   if (
     raw === "calm" ||
     raw === "attention" ||
+    raw === "headless" ||
+    raw === "machines" ||
+    raw === "rustdesk" ||
+    raw === "phone" ||
     raw === "dropped" ||
     raw === "missing" ||
     raw === "overflow" ||
@@ -92,9 +113,28 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200301",
       sessionCount: 2,
-      metrics: null,
-      coverage: [],
-      observerVersion: null,
+      metrics: {
+        cpuPct: 48,
+        memUsedMb: 28_672,
+        memTotalMb: 65_536,
+        diskFreeMb: 219_136,
+        at: ago(4),
+      },
+      coverage: [
+        {
+          provider: "claude_code",
+          hooksInstalled: true,
+          lastEventAt: ago(4),
+          inboxDropped: 0,
+        },
+        {
+          provider: "codex",
+          hooksInstalled: true,
+          lastEventAt: ago(11),
+          inboxDropped: 0,
+        },
+      ],
+      observerVersion: "0.2.0",
     },
     {
       machineId: "m-rip",
@@ -104,9 +144,28 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(4),
       rustdeskId: "100200302",
       sessionCount: 2,
-      metrics: null,
-      coverage: [],
-      observerVersion: null,
+      metrics: {
+        cpuPct: 31,
+        memUsedMb: 36_864,
+        memTotalMb: 131_072,
+        diskFreeMb: 962_560,
+        at: ago(6),
+      },
+      coverage: [
+        {
+          provider: "claude_code",
+          hooksInstalled: true,
+          lastEventAt: ago(12 * 60 + 8),
+          inboxDropped: 0,
+        },
+        {
+          provider: "codex",
+          hooksInstalled: false,
+          lastEventAt: null,
+          inboxDropped: 0,
+        },
+      ],
+      observerVersion: "0.2.0",
     },
     {
       machineId: "m-mbp",
@@ -116,9 +175,28 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(1),
       rustdeskId: "100200303",
       sessionCount: 1,
-      metrics: null,
-      coverage: [],
-      observerVersion: null,
+      metrics: {
+        cpuPct: 22,
+        memUsedMb: 18_432,
+        memTotalMb: 36_864,
+        diskFreeMb: 147_456,
+        at: ago(3),
+      },
+      coverage: [
+        {
+          provider: "claude_code",
+          hooksInstalled: true,
+          lastEventAt: ago(6),
+          inboxDropped: 0,
+        },
+        {
+          provider: "codex",
+          hooksInstalled: true,
+          lastEventAt: ago(420),
+          inboxDropped: 0,
+        },
+      ],
+      observerVersion: "0.2.0",
     },
     {
       machineId: "m-mini",
@@ -128,9 +206,28 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(3),
       rustdeskId: "100200304",
       sessionCount: 1,
-      metrics: null,
-      coverage: [],
-      observerVersion: null,
+      metrics: {
+        cpuPct: 64,
+        memUsedMb: 21_504,
+        memTotalMb: 32_768,
+        diskFreeMb: 114_688,
+        at: ago(5),
+      },
+      coverage: [
+        {
+          provider: "claude_code",
+          hooksInstalled: true,
+          lastEventAt: ago(95),
+          inboxDropped: 0,
+        },
+        {
+          provider: "codex",
+          hooksInstalled: true,
+          lastEventAt: ago(2),
+          inboxDropped: 0,
+        },
+      ],
+      observerVersion: "0.2.0",
     },
     {
       machineId: "m-air",
@@ -140,9 +237,28 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200305",
       sessionCount: 2,
-      metrics: null,
-      coverage: [],
-      observerVersion: null,
+      metrics: {
+        cpuPct: 14,
+        memUsedMb: 10_240,
+        memTotalMb: 24_576,
+        diskFreeMb: 90_112,
+        at: ago(4),
+      },
+      coverage: [
+        {
+          provider: "claude_code",
+          hooksInstalled: true,
+          lastEventAt: ago(1),
+          inboxDropped: 0,
+        },
+        {
+          provider: "codex",
+          hooksInstalled: true,
+          lastEventAt: ago(14 * 60),
+          inboxDropped: 0,
+        },
+      ],
+      observerVersion: "0.2.0",
     },
   ];
 }
@@ -173,7 +289,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "vscode",
       endedAt: null,
     },
     {
@@ -199,7 +315,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "cli",
       endedAt: null,
     },
     {
@@ -232,7 +348,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "cli",
       endedAt: null,
     },
     {
@@ -259,7 +375,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "none",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "desktop",
       endedAt: null,
     },
     {
@@ -285,14 +401,14 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "desktop",
       endedAt: null,
     },
     {
       sessionId: "s-aoc",
       provider: "claude_code",
       project: "Agent Operations Center",
-      branch: "m1-wall",
+      branch: "m2-fleet",
       machineId: "m-mbp",
       state: "working",
       stateSince: ago(9 * 60),
@@ -311,7 +427,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "vscode",
       endedAt: null,
     },
     {
@@ -334,7 +450,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "cli",
       endedAt: null,
     },
     {
@@ -357,7 +473,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       coverage: "full",
       activityLabel: null,
       attended: true,
-      hostApp: null,
+      hostApp: "cli",
       endedAt: null,
     },
   ];
@@ -739,6 +855,619 @@ function buildOverflow(now: number): WallSnapshot {
   };
 }
 
+function buildHeadless(now: number): WallSnapshot {
+  const ago = (s: number) => now - s * 1000;
+  const tr = makeTraces();
+  const machines = baseMachines(ago);
+
+  // Active interactive + active headless + 2 recently finished headless runs (excluded from header counts)
+  const sessions: SessionRow[] = [
+    {
+      sessionId: "s-foliage",
+      provider: "claude_code",
+      project: "Foliage engine",
+      branch: "feat/instance-culling",
+      machineId: "m-desk",
+      state: "needs_you",
+      stateSince: ago(85),
+      turnStartedAt: ago(11 * 60),
+      lastEventAt: ago(85),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("last_agent_event", "Last agent event", ago(85))],
+      subagentsActive: 1,
+      facts: [],
+      activity: tr.foliage,
+      coverage: "full",
+      activityLabel: null,
+      attended: true,
+      hostApp: "vscode",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-codex-app",
+      provider: "codex",
+      project: "Metal rendering",
+      branch: "metal4-port",
+      machineId: "m-rip",
+      state: "your_move",
+      stateSince: ago(6 * 60 + 12),
+      turnStartedAt: null,
+      lastEventAt: ago(6 * 60 + 12),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("turn_ran", "turn ran 14m")],
+      subagentsActive: 0,
+      facts: [],
+      activity: tr.metal,
+      coverage: "full",
+      activityLabel: null,
+      attended: true,
+      hostApp: "desktop",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-nightly-eval",
+      provider: "claude_code",
+      project: "Nightly bake",
+      branch: "ci/shader-sweep",
+      machineId: "m-desk",
+      state: "working",
+      stateSince: ago(9 * 60),
+      turnStartedAt: ago(9 * 60),
+      lastEventAt: ago(5),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [
+        ev("last_agent_event", "Last agent event", ago(5)),
+        ev("tool_running", "Bash running", ago(42), "duration"),
+      ],
+      subagentsActive: 0,
+      facts: [],
+      activity: tr.water,
+      coverage: "full",
+      activityLabel: null,
+      attended: false,
+      hostApp: "cli",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-codex-exec-live",
+      provider: "codex",
+      project: "Physics soak suite",
+      branch: "fix/cloth-nan",
+      machineId: "m-mini",
+      state: "working",
+      stateSince: ago(4 * 60),
+      turnStartedAt: ago(4 * 60),
+      lastEventAt: ago(2),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("last_agent_event", "Last agent event", ago(2))],
+      subagentsActive: 2,
+      facts: [],
+      activity: tr.aoc,
+      coverage: "full",
+      activityLabel: null,
+      attended: false,
+      hostApp: "cli",
+      endedAt: null,
+    },
+    // Finished headless runs: remain visible dimmed for 10 min, excluded from header counts
+    {
+      sessionId: "s-fin-1",
+      provider: "claude_code",
+      project: "Asset LOD generator",
+      branch: "auto/lod-pass-42",
+      machineId: "m-desk",
+      state: "finished",
+      stateSince: ago(3 * 60 + 20),
+      turnStartedAt: null,
+      lastEventAt: ago(3 * 60 + 20),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("session_ended", "exited cleanly after 6m")],
+      subagentsActive: 0,
+      facts: [],
+      activity: null,
+      coverage: "full",
+      activityLabel: null,
+      attended: false,
+      hostApp: "cli",
+      endedAt: ago(3 * 60 + 20),
+    },
+    {
+      sessionId: "s-fin-2",
+      provider: "codex",
+      project: "Protocol codegen check",
+      branch: "m2/b-dashboard",
+      machineId: "m-air",
+      state: "finished",
+      stateSince: ago(7 * 60 + 45),
+      turnStartedAt: null,
+      lastEventAt: ago(7 * 60 + 45),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("session_ended", "codex exec exited")],
+      subagentsActive: 0,
+      facts: [],
+      activity: null,
+      coverage: "full",
+      activityLabel: null,
+      attended: false,
+      hostApp: "cli",
+      endedAt: ago(7 * 60 + 45),
+    },
+  ];
+
+  const attention: AttentionItem[] = [
+    {
+      id: "c-headless-perm",
+      tier: "needs_you",
+      kind: "permission",
+      title: "Approve Bash",
+      detail: null,
+      toolName: "Bash",
+      sessionId: "s-foliage",
+      project: "Foliage engine",
+      provider: "claude_code",
+      branch: "feat/instance-culling",
+      machineId: "m-desk",
+      since: ago(85),
+      confidence: "confirmed",
+      sourceLabel: "permission hook",
+      evidence: [ev("turn_running", "turn running", ago(11 * 60), "duration")],
+      clearsOn: null,
+      status: "open",
+      freshness: "live",
+      acknowledgedAt: null,
+      alsoOpen: 0,
+    },
+    {
+      id: "c-headless-ym",
+      tier: "your_move",
+      kind: "turn_done",
+      title: "Turn finished",
+      detail: null,
+      toolName: null,
+      sessionId: "s-codex-app",
+      project: "Metal rendering",
+      provider: "codex",
+      branch: "metal4-port",
+      machineId: "m-rip",
+      since: ago(6 * 60 + 12),
+      confidence: "confirmed",
+      sourceLabel: "turn-end hook",
+      evidence: [ev("turn_ran", "turn ran 14m")],
+      clearsOn: null,
+      status: "open",
+      freshness: "live",
+      acknowledgedAt: null,
+      alsoOpen: 0,
+    },
+  ];
+
+  // Signal re-homed to machine scope when headless Asset LOD generator ended
+  const machineAttention: MachineAttentionItem[] = [
+    {
+      id: "mc-rehomed-1",
+      machineId: "m-desk",
+      kind: "review",
+      title: "Review requested",
+      detail: "Asset LOD generator finished — inspect 14 regenerated meshes before commit",
+      since: ago(3 * 60 + 20),
+      confidence: "confirmed",
+      sourceLabel: "aoc signal (re-homed)",
+      clearsOn: "clears on `aoc signal --clear`",
+      status: "open",
+      freshness: "live",
+    },
+  ];
+
+  return {
+    serverTime: now,
+    streamId: "st_fixture_headless",
+    seq: 4920,
+    header: {
+      sessionCount: 4, // Finished headless sessions excluded per protocol §10
+      waitingCount: 2,
+      needsYouCount: 1,
+      yourMoveCount: 1,
+      longestWaitSince: ago(6 * 60 + 12),
+      workingCount: 2,
+      longestTurnSince: ago(9 * 60),
+      lastKnownCount: 0,
+      unobservedCount: 0,
+      machinesTotal: 5,
+      machinesMissing: 0,
+      missingMachineIds: [],
+      idleCount: 0,
+      coverageObserved: 4,
+      coverageTotal: 4,
+      pendingEnrollmentCount: 0,
+    },
+    attention,
+    sessions,
+    machines,
+    coverage: [],
+    machineAttention,
+  };
+}
+
+function buildMachines(now: number): WallSnapshot {
+  const ago = (s: number) => now - s * 1000;
+  const base = buildCalm(now);
+  const machines: Machine[] = [
+    {
+      machineId: "m-desk",
+      name: "workstation",
+      os: "windows",
+      connectivity: "online",
+      lastHeartbeatAt: ago(2),
+      rustdeskId: "100200301",
+      sessionCount: 2,
+      metrics: {
+        cpuPct: 78,
+        memUsedMb: 42_188,
+        memTotalMb: 65_536,
+        diskFreeMb: 188_416,
+        at: ago(3),
+      },
+      coverage: [
+        { provider: "claude_code", hooksInstalled: true, lastEventAt: ago(4), inboxDropped: 0 },
+        { provider: "codex", hooksInstalled: true, lastEventAt: ago(11), inboxDropped: 0 },
+      ],
+      observerVersion: "0.2.0",
+    },
+    {
+      machineId: "m-rip",
+      name: "buildbox",
+      os: "windows",
+      connectivity: "online",
+      lastHeartbeatAt: ago(5),
+      rustdeskId: "100200302",
+      sessionCount: 2,
+      metrics: {
+        cpuPct: 24,
+        memUsedMb: 20_275,
+        memTotalMb: 131_072,
+        diskFreeMb: 1_258_291,
+        at: ago(5),
+      },
+      coverage: [
+        { provider: "claude_code", hooksInstalled: true, lastEventAt: ago(19), inboxDropped: 0 },
+        { provider: "codex", hooksInstalled: true, lastEventAt: ago(120), inboxDropped: 4 },
+      ],
+      observerVersion: "0.2.0",
+    },
+    {
+      machineId: "m-mini",
+      name: "mini",
+      os: "macos",
+      connectivity: "online",
+      lastHeartbeatAt: ago(3),
+      rustdeskId: "100200304",
+      sessionCount: 1,
+      metrics: {
+        cpuPct: 91,
+        memUsedMb: 27_648,
+        memTotalMb: 32_768,
+        diskFreeMb: 46_080,
+        at: ago(3),
+      },
+      coverage: [
+        { provider: "claude_code", hooksInstalled: true, lastEventAt: ago(32), inboxDropped: 0 },
+        { provider: "codex", hooksInstalled: true, lastEventAt: ago(2), inboxDropped: 0 },
+      ],
+      observerVersion: "0.2.0",
+    },
+    {
+      machineId: "m-air",
+      name: "air",
+      os: "macos",
+      connectivity: "online",
+      lastHeartbeatAt: ago(4),
+      rustdeskId: null, // Intentionally unset to exercise empty RustDesk state + edit form
+      sessionCount: 2,
+      metrics: {
+        cpuPct: 12,
+        memUsedMb: 9_625,
+        memTotalMb: 24_576,
+        diskFreeMb: 90_112,
+        at: ago(4),
+      },
+      coverage: [
+        { provider: "claude_code", hooksInstalled: true, lastEventAt: ago(8), inboxDropped: 0 },
+        { provider: "codex", hooksInstalled: false, lastEventAt: null, inboxDropped: 0 },
+      ],
+      observerVersion: "0.2.0",
+    },
+    {
+      machineId: "m-mbp",
+      name: "MacBook Pro",
+      os: "macos",
+      connectivity: "online",
+      lastHeartbeatAt: ago(1),
+      rustdeskId: "100200303",
+      sessionCount: 1,
+      // M1 observer placeholder state: metrics null, coverage empty
+      metrics: null,
+      coverage: [],
+      observerVersion: "0.1.0",
+    },
+  ];
+
+  return {
+    ...base,
+    streamId: "st_fixture_machines",
+    seq: 4950,
+    machines,
+  };
+}
+
+function buildRustdesk(now: number): WallSnapshot {
+  const ago = (s: number) => now - s * 1000;
+  const attn = buildAttention(now);
+  // Make m-air have no RustDesk ID so rows on air verify hidden Connect/Copy fallback,
+  // while workstation, buildbox, mini, MacBook Pro show Connect + Copy ID everywhere.
+  const machines = attn.machines.map((m) =>
+    m.machineId === "m-air" ? { ...m, rustdeskId: null } : m,
+  );
+  return {
+    ...attn,
+    streamId: "st_fixture_rustdesk",
+    seq: 4960,
+    machines,
+  };
+}
+
+function buildPhone(now: number): WallSnapshot {
+  const ago = (s: number) => now - s * 1000;
+  const tr = makeTraces();
+  const machines = baseMachines(ago);
+
+  const sessions: SessionRow[] = [
+    {
+      sessionId: "s-foliage",
+      provider: "claude_code",
+      project: "Foliage engine",
+      branch: "feat/instance-culling",
+      machineId: "m-desk",
+      state: "needs_you",
+      stateSince: ago(2 * 60 + 18),
+      turnStartedAt: ago(19 * 60),
+      lastEventAt: ago(2 * 60 + 18),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("turn_running", "turn running", ago(19 * 60), "duration")],
+      subagentsActive: 2,
+      facts: [],
+      activity: tr.foliage,
+      coverage: "full",
+      activityLabel: null,
+      attended: true,
+      hostApp: "vscode",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-metal",
+      provider: "codex",
+      project: "Metal rendering",
+      branch: "metal4-port",
+      machineId: "m-mini",
+      state: "needs_you",
+      stateSince: ago(54),
+      turnStartedAt: ago(38 * 60),
+      lastEventAt: ago(54),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [],
+      subagentsActive: 1,
+      facts: [],
+      activity: tr.metal,
+      coverage: "full",
+      activityLabel: null,
+      attended: true,
+      hostApp: "desktop",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-water",
+      provider: "codex",
+      project: "Water system",
+      branch: "shoreline-foam",
+      machineId: "m-rip",
+      state: "your_move",
+      stateSince: ago(11 * 60),
+      turnStartedAt: null,
+      lastEventAt: ago(11 * 60),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("turn_ran", "turn ran 16m")],
+      subagentsActive: 0,
+      facts: [],
+      activity: tr.water,
+      coverage: "full",
+      activityLabel: null,
+      attended: true,
+      hostApp: "cli",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-nightly",
+      provider: "claude_code",
+      project: "Nightly shader sweep",
+      branch: "ci/dx12-matrix",
+      machineId: "m-desk",
+      state: "working",
+      stateSince: ago(8 * 60),
+      turnStartedAt: ago(8 * 60),
+      lastEventAt: ago(3),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("last_agent_event", "Last agent event", ago(3))],
+      subagentsActive: 0,
+      facts: [],
+      activity: tr.aoc,
+      coverage: "full",
+      activityLabel: null,
+      attended: false,
+      hostApp: "cli",
+      endedAt: null,
+    },
+    {
+      sessionId: "s-phone-fin",
+      provider: "claude_code",
+      project: "Release smoke check",
+      branch: "main",
+      machineId: "m-air",
+      state: "finished",
+      stateSince: ago(4 * 60 + 10),
+      turnStartedAt: null,
+      lastEventAt: ago(4 * 60 + 10),
+      freshness: "live",
+      lastReportedAt: null,
+      confidence: "confirmed",
+      evidence: [ev("session_ended", "passed 42 checks")],
+      subagentsActive: 0,
+      facts: [],
+      activity: null,
+      coverage: "full",
+      activityLabel: null,
+      attended: false,
+      hostApp: "cli",
+      endedAt: ago(4 * 60 + 10),
+    },
+  ];
+
+  const attention: AttentionItem[] = [
+    {
+      id: "c-phone-perm",
+      tier: "needs_you",
+      kind: "permission",
+      title: "Approve Bash",
+      detail: null,
+      toolName: "Bash",
+      sessionId: "s-foliage",
+      project: "Foliage engine",
+      provider: "claude_code",
+      branch: "feat/instance-culling",
+      machineId: "m-desk",
+      since: ago(2 * 60 + 18),
+      confidence: "confirmed",
+      sourceLabel: "permission hook",
+      evidence: [
+        ev("turn_running", "turn running", ago(19 * 60), "duration"),
+        ev("subagents_active", "2 subagents active"),
+      ],
+      clearsOn: null,
+      status: "open",
+      freshness: "live",
+      acknowledgedAt: null,
+      alsoOpen: 1,
+    },
+    {
+      id: "c-phone-playtest",
+      tier: "needs_you",
+      kind: "playtest",
+      title: "Playtest requested",
+      detail: "Metal 4 port ready, fly the shoreline at dusk",
+      toolName: null,
+      sessionId: "s-metal",
+      project: "Metal rendering",
+      provider: "codex",
+      branch: "metal4-port",
+      machineId: "m-mini",
+      since: ago(54),
+      confidence: "confirmed",
+      sourceLabel: "aoc signal",
+      evidence: [],
+      clearsOn: "clears on your next prompt or `--clear`",
+      status: "open",
+      freshness: "live",
+      acknowledgedAt: null,
+      alsoOpen: 0,
+    },
+    {
+      id: "c-phone-ym",
+      tier: "your_move",
+      kind: "turn_done",
+      title: "Turn finished",
+      detail: null,
+      toolName: null,
+      sessionId: "s-water",
+      project: "Water system",
+      provider: "codex",
+      branch: "shoreline-foam",
+      machineId: "m-rip",
+      since: ago(11 * 60),
+      confidence: "confirmed",
+      sourceLabel: "turn-end hook",
+      evidence: [ev("turn_ran", "turn ran 16m")],
+      clearsOn: null,
+      status: "open",
+      freshness: "live",
+      acknowledgedAt: null,
+      alsoOpen: 0,
+    },
+  ];
+
+  const machineAttention: MachineAttentionItem[] = [
+    {
+      id: "mc-phone-1",
+      machineId: "m-rip",
+      kind: "input",
+      title: "Input requested",
+      detail: "DX12 shader bake finished — inspect capture before upload",
+      since: ago(95),
+      confidence: "confirmed",
+      sourceLabel: "aoc signal",
+      clearsOn: "clears on `aoc signal --clear`",
+      status: "open",
+      freshness: "live",
+    },
+  ];
+
+  return {
+    serverTime: now,
+    streamId: "st_fixture_phone",
+    seq: 4980,
+    header: {
+      sessionCount: 4,
+      waitingCount: 3,
+      needsYouCount: 2,
+      yourMoveCount: 1,
+      longestWaitSince: ago(11 * 60),
+      workingCount: 1,
+      longestTurnSince: ago(8 * 60),
+      lastKnownCount: 0,
+      unobservedCount: 0,
+      machinesTotal: 5,
+      machinesMissing: 0,
+      missingMachineIds: [],
+      idleCount: 0,
+      coverageObserved: 4,
+      coverageTotal: 4,
+      pendingEnrollmentCount: 1,
+    },
+    attention,
+    sessions,
+    machines,
+    coverage: [],
+    machineAttention,
+  };
+}
+
 export function createFixtureBundle(name: WallFixtureName, now = Date.now()): FixtureBundle {
   switch (name) {
     case "calm":
@@ -752,6 +1481,38 @@ export function createFixtureBundle(name: WallFixtureName, now = Date.now()): Fi
     case "attention":
       return {
         snapshot: buildAttention(now),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
+    case "headless":
+      return {
+        snapshot: buildHeadless(now),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
+    case "machines":
+      return {
+        snapshot: buildMachines(now),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
+    case "rustdesk":
+      return {
+        snapshot: buildRustdesk(now),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
+    case "phone":
+      return {
+        snapshot: buildPhone(now),
         streamStatus: "live",
         lastMessageAt: now - 1000,
         droppedAt: null,
