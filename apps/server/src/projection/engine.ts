@@ -53,6 +53,16 @@ export interface BatchRuntimeScratch {
   }>;
 }
 
+const TURN_SCOPED_EVENTS = new Set<string>([
+  "tool.started",
+  "tool.completed",
+  "tool.failed",
+  "tool.batch_completed",
+  "permission.requested",
+  "subagent.started",
+  "subagent.completed",
+]);
+
 export function createBatchRuntimeScratch(): BatchRuntimeScratch {
   return {
     activityEvents: [],
@@ -662,6 +672,35 @@ export async function applyEventInTx(
     )
   ) {
     return;
+  }
+
+  // Mid-turn adoption: a turn-scoped event for a turn we never saw start (observer
+  // came up, or hooks were installed, while the agent was already mid-turn) opens
+  // that turn implicitly. turn.completed keeps turnId, so late events of an
+  // already-finished turn don't reopen it. Only the stale "your move" is cleared
+  // here; permissions/signals keep their own clear rules.
+  if (
+    TURN_SCOPED_EVENTS.has(ev.type) &&
+    ev.turn_id &&
+    !session.endedAt &&
+    !session.turnStartedAt &&
+    ev.turn_id !== session.turnId
+  ) {
+    const staleYourMove = await tx
+      .select()
+      .from(conditions)
+      .where(
+        and(
+          eq(conditions.sessionId, session.id),
+          eq(conditions.tier, "your_move"),
+          inArray(conditions.status, ["open", "stale"]),
+        ),
+      );
+    for (const cond of staleYourMove) {
+      await resolveConditionIfNewer(tx, cond, ev, eventTime, "next_turn", serverNow);
+    }
+    session.turnId = ev.turn_id;
+    session.turnStartedAt = eventTime;
   }
 
   switch (ev.type) {
