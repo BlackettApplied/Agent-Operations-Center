@@ -1,11 +1,9 @@
-mod adapters;
-mod core;
-mod outbox;
-
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
+
+use aoc_observer::{adapters, core};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -24,6 +22,10 @@ enum Command {
     Run(core::RunArgs),
     /// Show enrollment status, verification code, and key fingerprint
     Status(core::StatusArgs),
+    /// Install the running binary to ~/.aoc/bin and add it to the user PATH
+    Install(core::InstallArgs),
+    /// Manage the background logon service (macOS LaunchAgent / Windows Scheduled Task)
+    Service(core::ServiceArgs),
     /// Check hook installation, registration state, and outbox health
     Doctor(adapters::cli::DoctorArgs),
     /// Manage local agent lifecycle hooks
@@ -38,12 +40,16 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     // Keep `aoc emit` fast and silent unless RUST_LOG is explicitly configured.
-    if !matches!(cli.command, Command::Emit(_)) || std::env::var_os("RUST_LOG").is_some() {
-        let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(std::io::stderr) // never stdout: hook runners may interpret it
-            .try_init();
+    if let Command::Run(ref args) = cli.command {
+        if let Some(ref log_path) = args.log_file {
+            if let Err(err) = core::init_file_logging(log_path) {
+                eprintln!("aoc run warning: {err}");
+            }
+        } else {
+            init_stderr_logging();
+        }
+    } else if !matches!(cli.command, Command::Emit(_)) || std::env::var_os("RUST_LOG").is_some() {
+        init_stderr_logging();
     }
 
     let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
@@ -55,20 +61,10 @@ fn main() -> ExitCode {
     );
 
     match cli.command {
-        Command::Run(args) => match core::run(args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("aoc run error: {err}");
-                ExitCode::FAILURE
-            }
-        },
-        Command::Status(args) => match core::status(args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("aoc status error: {err}");
-                ExitCode::FAILURE
-            }
-        },
+        Command::Run(args) => report("run", core::run(args)),
+        Command::Status(args) => report("status", core::status(args)),
+        Command::Install(args) => report("install", core::install(args)),
+        Command::Service(args) => report("service", core::service(args)),
         Command::Doctor(args) => report("doctor", adapters::cli::doctor(args)),
         Command::Hooks(args) => report("hooks", adapters::cli::hooks(args)),
         // emit always exits 0 (fail-open for the agent), whatever happened.
@@ -78,6 +74,14 @@ fn main() -> ExitCode {
         }
         Command::Signal(args) => report("signal", adapters::cli::signal(args)),
     }
+}
+
+fn init_stderr_logging() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr) // never stdout: hook runners may interpret it
+        .try_init();
 }
 
 fn report(cmd: &str, res: Result<(), String>) -> ExitCode {

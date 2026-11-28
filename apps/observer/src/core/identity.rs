@@ -140,11 +140,11 @@ fn write_signing_key(path: &Path, key: &SigningKey) -> Result<(), String> {
 
 #[cfg(windows)]
 fn apply_windows_user_only_acl(path: &Path) {
-    use std::process::Command;
+    use crate::core::platform::hidden_command;
 
     // Prefer `whoami` over %USERDOMAIN%\%USERNAME%: in OpenSSH/workgroup sessions,
     // USERDOMAIN can be "WORKGROUP" which icacls cannot map to a SID.
-    let principal = Command::new("whoami")
+    let principal = hidden_command("whoami")
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -162,7 +162,7 @@ fn apply_windows_user_only_acl(path: &Path) {
     };
 
     let grant_arg = format!("{principal}:(R,W)");
-    match Command::new("icacls")
+    match hidden_command("icacls")
         .arg(path)
         .arg("/inheritance:r")
         .arg("/grant:r")

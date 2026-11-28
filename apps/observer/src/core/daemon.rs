@@ -7,6 +7,7 @@
 //! - Stops sending and persists state if the registration is revoked or rejected
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use aoc_protocol::signing::{sign_telemetry, SigningKey};
@@ -15,23 +16,26 @@ use aoc_protocol::wire::{
     ObserverGapPayload, ObserverStartedPayload, ProviderCoverage, SnapshotHeartbeat,
     SnapshotOutbox, SnapshotResponse, SnapshotSessions, TelemetrySnapshot, WireEvent, WIRE_VERSION,
 };
+#[cfg(feature = "adapter-test-double")]
 use aoc_protocol::Provider;
 use rusqlite::Connection;
 use tokio::time::MissedTickBehavior;
 
 use crate::core::config::split_server_url;
 use crate::core::enroll::{check_enrollment_status_once, jittered_backoff};
-use crate::core::platform::{
-    current_arch, current_os, detect_claude_hooks_installed, OBSERVER_VERSION,
-};
+use crate::core::metrics::MetricsCollector;
+#[cfg(feature = "adapter-test-double")]
+use crate::core::platform::detect_claude_hooks_installed;
+use crate::core::platform::{current_arch, current_os, shutdown_signal, OBSERVER_VERSION};
 use crate::outbox::api::{outbox_enqueue, EnqueueMeta};
 use crate::outbox::schema::{
     META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_LAST_SEND_AT, META_LAST_SNAPSHOT_AT,
 };
+#[cfg(feature = "adapter-test-double")]
+use crate::outbox::store::provider_last_event_at;
 use crate::outbox::store::{
     consume_unreported_gaps, ensure_stream_id, meta_get, meta_set, outbox_mark_retry,
-    outbox_peek_batch, outbox_quarantine_row, outbox_remove_acknowledged, outbox_stats,
-    provider_last_event_at, OutboxRow,
+    outbox_peek_batch, outbox_quarantine_row, outbox_remove_acknowledged, outbox_stats, OutboxRow,
 };
 use crate::outbox::time::{ms_to_rfc3339_utc, now_ms, now_rfc3339_utc};
 
@@ -50,14 +54,17 @@ enum SendOutcome {
     Revoked(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_telemetry_loop(
     conn: &Connection,
     http: &reqwest::Client,
+    data_dir: &Path,
     server_url: &str,
     audience: &str,
     installation_id: &str,
     registration_id: &str,
     signing_key: &SigningKey,
+    metrics: &mut MetricsCollector,
 ) -> Result<(), String> {
     let (origin, base_path) = split_server_url(server_url);
     let started_at = Instant::now();
@@ -88,22 +95,36 @@ pub async fn run_telemetry_loop(
     tracing::info!(
         server = %server_url,
         registration_id = %registration_id,
+        data_dir = %data_dir.display(),
         "observer daemon running"
     );
 
     let mut consecutive_batch_failures: u32 = 0;
     let mut consecutive_auth_unknown: u32 = 0;
 
+    // Ensure sysinfo has enough elapsed time between initial prime and first sample for a real CPU %.
+    if let Some(delay) = metrics.remaining_prime_delay() {
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = shutdown_signal() => {
+                tracing::info!("received shutdown signal, exiting observer daemon");
+                return Ok(());
+            }
+        }
+    }
+
     // Initial snapshot + immediate first drain so the machine appears online right away.
     match send_snapshot(
         conn,
         http,
+        data_dir,
         &origin,
         &base_path,
         audience,
         registration_id,
         signing_key,
         started_at,
+        metrics,
     )
     .await
     {
@@ -141,8 +162,8 @@ pub async fn run_telemetry_loop(
 
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                tracing::info!("received Ctrl-C, shutting down observer daemon");
+            _ = shutdown_signal() => {
+                tracing::info!("received shutdown signal, shutting down observer daemon");
                 return Ok(());
             }
             _ = fast_interval.tick() => {
@@ -237,12 +258,14 @@ pub async fn run_telemetry_loop(
                 match send_snapshot(
                     conn,
                     http,
+                    data_dir,
                     &origin,
                     &base_path,
                     audience,
                     registration_id,
                     signing_key,
                     started_at,
+                    metrics,
                 )
                 .await
                 {
@@ -437,16 +460,45 @@ async fn send_event_batch(
     classify_http_failure(status.as_u16(), &resp_text)
 }
 
+/// Frozen C/D seam (`plans/milestones/M2.md`):
+/// - Production builds call Lane D's `adapters::provider_coverage(data_dir)` directly.
+/// - Pre-merge Lane C builds (`--features adapter-test-double`) use a minimal local fallback.
+#[cfg(not(feature = "adapter-test-double"))]
+fn collect_provider_coverage(
+    _conn: &Connection,
+    data_dir: &Path,
+    _inbox_dropped: u64,
+) -> Vec<ProviderCoverage> {
+    crate::adapters::provider_coverage(data_dir)
+}
+
+#[cfg(feature = "adapter-test-double")]
+fn collect_provider_coverage(
+    conn: &Connection,
+    _data_dir: &Path,
+    inbox_dropped: u64,
+) -> Vec<ProviderCoverage> {
+    let claude_last_event = provider_last_event_at(conn, Provider::ClaudeCode).unwrap_or(None);
+    vec![ProviderCoverage {
+        provider: Provider::ClaudeCode,
+        hooks_installed: detect_claude_hooks_installed(),
+        last_event_at: claude_last_event,
+        inbox_dropped,
+    }]
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_snapshot(
     conn: &Connection,
     http: &reqwest::Client,
+    data_dir: &Path,
     origin: &str,
     base_path: &str,
     audience: &str,
     registration_id: &str,
     signing_key: &SigningKey,
     started_at: Instant,
+    metrics: &mut MetricsCollector,
 ) -> SendOutcome {
     let stream_id = match ensure_stream_id(conn) {
         Ok(id) => id,
@@ -456,7 +508,8 @@ async fn send_snapshot(
         Ok(s) => s,
         Err(err) => return SendOutcome::TransientFailure(err),
     };
-    let claude_last_event = provider_last_event_at(conn, Provider::ClaudeCode).unwrap_or(None);
+    let host_metrics = metrics.sample();
+    let coverage = collect_provider_coverage(conn, data_dir, stats.inbox_dropped);
 
     let snapshot = TelemetrySnapshot {
         v: WIRE_VERSION,
@@ -467,13 +520,8 @@ async fn send_snapshot(
             uptime_s: started_at.elapsed().as_secs(),
             observer_version: OBSERVER_VERSION.to_string(),
         },
-        metrics: None,
-        coverage: vec![ProviderCoverage {
-            provider: Provider::ClaudeCode,
-            hooks_installed: detect_claude_hooks_installed(),
-            last_event_at: claude_last_event,
-            inbox_dropped: stats.inbox_dropped,
-        }],
+        metrics: Some(host_metrics.clone()),
+        coverage,
         sessions: SnapshotSessions {
             complete: false,
             items: Vec::new(),
@@ -522,6 +570,11 @@ async fn send_snapshot(
             reconciled_through_seq = snapshot.reconciled_through_seq,
             outbox_depth = snapshot.outbox.depth,
             dropped_total = snapshot.outbox.dropped_total,
+            cpu_pct = host_metrics.cpu_pct,
+            mem_used_mb = host_metrics.mem_used_mb,
+            mem_total_mb = host_metrics.mem_total_mb,
+            disk_free_mb = host_metrics.disk_free_mb,
+            coverage_count = snapshot.coverage.len(),
             server_received_at = %received_at,
             "sent telemetry snapshot"
         );

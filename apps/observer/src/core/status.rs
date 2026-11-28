@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::core::config::load_config;
 use crate::core::identity::{db_path, key_fingerprint, load_existing_signing_key};
+use crate::core::lock::check_daemon_running;
 use crate::outbox::schema::{
     open_db, META_ENROLLMENT_CODE, META_ENROLLMENT_EXPIRES_AT, META_ENROLLMENT_FINGERPRINT,
     META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_INSTALLATION_ID, META_MACHINE_ID,
@@ -20,10 +21,18 @@ pub fn print_status(data_dir: &Path) -> Result<(), String> {
         .as_ref()
         .map(|k| key_fingerprint(&k.verifying_key()));
 
+    let daemon = check_daemon_running(data_dir);
+    let daemon_desc = match (daemon.running, daemon.pid) {
+        (true, Some(pid)) => format!("running (pid {pid})"),
+        (true, None) => "running".to_string(),
+        (false, _) => "stopped".to_string(),
+    };
+
     let db_file = db_path(data_dir);
     if !db_file.exists() {
         println!("Server:             {server}");
         println!("Data dir:           {}", data_dir.display());
+        println!("Daemon:             {daemon_desc}");
         println!("Enrollment state:   not enrolled");
         if let Some(fp) = local_fingerprint {
             println!("Key fingerprint:    {fp}");
@@ -59,6 +68,7 @@ pub fn print_status(data_dir: &Path) -> Result<(), String> {
 
     println!("Server:             {server}");
     println!("Data dir:           {}", data_dir.display());
+    println!("Daemon:             {daemon_desc}");
     if let Some(id) = install_id {
         println!("Installation ID:    {id}");
     }
