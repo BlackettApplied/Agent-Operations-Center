@@ -147,6 +147,8 @@ pub struct ObserverGapPayload {
 pub enum HostApp {
     Cli,
     Vscode,
+    /// M2: a provider's own desktop app (e.g. the Codex app).
+    Desktop,
     Unknown,
 }
 
@@ -157,8 +159,13 @@ pub struct SessionStartedPayload {
     pub project: String,
     pub branch: Option<String>,
     pub host_app: HostApp,
-    /// Provider session start reason (e.g. `"startup"`, `"resume"`, etc.).
+    /// Provider session start reason (e.g. `"startup"`, `"resume"`, `"observed"`).
     pub source: String,
+    /// M2: `Some(false)` for headless runs (`claude -p`/SDK: `CLAUDE_CODE_ENTRYPOINT=sdk-*`
+    /// or `CLAUDE_CODE_SESSION_ATTENDED=0`; `codex exec`). `None` = unknown, treated as attended.
+    #[serde(default)]
+    #[ts(type = "boolean | null")]
+    pub attended: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

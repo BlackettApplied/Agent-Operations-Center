@@ -40,6 +40,9 @@ const FALLBACK_MACHINE = (machineId: string, now: number): Machine => ({
   lastHeartbeatAt: now,
   rustdeskId: null,
   sessionCount: 0,
+  metrics: null,
+  coverage: [],
+  observerVersion: null,
 });
 
 function deriveVisualState(

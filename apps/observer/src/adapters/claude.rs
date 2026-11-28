@@ -93,6 +93,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 branch: fields.branch.clone(),
                 host_app: parse_host_app(fields.host_app.as_deref()),
                 source: "observed".to_string(),
+                attended: None,
             }),
             None,
         ));
@@ -113,6 +114,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 branch: fields.branch,
                 host_app: parse_host_app(fields.host_app.as_deref()),
                 source: fields.source.unwrap_or_else(|| "startup".to_string()),
+                attended: None,
             };
             emitted.push((WireEvent::SessionStarted(payload), None));
         }

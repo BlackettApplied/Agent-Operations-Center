@@ -7,6 +7,11 @@ export type SessionStartedPayload = {
  */
 project: string, branch: string | null, host_app: HostApp, 
 /**
- * Provider session start reason (e.g. `"startup"`, `"resume"`, etc.).
+ * Provider session start reason (e.g. `"startup"`, `"resume"`, `"observed"`).
  */
-source: string, };
+source: string, 
+/**
+ * M2: `Some(false)` for headless runs (`claude -p`/SDK: `CLAUDE_CODE_ENTRYPOINT=sdk-*`
+ * or `CLAUDE_CODE_SESSION_ATTENDED=0`; `codex exec`). `None` = unknown, treated as attended.
+ */
+attended: boolean | null, };

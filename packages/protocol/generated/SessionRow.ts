@@ -3,6 +3,7 @@ import type { Confidence } from "./Confidence";
 import type { Evidence } from "./Evidence";
 import type { Fact } from "./Fact";
 import type { Freshness } from "./Freshness";
+import type { HostApp } from "./HostApp";
 import type { Provider } from "./Provider";
 import type { SessionCoverage } from "./SessionCoverage";
 import type { SessionState } from "./SessionState";
@@ -11,4 +12,16 @@ export type SessionRow = { sessionId: string, provider: Provider, project: strin
 /**
  * Agent events per 30 s bucket, oldest first, last 15 min.
  */
-activity: number[] | null, coverage: SessionCoverage, activityLabel: string | null, };
+activity: number[] | null, coverage: SessionCoverage, activityLabel: string | null, 
+/**
+ * M2: `false` for headless runs (see `SessionStartedPayload.attended`).
+ */
+attended: boolean, 
+/**
+ * M2: where the agent runs (CLI, VS Code, desktop app).
+ */
+hostApp: HostApp | null, 
+/**
+ * M2: set for `Finished` rows.
+ */
+endedAt: number | null, };

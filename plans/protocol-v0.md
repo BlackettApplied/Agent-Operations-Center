@@ -114,3 +114,17 @@ SSE (`GET /api/v1/stream`): event `snapshot` (a full `WallSnapshot`) on every pr
 RustDesk URI: **`rustdesk://<id>`** (owner link test 2026-11-27: both `rustdesk://<id>` and `rustdesk://connection/new/<id>` launched correctly from the wall browser on the Mac console; the shorter form wins). The copy-ID fallback stays.
 
 **→ FROZEN for M0 lanes, 2026-11-27.**
+
+## 10. M2 additive changes (2026-11-28)
+
+All additive and serde-defaulted, so an M1 observer and server keep working.
+
+- **`HostApp::Desktop`**: the provider's own desktop app (Codex app).
+- **`session.started.attended: bool | null`**: `false` marks a headless run. Claude: `CLAUDE_CODE_ENTRYPOINT=sdk-*` or `CLAUDE_CODE_SESSION_ATTENDED=0`. Codex: `codex exec`. `null` means unknown and is treated as attended. `source: "observed"` marks a `session.started` the adapter synthesized on first sighting of a session that started before AOC was watching.
+- **Headless clear rules (amends §5 for `attended = false`):**
+  - `turn.completed` raises no *Your move*.
+  - On `session.ended`, open signals are **re-homed to machine scope**. They then clear on a machine-scope `signal.cleared` or after 8 h.
+  - The session row stays in `sessions[]` as **`state: "finished"`** with `endedAt` for 10 min, then drops. Finished rows are not counted in `sessionCount` or any tier count.
+  - Interactive sessions are unchanged.
+- **View `SessionRow`:** adds `attended` (default true), `hostApp`, and `endedAt`.
+- **View `Machine`:** adds `metrics {cpuPct (whole %), memUsedMb, memTotalMb, diskFreeMb, at}`, `coverage[] {provider, hooksInstalled, lastEventAt, inboxDropped}` (from the latest observer snapshot), and `observerVersion`.

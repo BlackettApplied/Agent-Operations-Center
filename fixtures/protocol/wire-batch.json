@@ -44,7 +44,8 @@
         "project": "Foliage engine",
         "branch": "feat/instance-culling",
         "host_app": "cli",
-        "source": "startup"
+        "source": "startup",
+        "attended": null
       }
     },
     {

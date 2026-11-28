@@ -94,6 +94,8 @@ pub enum SessionState {
     YourMove,
     /// M1: observed, no active turn, not awaiting the owner (fresh session, failed/interrupted turn, aged Your move).
     Idle,
+    /// M2: a headless run that ended recently (shown dimmed for ~10 min, then dropped).
+    Finished,
     Unknown,
 }
 
@@ -149,6 +151,20 @@ pub struct SessionRow {
     pub activity: Option<[u8; 30]>,
     pub coverage: SessionCoverage,
     pub activity_label: Option<String>,
+    /// M2: `false` for headless runs (see `SessionStartedPayload.attended`).
+    #[serde(default = "default_true")]
+    pub attended: bool,
+    /// M2: where the agent runs (CLI, VS Code, desktop app).
+    #[serde(default)]
+    pub host_app: Option<crate::wire::HostApp>,
+    /// M2: set for `Finished` rows.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub ended_at: Option<Ts>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +255,43 @@ pub struct Machine {
     /// M1: active (non-ended) sessions on this machine, server-computed.
     #[serde(default)]
     pub session_count: u32,
+    /// M2: latest host metrics from the observer snapshot.
+    #[serde(default)]
+    pub metrics: Option<MachineMetrics>,
+    /// M2: per-provider hook coverage from the observer snapshot.
+    #[serde(default)]
+    pub coverage: Vec<MachineCoverage>,
+    /// M2: observer version reported at startup.
+    #[serde(default)]
+    pub observer_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MachineMetrics {
+    /// Whole-percent CPU (0–100).
+    pub cpu_pct: u8,
+    #[ts(type = "number")]
+    pub mem_used_mb: u64,
+    #[ts(type = "number")]
+    pub mem_total_mb: u64,
+    #[ts(type = "number")]
+    pub disk_free_mb: u64,
+    #[ts(type = "number")]
+    pub at: Ts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MachineCoverage {
+    pub provider: Provider,
+    pub hooks_installed: bool,
+    #[ts(type = "number | null")]
+    pub last_event_at: Option<Ts>,
+    #[ts(type = "number")]
+    pub inbox_dropped: u64,
 }
 
 // ---------------------------------------------------------------------------

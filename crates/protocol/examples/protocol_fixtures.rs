@@ -114,6 +114,7 @@ fn build_wire_batch() -> EventBatchRequest {
                     branch: Some("feat/instance-culling".to_string()),
                     host_app: HostApp::Cli,
                     source: "startup".to_string(),
+                    attended: None,
                 }),
             },
             EventEnvelope {
@@ -333,6 +334,9 @@ fn build_wall_attention() -> WallSnapshot {
             last_heartbeat_at: ago(2),
             rustdesk_id: Some("100200301".to_string()),
             session_count: 0,
+            metrics: None,
+            coverage: vec![],
+            observer_version: None,
         },
         Machine {
             machine_id: "m-rip".to_string(),
@@ -342,6 +346,9 @@ fn build_wall_attention() -> WallSnapshot {
             last_heartbeat_at: ago(4),
             rustdesk_id: Some("100200302".to_string()),
             session_count: 0,
+            metrics: None,
+            coverage: vec![],
+            observer_version: None,
         },
         Machine {
             machine_id: "m-mbp".to_string(),
@@ -351,6 +358,9 @@ fn build_wall_attention() -> WallSnapshot {
             last_heartbeat_at: ago(1),
             rustdesk_id: Some("100200303".to_string()),
             session_count: 0,
+            metrics: None,
+            coverage: vec![],
+            observer_version: None,
         },
         Machine {
             machine_id: "m-mini".to_string(),
@@ -360,6 +370,9 @@ fn build_wall_attention() -> WallSnapshot {
             last_heartbeat_at: ago(3),
             rustdesk_id: Some("100200304".to_string()),
             session_count: 0,
+            metrics: None,
+            coverage: vec![],
+            observer_version: None,
         },
         Machine {
             machine_id: "m-air".to_string(),
@@ -369,6 +382,9 @@ fn build_wall_attention() -> WallSnapshot {
             last_heartbeat_at: ago(2),
             rustdesk_id: Some("100200305".to_string()),
             session_count: 0,
+            metrics: None,
+            coverage: vec![],
+            observer_version: None,
         },
     ];
 
@@ -405,6 +421,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.8, 30)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-water".to_string(),
@@ -438,6 +457,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.55, 30)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-shader".to_string(),
@@ -476,6 +498,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.7, 5)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-asset".to_string(),
@@ -515,6 +540,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: None,
             coverage: SessionCoverage::None,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-metal".to_string(),
@@ -548,6 +576,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.9, 30)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-aoc".to_string(),
@@ -581,6 +612,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.75, 30)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-game-client".to_string(),
@@ -606,6 +640,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.6, 30)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
         SessionRow {
             session_id: "s-terrain".to_string(),
@@ -631,6 +668,9 @@ fn build_wall_attention() -> WallSnapshot {
             activity: Some(rng.trace(0.5, 30)),
             coverage: SessionCoverage::Full,
             activity_label: None,
+            attended: true,
+            host_app: None,
+            ended_at: None,
         },
     ];
 

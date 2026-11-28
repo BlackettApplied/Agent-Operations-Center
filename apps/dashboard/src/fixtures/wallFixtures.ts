@@ -92,6 +92,9 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200301",
       sessionCount: 2,
+      metrics: null,
+      coverage: [],
+      observerVersion: null,
     },
     {
       machineId: "m-rip",
@@ -101,6 +104,9 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(4),
       rustdeskId: "100200302",
       sessionCount: 2,
+      metrics: null,
+      coverage: [],
+      observerVersion: null,
     },
     {
       machineId: "m-mbp",
@@ -110,6 +116,9 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(1),
       rustdeskId: "100200303",
       sessionCount: 1,
+      metrics: null,
+      coverage: [],
+      observerVersion: null,
     },
     {
       machineId: "m-mini",
@@ -119,6 +128,9 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(3),
       rustdeskId: "100200304",
       sessionCount: 1,
+      metrics: null,
+      coverage: [],
+      observerVersion: null,
     },
     {
       machineId: "m-air",
@@ -128,6 +140,9 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200305",
       sessionCount: 2,
+      metrics: null,
+      coverage: [],
+      observerVersion: null,
     },
   ];
 }
@@ -157,6 +172,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.foliage,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-water",
@@ -180,6 +198,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.water,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-shader",
@@ -210,6 +231,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.shader,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-asset",
@@ -234,6 +258,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: null,
       coverage: "none",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-metal",
@@ -257,6 +284,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.metal,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-aoc",
@@ -280,6 +310,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.aoc,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-game-client",
@@ -300,6 +333,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.game-client,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
     {
       sessionId: "s-terrain",
@@ -320,6 +356,9 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       activity: tr.terrain,
       coverage: "full",
       activityLabel: null,
+      attended: true,
+      hostApp: null,
+      endedAt: null,
     },
   ];
 }

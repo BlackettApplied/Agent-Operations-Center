@@ -235,7 +235,10 @@
         4
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-water",
@@ -299,7 +302,10 @@
         0
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-shader",
@@ -370,7 +376,10 @@
         0
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-asset",
@@ -409,7 +418,10 @@
       "facts": [],
       "activity": null,
       "coverage": "none",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-metal",
@@ -473,7 +485,10 @@
         7
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-aoc",
@@ -537,7 +552,10 @@
         4
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-game-client",
@@ -595,7 +613,10 @@
         0
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     },
     {
       "sessionId": "s-terrain",
@@ -653,7 +674,10 @@
         0
       ],
       "coverage": "full",
-      "activityLabel": null
+      "activityLabel": null,
+      "attended": true,
+      "hostApp": null,
+      "endedAt": null
     }
   ],
   "machines": [
@@ -664,7 +688,10 @@
       "connectivity": "online",
       "lastHeartbeatAt": 1795806164000,
       "rustdeskId": "100200301",
-      "sessionCount": 0
+      "sessionCount": 0,
+      "metrics": null,
+      "coverage": [],
+      "observerVersion": null
     },
     {
       "machineId": "m-rip",
@@ -673,7 +700,10 @@
       "connectivity": "online",
       "lastHeartbeatAt": 1795806162000,
       "rustdeskId": "100200302",
-      "sessionCount": 0
+      "sessionCount": 0,
+      "metrics": null,
+      "coverage": [],
+      "observerVersion": null
     },
     {
       "machineId": "m-mbp",
@@ -682,7 +712,10 @@
       "connectivity": "online",
       "lastHeartbeatAt": 1795806165000,
       "rustdeskId": "100200303",
-      "sessionCount": 0
+      "sessionCount": 0,
+      "metrics": null,
+      "coverage": [],
+      "observerVersion": null
     },
     {
       "machineId": "m-mini",
@@ -691,7 +724,10 @@
       "connectivity": "online",
       "lastHeartbeatAt": 1795806163000,
       "rustdeskId": "100200304",
-      "sessionCount": 0
+      "sessionCount": 0,
+      "metrics": null,
+      "coverage": [],
+      "observerVersion": null
     },
     {
       "machineId": "m-air",
@@ -700,7 +736,10 @@
       "connectivity": "online",
       "lastHeartbeatAt": 1795806164000,
       "rustdeskId": "100200305",
-      "sessionCount": 0
+      "sessionCount": 0,
+      "metrics": null,
+      "coverage": [],
+      "observerVersion": null
     }
   ],
   "coverage": [

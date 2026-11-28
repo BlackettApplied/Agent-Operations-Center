@@ -33,6 +33,8 @@ export type { HostMetrics } from "./HostMetrics";
 export type { Machine } from "./Machine";
 export type { MachineAttentionItem } from "./MachineAttentionItem";
 export type { MachineConnectivity } from "./MachineConnectivity";
+export type { MachineCoverage } from "./MachineCoverage";
+export type { MachineMetrics } from "./MachineMetrics";
 export type { MinimalInventory } from "./MinimalInventory";
 export type { ObserverGapPayload } from "./ObserverGapPayload";
 export type { ObserverGapReason } from "./ObserverGapReason";

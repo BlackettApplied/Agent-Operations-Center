@@ -235,6 +235,9 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     lastHeartbeatAt: (m.lastHeartbeatAt ?? m.lastSnapshotAt ?? m.createdAt).getTime(),
     rustdeskId: m.rustdeskId,
     sessionCount: sessionCountByMachine.get(m.id) ?? 0,
+    metrics: null, // M2 lane A
+    coverage: [],
+    observerVersion: null,
   }));
 
   const sessionDtos: SessionRow[] = sessionRows.map((s) => {
@@ -283,6 +286,9 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       activity,
       coverage,
       activityLabel: null,
+      attended: true, // M2 lane A
+      hostApp: null,
+      endedAt: null,
     };
   });
 

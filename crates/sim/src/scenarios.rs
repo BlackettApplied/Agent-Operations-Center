@@ -196,6 +196,7 @@ pub async fn boot_fleet(fleet: &Arc<FleetRuntime>) {
                     branch: Some(s.spec.branch.to_string()),
                     host_app: s.spec.host_app,
                     source: "startup".to_string(),
+                    attended: None,
                 }),
             ),
             s.hook_event(Some(turn_id.clone()), WireEvent::TurnStarted(EmptyPayload {})),
