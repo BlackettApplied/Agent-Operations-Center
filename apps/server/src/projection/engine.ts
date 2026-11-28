@@ -703,7 +703,16 @@ async function applySessionBackground(
     seq: ev.seq,
   };
   const nowBusy = isBackgroundBusy(next);
-  next.busySince = nowBusy ? (wasBusy && prev?.busySince ? prev.busySince : eventTime.getTime()) : null;
+  // Busy since the oldest agent/subagent started (not when we first saw it), capped at now.
+  const busyStarts = items
+    .filter((i) => i.kind !== "shell" && typeof i.oldestStartedAt === "number")
+    .map((i) => i.oldestStartedAt as number);
+  const firstSeenBusy = Math.min(eventTime.getTime(), ...busyStarts);
+  next.busySince = nowBusy
+    ? wasBusy && prev?.busySince
+      ? Math.min(prev.busySince, firstSeenBusy)
+      : firstSeenBusy
+    : null;
 
   await tx
     .update(agentSessions)
