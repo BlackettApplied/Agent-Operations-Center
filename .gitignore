@@ -12,3 +12,4 @@ spikes/hooks/logs
 apps/dashboard/.screens/
 .codex-reviews/*.log
 .playwright-cli/
+crates/protocol/bindings/

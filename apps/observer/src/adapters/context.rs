@@ -125,6 +125,20 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `~/.claude/projects/<slug>/<session id>.jsonl`, when the hook path isn't known yet.
+pub fn find_claude_transcript(session_id: &str) -> Option<PathBuf> {
+    if session_id.is_empty() || session_id.contains(['/', '\\', '.']) {
+        return None;
+    }
+    let projects = home()?.join(".claude").join("projects");
+    let file = format!("{session_id}.jsonl");
+    std::fs::read_dir(projects)
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(&file))
+        .find(|p| p.is_file())
+}
+
 /// Claude's current session title from its transcript: the last `custom-title` (a rename)
 /// or `ai-title` record.
 pub fn claude_title(transcript: &Path) -> Option<String> {

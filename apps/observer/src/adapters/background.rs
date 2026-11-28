@@ -195,12 +195,19 @@ fn delete_state(conn: &Connection, provider: &str, session_id: &str) -> Result<(
 }
 
 /// The agent's own title for a session, if it keeps one.
-fn lookup_title(provider: &str, session_id: &str, st: &BgState) -> Option<String> {
+fn lookup_title(provider: &str, session_id: &str, st: &mut BgState) -> Option<String> {
     match provider {
-        "claude_code" => st
-            .transcript_path
-            .as_deref()
-            .and_then(|p| super::context::claude_title(std::path::Path::new(p))),
+        "claude_code" => {
+            if st.transcript_path.is_none() {
+                // Sessions seen before their first hook (adopted, or running when the
+                // observer was upgraded): find the transcript by session id.
+                st.transcript_path = super::context::find_claude_transcript(session_id)
+                    .map(|p| p.to_string_lossy().to_string());
+            }
+            st.transcript_path
+                .as_deref()
+                .and_then(|p| super::context::claude_title(std::path::Path::new(p)))
+        }
         "codex" => super::context::codex_title(session_id),
         _ => None,
     }
@@ -251,7 +258,7 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
         // Headless runs end right after their last Stop: send what they were about first.
         if let Some(mut st) = load_state(conn, provider, session_id) {
             if st.title.is_none() {
-                st.title = lookup_title(provider, session_id, &st);
+                st.title = lookup_title(provider, session_id, &mut st);
             }
             send_context(conn, provider, session_id, &mut st, at_ms)?;
         }
@@ -783,7 +790,7 @@ impl BackgroundScanner {
                 let due = self.title_checked.get(&key).is_none_or(|t| t.elapsed() >= TITLE_INTERVAL);
                 if due {
                     self.title_checked.insert(key, Instant::now());
-                    if let Some(t) = lookup_title(&e.provider, &e.session_id, &e.state) {
+                    if let Some(t) = lookup_title(&e.provider, &e.session_id, &mut e.state) {
                         e.state.title = Some(t);
                     }
                 }
