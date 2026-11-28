@@ -221,7 +221,7 @@ export function PendingPage({
         headers: { "Content-Type": "application/json" },
         body:
           action === "approve"
-            ? JSON.stringify({ fingerprint: row.keyFingerprint })
+            ? JSON.stringify({ keyFingerprint: row.keyFingerprint })
             : JSON.stringify({}),
       });
 

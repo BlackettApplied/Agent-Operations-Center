@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use aoc_protocol::signing::{
-    encode_pubkey, generate_signing_key, sha256_hex, SigningKey, VerifyingKey,
+    encode_pubkey, generate_signing_key, SigningKey, VerifyingKey,
 };
 
 pub fn key_path(data_dir: &Path) -> PathBuf {
@@ -73,9 +73,9 @@ pub fn rotate_signing_key(data_dir: &Path) -> Result<SigningKey, String> {
     Ok(key)
 }
 
-/// Cryptographic public key fingerprint matching the server (`sha256:<hex(sha256(raw_32_bytes))>`).
+/// Public key fingerprint, identical to what the server shows on the Pending page.
 pub fn key_fingerprint(verifying_key: &VerifyingKey) -> String {
-    format!("sha256:{}", sha256_hex(&verifying_key.to_bytes()))
+    aoc_protocol::signing::key_fingerprint(verifying_key)
 }
 
 /// Unpadded base64url encoding of the raw 32-byte Ed25519 public key.
