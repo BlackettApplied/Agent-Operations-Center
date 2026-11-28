@@ -7,7 +7,8 @@
 //! 1. Remembers, per session, the agent process that runs its hooks (`aoc emit` records the
 //!    nearest non-shell ancestor's pid and start time) and the subagents it has open.
 //! 2. Every few seconds (and right after a turn ends) walks each agent process's children
-//!    and counts agent CLIs, background shells, and open subagents.
+//!    and counts agent CLIs, background shells (servers and watchers apart), and open
+//!    subagents.
 //! 3. Sends `session.background` only when the counts change.
 //!
 //! Only kinds and counts leave the machine: never command lines, paths, or prompts.
@@ -267,7 +268,7 @@ impl Tally {
     fn agents(&self) -> u32 {
         self.kinds
             .iter()
-            .filter(|(k, _)| k.as_str() != "shell" && k.as_str() != "subagent")
+            .filter(|(k, _)| !matches!(k.as_str(), "shell" | "server" | "subagent"))
             .map(|(_, v)| v.0)
             .sum()
     }
@@ -684,12 +685,130 @@ fn walk(
             let before = tally.agents();
             walk(sys, children, *kid, depth + 1, true, claude_root, tally, visited);
             if tally.agents() == before {
-                tally.add_proc("shell", p.start_time(), *kid);
+                // A shell Claude waits on (build, tests, a watcher loop) is work; one running
+                // a dev server or a follower never ends on its own, so it is not.
+                let kind = if runs_long_lived(sys, children, *kid) { "server" } else { "shell" };
+                tally.add_proc(kind, p.start_time(), *kid);
             }
             continue;
         }
         walk(sys, children, *kid, depth + 1, in_shell, claude_root, tally, visited);
     }
+}
+
+/// Commands that run until stopped: servers and file watchers.
+const SERVER_BINS: &[&str] = &[
+    "nodemon", "http-server", "live-server", "browser-sync", "webpack-dev-server", "json-server",
+    "watchexec", "cargo-watch", "uvicorn", "gunicorn", "hypercorn", "ngrok", "caddy", "nginx",
+    "httpd", "redis-server", "mongod", "postgres", "serve",
+];
+/// Dev tools whose `dev`/`serve`/... verb starts a server; `build`, `test` etc. finish.
+const DEV_TOOLS: &[&str] = &[
+    "vite", "next", "astro", "nuxt", "nuxi", "remix", "wrangler", "expo", "storybook",
+    "svelte-kit", "ng", "gatsby", "docusaurus", "hugo", "jekyll", "vitepress", "mkdocs",
+    "eleventy", "flask", "rails", "dotnet", "cargo", "deno",
+];
+const DEV_VERBS: &[&str] = &[
+    "dev", "start", "serve", "server", "preview", "develop", "watch", "runserver",
+];
+/// Package managers; their script name says whether it serves (`npm run dev`, `bun start`).
+const PKG_MANAGERS: &[&str] = &["npm", "npm-cli", "pnpm", "yarn", "bun", "deno"];
+
+fn script_stem(arg: &str) -> String {
+    let b = base_name(arg);
+    for ext in [".js", ".mjs", ".cjs", ".cmd", ".ps1", ".py"] {
+        if let Some(s) = b.strip_suffix(ext) {
+            return s.to_string();
+        }
+    }
+    b
+}
+
+/// Whether this argv runs something that never finishes on its own. Local only: the
+/// command line is inspected here and never sent.
+fn is_long_lived_argv(argv: &[String]) -> bool {
+    let lower: Vec<String> = argv.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let Some(first) = lower.first() else { return false };
+    let mut prog = script_stem(first);
+    let mut rest: &[String] = &lower[1..];
+    if INTERPRETERS.contains(&prog.as_str()) && !PKG_MANAGERS.contains(&prog.as_str()) {
+        if rest.iter().any(|a| a == "http.server" || a == "runserver") {
+            return true;
+        }
+        if let Some(i) = rest.iter().position(|a| !a.starts_with('-')) {
+            prog = script_stem(&rest[i]);
+            rest = &rest[i + 1..];
+        }
+    }
+    if rest.iter().any(|a| a == "--watch" || a == "--watchall" || a == "--watch-all") {
+        return true;
+    }
+    let verbs: Vec<&str> = rest.iter().filter(|a| !a.starts_with('-')).map(|s| s.as_str()).collect();
+    let verb = verbs.first().copied();
+    if SERVER_BINS.contains(&prog.as_str()) {
+        return true;
+    }
+    if PKG_MANAGERS.contains(&prog.as_str()) {
+        let script = match verb {
+            Some("run" | "run-script" | "task") => verbs.get(1).copied(),
+            v => v,
+        };
+        return script.is_some_and(|s| {
+            DEV_VERBS.contains(&s)
+                || s.starts_with("dev:")
+                || s.starts_with("start:")
+                || s.starts_with("serve")
+                || s.ends_with(":dev")
+                || s.ends_with(":watch")
+        });
+    }
+    if DEV_TOOLS.contains(&prog.as_str()) {
+        // `vite` / `next` serve unless told to do a finite job (`vite --port 5173` serves).
+        if matches!(prog.as_str(), "vite" | "next") {
+            return !verb.is_some_and(|v| {
+                matches!(v, "build" | "lint" | "test" | "info" | "telemetry" | "export" | "optimize")
+            });
+        }
+        return match verb {
+            None => false,
+            Some(v) => DEV_VERBS.contains(&v) || (prog == "flask" && v == "run") || (prog == "rails" && v == "s"),
+        };
+    }
+    let has = |f: &str| rest.iter().any(|a| a == f);
+    match prog.as_str() {
+        "tail" => has("-f") || has("-F") || has("--follow"),
+        "docker" | "docker-compose" | "podman" => {
+            (has("up") && !has("-d") && !has("--detach"))
+                || (has("logs") && (has("-f") || has("--follow")))
+        }
+        "kubectl" => has("port-forward") || (has("logs") && (has("-f") || has("--follow"))),
+        _ => false,
+    }
+}
+
+/// Whether a Bash-tool shell (or anything under it) runs a server or watcher.
+fn runs_long_lived(sys: &System, children: &HashMap<Pid, Vec<Pid>>, shell: Pid) -> bool {
+    let mut stack = vec![(shell, 0usize)];
+    let mut seen = 0usize;
+    while let Some((pid, depth)) = stack.pop() {
+        seen += 1;
+        if seen > 500 || depth > 8 {
+            break;
+        }
+        if pid != shell {
+            if let Some(p) = sys.process(pid) {
+                let argv: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().to_string()).collect();
+                let argv = if argv.is_empty() { vec![proc_name(p)] } else { argv };
+                if is_long_lived_argv(&argv) {
+                    return true;
+                }
+            }
+        }
+        for k in children.get(&pid).into_iter().flatten() {
+            stack.push((*k, depth + 1));
+        }
+    }
+    false
 }
 
 /// Claude Code runs Bash-tool commands through a shell that sources its shell snapshot.
@@ -727,6 +846,50 @@ mod tests {
         t.add("subagent", 5);
         assert_eq!(t.agents(), 2);
         assert_eq!(t.kinds["agy"], (2, 50));
+    }
+
+    #[test]
+    fn long_lived_commands_are_told_apart_from_jobs() {
+        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        for cmd in [
+            "npm run dev",
+            "C:\\nodejs\\node.exe C:\\npm\\bin\\npm-cli.js run dev",
+            "bun dev",
+            "pnpm start",
+            "yarn run serve:docs",
+            "node /app/node_modules/.bin/vite",
+            "node /app/node_modules/next/dist/bin/next dev",
+            "vite --port 5173",
+            "tsc --watch",
+            "cargo watch -x test",
+            "tail -f server.log",
+            "docker compose up",
+            "python3 -m http.server 8000",
+            "python manage.py runserver",
+            "uvicorn app:app --reload",
+            "flask run",
+            "jekyll serve",
+        ] {
+            assert!(is_long_lived_argv(&v(cmd)), "{cmd}");
+        }
+        for cmd in [
+            "npm test",
+            "npm run build",
+            "bun run test:e2e",
+            "vite build",
+            "next build",
+            "cargo test --release",
+            "cargo build",
+            "tail -n 50 server.log",
+            "docker compose up -d",
+            "docker build .",
+            "psql postgres",
+            "pytest -x",
+            "sleep 30",
+            "playwright test",
+        ] {
+            assert!(!is_long_lived_argv(&v(cmd)), "{cmd}");
+        }
     }
 }
 
