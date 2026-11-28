@@ -2,7 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Os } from "@aoc/protocol";
 import { and, eq, ne, or } from "drizzle-orm";
-import { decodeBase64Url, PUBKEY_BYTES, sha256Hex } from "./auth/signature";
+import {
+  computeKeyFingerprint,
+  decodeBase64Url,
+  PUBKEY_BYTES,
+} from "./auth/signature";
 import { db, sql } from "./db";
 import { machines, observerRegistrations } from "./db/schema";
 
@@ -77,7 +81,7 @@ async function main() {
         );
       }
 
-      const keyFingerprint = `sha256:${await sha256Hex(pubkeyBytes)}`;
+      const keyFingerprint = await computeKeyFingerprint(pubkeyBytes);
       const rustdeskId = normalizeRustdeskId(entry.rustdesk_id);
 
       await tx

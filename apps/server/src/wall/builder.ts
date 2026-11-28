@@ -9,6 +9,7 @@ import type {
   Freshness,
   Header,
   Machine,
+  MachineAttentionItem,
   MachineConnectivity,
   Os,
   Provider,
@@ -17,11 +18,12 @@ import type {
   SessionState,
   WallSnapshot,
 } from "@aoc/protocol";
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql as drizzleSql } from "drizzle-orm";
 import { db } from "../db";
 import {
   agentSessions,
   conditions,
+  enrollmentRequests,
   machines,
   observerRegistrations,
 } from "../db/schema";
@@ -45,6 +47,8 @@ function stateDisplayName(state: string): string {
       return "Needs you";
     case "your_move":
       return "Your move";
+    case "idle":
+      return "Idle";
     default:
       return "Unknown";
   }
@@ -77,29 +81,95 @@ function buildLastKnownEvidence(
 }
 
 /**
- * Builds a complete, server-ordered `WallSnapshot` (`plans/design/wall-v0-viewmodel.md`).
+ * Builds a complete, server-ordered `WallSnapshot` (`plans/design/wall-v0-viewmodel.md`)
+ * from a single `REPEATABLE READ READ ONLY` database transaction so machines, sessions,
+ * conditions, and pending-enrollment counts always reflect one consistent snapshot.
  * The server owns all ordering and counts; the dashboard only renders.
  */
 export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
-  const serverTime = Date.now();
+  const serverNow = new Date();
+  const serverTime = serverNow.getTime();
   const snapshotSeq = seq ?? runtime.currentSeq();
 
-  // 1. Approved machines (only machines with at least one active approved registration)
-  const approvedRegs = await db
-    .select({ machineId: observerRegistrations.machineId })
-    .from(observerRegistrations)
-    .where(
-      and(
-        eq(observerRegistrations.status, "approved"),
-        isNull(observerRegistrations.revokedAt),
-      ),
-    );
+  const {
+    pendingEnrollmentCount,
+    machineRows,
+    sessionRows,
+    openConditions,
+  } = await db.transaction(
+    async (tx) => {
+      const pendingCountRows = await tx
+        .select({ count: drizzleSql<number>`count(*)::int` })
+        .from(enrollmentRequests)
+        .where(
+          and(
+            eq(enrollmentRequests.status, "pending"),
+            gt(enrollmentRequests.expiresAt, serverNow),
+          ),
+        );
+      const pendingCount = pendingCountRows[0]?.count ?? 0;
 
-  const approvedMachineIds = Array.from(
-    new Set(approvedRegs.map((r) => r.machineId)),
+      const approvedRegs = await tx
+        .select({ machineId: observerRegistrations.machineId })
+        .from(observerRegistrations)
+        .where(
+          and(
+            eq(observerRegistrations.status, "approved"),
+            isNull(observerRegistrations.revokedAt),
+          ),
+        );
+
+      const approvedMachineIds = Array.from(
+        new Set(approvedRegs.map((r) => r.machineId)),
+      );
+
+      if (approvedMachineIds.length === 0) {
+        return {
+          pendingEnrollmentCount: pendingCount,
+          machineRows: [] as (typeof machines.$inferSelect)[],
+          sessionRows: [] as (typeof agentSessions.$inferSelect)[],
+          openConditions: [] as (typeof conditions.$inferSelect)[],
+        };
+      }
+
+      const mRows = await tx
+        .select()
+        .from(machines)
+        .where(inArray(machines.id, approvedMachineIds))
+        .orderBy(asc(machines.createdAt), asc(machines.alias), asc(machines.id));
+
+      // Active sessions (all non-ended sessions, including `idle`)
+      const sRows = await tx
+        .select()
+        .from(agentSessions)
+        .where(
+          and(
+            inArray(agentSessions.machineId, approvedMachineIds),
+            isNull(agentSessions.endedAt),
+          ),
+        );
+
+      const cRows = await tx
+        .select()
+        .from(conditions)
+        .where(
+          and(
+            inArray(conditions.machineId, approvedMachineIds),
+            inArray(conditions.status, ["open", "stale"]),
+          ),
+        );
+
+      return {
+        pendingEnrollmentCount: pendingCount,
+        machineRows: mRows,
+        sessionRows: sRows,
+        openConditions: cRows,
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 
-  if (approvedMachineIds.length === 0) {
+  if (machineRows.length === 0) {
     return {
       serverTime,
       streamId: runtime.streamId,
@@ -117,19 +187,18 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         machinesTotal: 0,
         machinesMissing: 0,
         missingMachineIds: [],
+        idleCount: 0,
+        coverageObserved: 0,
+        coverageTotal: 0,
+        pendingEnrollmentCount,
       },
       attention: [],
       sessions: [],
       machines: [],
       coverage: [],
+      machineAttention: [],
     };
   }
-
-  const machineRows = await db
-    .select()
-    .from(machines)
-    .where(inArray(machines.id, approvedMachineIds))
-    .orderBy(asc(machines.createdAt), asc(machines.alias), asc(machines.id));
 
   const machineById = new Map<string, (typeof machineRows)[number]>();
   const machineOrder = new Map<string, number>();
@@ -137,27 +206,6 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     machineById.set(m.id, m);
     machineOrder.set(m.id, idx);
   });
-
-  const machineDtos: Machine[] = machineRows.map((m) => ({
-    machineId: m.id,
-    name: m.alias,
-    os: m.os as Os,
-    connectivity: m.connectivity as MachineConnectivity,
-    lastHeartbeatAt: (m.lastHeartbeatAt ?? m.lastSnapshotAt ?? m.createdAt).getTime(),
-    rustdeskId: m.rustdeskId,
-  }));
-
-  // 2. Active sessions (not ended, not aged-out idle)
-  const sessionRows = await db
-    .select()
-    .from(agentSessions)
-    .where(
-      and(
-        inArray(agentSessions.machineId, approvedMachineIds),
-        isNull(agentSessions.endedAt),
-        ne(agentSessions.state, "idle"),
-      ),
-    );
 
   // Order sessions: by machine (in machines[] order), then project, then sessionId
   sessionRows.sort((a, b) => {
@@ -170,9 +218,24 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   });
 
   const sessionById = new Map<string, (typeof sessionRows)[number]>();
+  const sessionCountByMachine = new Map<string, number>();
   for (const s of sessionRows) {
     sessionById.set(s.id, s);
+    sessionCountByMachine.set(
+      s.machineId,
+      (sessionCountByMachine.get(s.machineId) ?? 0) + 1,
+    );
   }
+
+  const machineDtos: Machine[] = machineRows.map((m) => ({
+    machineId: m.id,
+    name: m.alias,
+    os: m.os as Os,
+    connectivity: m.connectivity as MachineConnectivity,
+    lastHeartbeatAt: (m.lastHeartbeatAt ?? m.lastSnapshotAt ?? m.createdAt).getTime(),
+    rustdeskId: m.rustdeskId,
+    sessionCount: sessionCountByMachine.get(m.id) ?? 0,
+  }));
 
   const sessionDtos: SessionRow[] = sessionRows.map((s) => {
     const m = machineById.get(s.machineId);
@@ -223,24 +286,18 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     };
   });
 
-  // 3. Open conditions -> AttentionItem[]
-  const openConditions = await db
-    .select()
-    .from(conditions)
-    .where(
-      and(
-        inArray(conditions.machineId, approvedMachineIds),
-        inArray(conditions.status, ["open", "stale"]),
-      ),
-    );
-
-  // Filter out conditions attached to ended/idle sessions
-  const activeConditions = openConditions.filter(
-    (c) => c.sessionId === null || sessionById.has(c.sessionId),
+  // 3. Separate session-scoped conditions (`attention[]`) from machine-scoped signals (`machineAttention[]`)
+  const sessionConditions = openConditions.filter(
+    (c) => c.sessionId !== null && sessionById.has(c.sessionId),
+  );
+  const machineConditions = openConditions.filter(
+    (c) => c.sessionId === null && machineById.has(c.machineId),
   );
 
-  // Order: needs_you before your_move; inside a tier, oldest `since` first; tie-break by id
-  activeConditions.sort((a, b) => {
+  // Order session attention: needs_you before your_move; inside a tier, oldest `since` first; tie-break by id.
+  // Because of this ordering, the representative (highest-priority, oldest) condition for each session
+  // always appears first among that session's items. Every open condition is emitted.
+  sessionConditions.sort((a, b) => {
     const ta = TIER_PRIORITY[a.tier as AttentionTier] ?? 99;
     const tb = TIER_PRIORITY[b.tier as AttentionTier] ?? 99;
     if (ta !== tb) return ta - tb;
@@ -250,9 +307,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     return a.id.localeCompare(b.id);
   });
 
-  // Count open items per session for `alsoOpen` and keep highest-priority item per session
   const openCountBySession = new Map<string, number>();
-  for (const c of activeConditions) {
+  for (const c of sessionConditions) {
     if (c.sessionId) {
       openCountBySession.set(
         c.sessionId,
@@ -261,23 +317,17 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     }
   }
 
-  const seenSessionIds = new Set<string>();
   const attentionDtos: AttentionItem[] = [];
-
-  for (const c of activeConditions) {
-    if (c.sessionId) {
-      if (seenSessionIds.has(c.sessionId)) continue;
-      seenSessionIds.add(c.sessionId);
-    }
-
+  for (const c of sessionConditions) {
+    const sessionId = c.sessionId!;
     const machine = machineById.get(c.machineId);
-    const session = c.sessionId ? sessionById.get(c.sessionId) : undefined;
+    const session = sessionById.get(sessionId)!;
     const isLive = machine ? machine.connectivity === "online" : false;
     const freshness: Freshness = isLive ? "live" : "last_known";
 
     // Keep live turn_running / subagents_active evidence fresh on permission items
     let itemEvidence: Evidence[] = c.evidence ?? [];
-    if (c.kind === "permission" && session) {
+    if (c.kind === "permission") {
       const liveEv: Evidence[] = [];
       if (session.turnStartedAt) {
         liveEv.push({
@@ -298,9 +348,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       itemEvidence = liveEv;
     }
 
-    const totalForSession = c.sessionId
-      ? (openCountBySession.get(c.sessionId) ?? 1)
-      : 1;
+    const totalForSession = openCountBySession.get(sessionId) ?? 1;
 
     attentionDtos.push({
       id: c.id,
@@ -309,10 +357,10 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       title: c.title,
       detail: c.detail,
       toolName: c.toolName,
-      sessionId: c.sessionId ?? `machine:${c.machineId}`,
-      project: session?.project ?? machine?.alias ?? "Unknown",
-      provider: (session?.provider as Provider | undefined) ?? "claude_code",
-      branch: session?.branch ?? null,
+      sessionId,
+      project: session.project,
+      provider: session.provider as Provider,
+      branch: session.branch,
       machineId: c.machineId,
       since: c.since.getTime(),
       confidence: c.confidence as Confidence,
@@ -325,6 +373,33 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       alsoOpen: Math.max(0, totalForSession - 1),
     });
   }
+
+  // Machine-scoped attention (oldest first; never invents a session or provider)
+  machineConditions.sort((a, b) => {
+    const sa = a.since.getTime();
+    const sb = b.since.getTime();
+    if (sa !== sb) return sa - sb;
+    return a.id.localeCompare(b.id);
+  });
+
+  const machineAttentionDtos: MachineAttentionItem[] = machineConditions.map((c) => {
+    const machine = machineById.get(c.machineId);
+    const isLive = machine ? machine.connectivity === "online" : false;
+    const freshness: Freshness = isLive ? "live" : "last_known";
+    return {
+      id: c.id,
+      machineId: c.machineId,
+      kind: c.kind as AttentionKind,
+      title: c.title,
+      detail: c.detail,
+      since: c.since.getTime(),
+      confidence: c.confidence as Confidence,
+      sourceLabel: c.sourceLabel,
+      clearsOn: c.clearsOn,
+      status: c.status as AttentionStatus,
+      freshness,
+    };
+  });
 
   // 4. Coverage gaps (from latest snapshots and recent observer.gap events)
   const coverageDtos: CoverageGap[] = [];
@@ -368,26 +443,42 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     }
   }
 
-  // 5. Header counts (all computed server-side per wall-v0-viewmodel §2)
-  // Items on non-reporting machines are counted in lastKnownCount, not as waiting.
-  const liveAttention = attentionDtos.filter((a) => a.freshness === "live");
-  const needsYouCount = liveAttention.filter((a) => a.tier === "needs_you").length;
-  const yourMoveCount = liveAttention.filter((a) => a.tier === "your_move").length;
-  const waitingCount = liveAttention.length;
-
+  // 5. Header counts (all computed server-side per wall-v0-viewmodel §2 and M1 lead ruling)
+  // Live open conditions only for waiting/tier counts and longestWaitSince;
+  // items on non-reporting machines are counted in lastKnownCount.
+  const liveSessionTier = new Map<string, AttentionTier>();
   let longestWaitSince: number | null = null;
-  for (const a of liveAttention) {
+
+  for (const a of attentionDtos) {
+    if (a.freshness !== "live") continue;
+    if (!liveSessionTier.has(a.sessionId)) {
+      // First item per session is its representative (highest-priority) tier
+      liveSessionTier.set(a.sessionId, a.tier);
+    }
     if (longestWaitSince === null || a.since < longestWaitSince) {
       longestWaitSince = a.since;
     }
   }
 
+  let needsYouCount = 0;
+  let yourMoveCount = 0;
+  for (const tier of liveSessionTier.values()) {
+    if (tier === "needs_you") needsYouCount += 1;
+    else yourMoveCount += 1;
+  }
+  const waitingCount = needsYouCount + yourMoveCount;
+
   let workingCount = 0;
   let longestTurnSince: number | null = null;
   let lastKnownCount = 0;
   let unobservedCount = 0;
+  let idleCount = 0;
+  let coverageObserved = 0;
 
   for (const s of sessionDtos) {
+    if (s.coverage === "full" && s.state !== "unknown") {
+      coverageObserved += 1;
+    }
     if (s.freshness === "last_known") {
       lastKnownCount += 1;
       continue;
@@ -400,6 +491,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       ) {
         longestTurnSince = s.turnStartedAt;
       }
+    } else if (s.state === "idle") {
+      idleCount += 1;
     } else if (s.state === "unknown") {
       unobservedCount += 1;
     }
@@ -422,6 +515,10 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     machinesTotal: machineDtos.length,
     machinesMissing: missingMachineIds.length,
     missingMachineIds,
+    idleCount,
+    coverageObserved,
+    coverageTotal: sessionDtos.length,
+    pendingEnrollmentCount,
   };
 
   return {
@@ -433,5 +530,6 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     sessions: sessionDtos,
     machines: machineDtos,
     coverage: coverageDtos,
+    machineAttention: machineAttentionDtos,
   };
 }

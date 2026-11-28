@@ -42,6 +42,8 @@ struct MachineState {
     reconciled_through_seq: u64,
     provider_last_event: HashMap<Provider, String>,
     sessions: BTreeMap<String, (Provider, String)>,
+    /// Terminal events for operations that already emitted starts before the machine paused.
+    deferred_terminals: Vec<PendingEvent>,
 }
 
 pub struct MachineRuntime {
@@ -84,6 +86,7 @@ impl MachineRuntime {
                 reconciled_through_seq: 0,
                 provider_last_event: HashMap::new(),
                 sessions: BTreeMap::new(),
+                deferred_terminals: Vec::new(),
             }),
         })
     }
@@ -101,28 +104,70 @@ impl MachineRuntime {
     }
 
     /// Send a single event as a 1-item batch (respects `paused`).
-    pub async fn send_event(&self, event: PendingEvent) {
-        self.send_events(vec![event]).await;
+    /// Returns `true` if the event was emitted (machine not paused), `false` if skipped while paused.
+    pub async fn send_event(&self, event: PendingEvent) -> bool {
+        self.send_events(vec![event]).await
+    }
+
+    /// Emit terminal events for an already-started operation immediately if unpaused,
+    /// or retain them for automatic delivery on resume if paused.
+    pub async fn send_or_defer_terminals(&self, pending: Vec<PendingEvent>) {
+        if pending.is_empty() {
+            return;
+        }
+        let mut st = self.state.lock().await;
+        if self.is_paused() {
+            st.deferred_terminals.extend(pending);
+            return;
+        }
+        self.send_events_locked(&mut st, pending).await;
+    }
+
+    /// Flush any deferred terminal events once the machine is unpaused.
+    pub async fn flush_deferred(&self) {
+        if self.is_paused() {
+            return;
+        }
+        let mut st = self.state.lock().await;
+        if self.is_paused() || st.deferred_terminals.is_empty() {
+            return;
+        }
+        self.send_events_locked(&mut st, Vec::new()).await;
     }
 
     /// Assign sequential `seq` numbers, log one line per event sent, POST signed batch,
     /// and log one line for the batch result.
-    pub async fn send_events(&self, pending: Vec<PendingEvent>) {
-        if pending.is_empty() || self.is_paused() {
-            return;
+    /// Returns `true` if emitted (or empty), `false` if skipped due to `paused`.
+    pub async fn send_events(&self, pending: Vec<PendingEvent>) -> bool {
+        if self.is_paused() {
+            return false;
         }
 
         // Hold the per-machine lock across seq assignment + send so seq order is preserved
         // on the wire for this machine, while other machines run concurrently.
         let mut st = self.state.lock().await;
         if self.is_paused() {
+            return false;
+        }
+        self.send_events_locked(&mut st, pending).await;
+        true
+    }
+
+    async fn send_events_locked(&self, st: &mut MachineState, pending: Vec<PendingEvent>) {
+        let mut all_pending = Vec::with_capacity(st.deferred_terminals.len() + pending.len());
+        if !st.deferred_terminals.is_empty() {
+            all_pending.append(&mut st.deferred_terminals);
+        }
+        all_pending.extend(pending);
+
+        if all_pending.is_empty() {
             return;
         }
 
-        let mut envelopes = Vec::with_capacity(pending.len());
+        let mut envelopes = Vec::with_capacity(all_pending.len());
         let mut max_seq = st.reconciled_through_seq;
 
-        for item in pending {
+        for item in all_pending {
             let seq = st.next_seq;
             st.next_seq += 1;
             max_seq = seq;
