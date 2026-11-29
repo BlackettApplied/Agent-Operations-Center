@@ -553,13 +553,14 @@ export function YourMoveRow({
   const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
 
   return (
-    <article className={`row ym${isLastKnown ? " lk" : ""}`}>
+    // Every Your move item is a finished turn, so the row has no "Turn finished" verb (the
+    // tier header says it); screen readers still hear it.
+    <article className={`row ym${isLastKnown ? " lk" : ""}`} aria-label={`${item.title}: ${item.project}`}>
       <span className="g">
         <RowHead icon={<TurnDoneIcon />} provider={item.provider} machineId={item.machineId} />
         <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
       </span>
       <div className="main">
-        <span className="verb">{item.title}</span>
         <span className="proj">{item.project}</span>
         <Topic session={session} />
         {session && (
