@@ -105,6 +105,12 @@ struct BgState {
     transcript_path: Option<String>,
     #[serde(default)]
     title: Option<String>,
+    /// `title` is the owner's rename (`custom-title`), which Claude's own titles never replace.
+    #[serde(default)]
+    title_custom: bool,
+    /// How far the transcript / rollout has been read.
+    #[serde(default)]
+    cursor: Option<super::context::ReadCursor>,
     /// Last `session.context` sent: (title, prompt, last message), and the message's time.
     #[serde(default)]
     context_sent: Option<(Option<String>, Option<String>, Option<String>)>,
@@ -199,10 +205,23 @@ fn delete_state(conn: &Connection, provider: &str, session_id: &str) -> Result<(
     Ok(())
 }
 
-/// Re-read the agent's own records: its title, and its latest message when that is newer
-/// than the one held (a `Stop` reply is not replaced by an older transcript line).
-fn refresh_context(provider: &str, session_id: &str, st: &mut BgState) {
-    let (title, latest) = match provider {
+/// Bytes one context refresh may read (the next refresh carries on from there).
+const REFRESH_BYTES: u64 = 4 * 1024 * 1024;
+/// Bytes all refreshes in one scanner pass may read together.
+const PASS_BYTES: u64 = 12 * 1024 * 1024;
+/// A refresh starts only with at least this much of the pass budget left.
+const REFRESH_MIN_BYTES: u64 = 2 * super::context::MIN_SCAN;
+/// At SessionEnd, reads that may catch up before the state is dropped.
+const END_REFRESHES: usize = 4;
+/// Sessions refreshed per scanner pass, most overdue first; the rest wait for the next pass.
+const REFRESHES_PER_PASS: usize = 8;
+
+/// Read what the agent wrote since the last look: its title, and its latest message when that
+/// is newer than the one held (a `Stop` reply is not replaced by an older transcript line).
+/// Returns the bytes read.
+fn refresh_context(provider: &str, session_id: &str, st: &mut BgState, budget: u64) -> u64 {
+    use super::context::{read_new, Format, ReadCursor};
+    let (path, format, db_title) = match provider {
         "claude_code" => {
             if st.transcript_path.is_none() {
                 // Sessions seen before their first hook (adopted, or running when the
@@ -210,29 +229,36 @@ fn refresh_context(provider: &str, session_id: &str, st: &mut BgState) {
                 st.transcript_path = super::context::find_claude_transcript(session_id)
                     .map(|p| p.to_string_lossy().to_string());
             }
-            match st.transcript_path.as_deref() {
-                Some(p) => super::context::claude_context(
-                    std::path::Path::new(p),
-                    session_id,
-                    st.title.is_none(),
-                ),
-                None => (None, None),
-            }
+            let Some(p) = st.transcript_path.clone() else { return 0 };
+            (std::path::PathBuf::from(p), Format::Claude { session_id }, None)
         }
         "codex" => match super::context::codex_thread(session_id) {
-            Some((title, rollout)) => {
-                (title, rollout.and_then(|r| super::context::codex_latest_message(&r)))
+            Some((title, Some(rollout))) => (rollout, Format::Codex, title),
+            Some((title, None)) => {
+                if title.is_some() {
+                    st.title = title;
+                }
+                return 0;
             }
-            None => (None, None),
+            None => return 0,
         },
-        _ => (None, None),
+        _ => return 0,
     };
-    if title.is_some() {
-        st.title = title;
+    let cursor = st.cursor.get_or_insert_with(ReadCursor::default);
+    let found = read_new(&path, cursor, format, budget);
+    if let Some(t) = found.custom_title {
+        st.title = Some(t);
+        st.title_custom = true;
+    } else if let Some(t) = found.ai_title.filter(|_| !st.title_custom) {
+        st.title = Some(t);
     }
-    if let Some(m) = latest {
+    if db_title.is_some() {
+        st.title = db_title;
+    }
+    if let Some(m) = found.message {
         merge_message(st, m.text, m.at_ms);
     }
+    found.bytes_read
 }
 
 /// One rule for every source (transcript, `Stop`): a message replaces the held one only when
@@ -339,7 +365,13 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     if event == "SessionEnd" {
         // Headless runs end right after their last Stop: send what they were about first.
         if let Some(mut st) = load_state(conn, provider, session_id) {
-            refresh_context(provider, session_id, &mut st);
+            // Finish reading (within a few reads) before the state is dropped.
+            for _ in 0..END_REFRESHES {
+                refresh_context(provider, session_id, &mut st, REFRESH_BYTES);
+                if st.cursor.as_ref().is_none_or(|c| !c.behind) {
+                    break;
+                }
+            }
             send_context(conn, provider, session_id, &mut st, at_ms)?;
         }
         return delete_state(conn, provider, session_id);
@@ -914,6 +946,42 @@ impl BackgroundScanner {
             }
         }
 
+        // Context refreshes this pass: the most overdue live sessions, a few per pass, so the
+        // reading is spread evenly; under load each session is just refreshed a little later.
+        let mut overdue: Vec<(Option<Instant>, (String, String))> = entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| e.state.root_pid.is_none() || roots[*i].is_some())
+            .map(|(_, e)| (e.provider.clone(), e.session_id.clone()))
+            .filter_map(|key| {
+                let last = self.title_checked.get(&key).copied();
+                last.is_none_or(|t| t.elapsed() >= TITLE_INTERVAL).then_some((last, key))
+            })
+            .collect();
+        overdue.sort_by_key(|(last, _)| *last); // never refreshed (None) first, then oldest
+        // Run them in that order and stop when the budget runs short, so the most overdue
+        // session always goes first and none can be crowded out.
+        let mut read_moved: HashSet<usize> = HashSet::new();
+        let mut pass_bytes_left = PASS_BYTES;
+        for (_, key) in overdue.into_iter().take(REFRESHES_PER_PASS) {
+            let budget = pass_bytes_left.min(REFRESH_BYTES);
+            if budget < REFRESH_MIN_BYTES {
+                break;
+            }
+            let Some(i) = entries.iter().position(|e| e.provider == key.0 && e.session_id == key.1)
+            else {
+                continue;
+            };
+            let e = &mut entries[i];
+            let before = e.state.cursor.clone();
+            let used = refresh_context(&e.provider, &e.session_id, &mut e.state, budget);
+            pass_bytes_left = pass_bytes_left.saturating_sub(used);
+            if e.state.cursor != before {
+                read_moved.insert(i);
+            }
+            self.title_checked.insert(key, Instant::now());
+        }
+
         for (i, e) in entries.iter_mut().enumerate() {
             let root = roots[i];
             let had_root = e.state.root_pid.is_some();
@@ -984,13 +1052,8 @@ impl BackgroundScanner {
 
             // What the session is about and what it last said (the agent's own records).
             if !root_dead {
-                let key = (e.provider.clone(), e.session_id.clone());
-                let due = self.title_checked.get(&key).is_none_or(|t| t.elapsed() >= TITLE_INTERVAL);
-                if due {
-                    self.title_checked.insert(key, Instant::now());
-                    refresh_context(&e.provider, &e.session_id, &mut e.state);
-                }
-                if send_context(conn, &e.provider, &e.session_id, &mut e.state, now_ms)? {
+                let sent = send_context(conn, &e.provider, &e.session_id, &mut e.state, now_ms)?;
+                if sent || read_moved.contains(&i) {
                     save_state(conn, &e.provider, &e.session_id, &e.state)?;
                 }
             }
