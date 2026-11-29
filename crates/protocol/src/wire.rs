@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub use crate::common::{Os, Provider};
+pub use crate::common::{Os, Provider, QuotaProvider};
 
 /// Wire schema version for v0 envelopes, batches, snapshots, and enrollment requests.
 pub const WIRE_VERSION: u32 = 1;
@@ -373,9 +373,13 @@ pub struct TelemetrySnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct QuotaReading {
-    pub provider: Provider,
+    pub provider: QuotaProvider,
     /// Stable, opaque account key (a hash of the provider's account id).
     pub account: String,
+    /// Which of the account's quotas this is, when it has several, each with its own week
+    /// (Antigravity: `gemini`, `3p`). `None` for an account with one weekly quota.
+    #[serde(default)]
+    pub pool: Option<String>,
     /// Shown name: the account's email address, when known.
     pub label: Option<String>,
     /// Plan name as the provider reports it ("Max", "promax", ...).

@@ -48,5 +48,39 @@
     "depth": 0,
     "dropped_total": 0
   },
-  "quotas": []
+  "quotas": [
+    {
+      "provider": "claude_code",
+      "account": "3f9a1c0d2b7e4a51",
+      "pool": null,
+      "label": "dev@example.com",
+      "plan": "Max",
+      "used_pct": 37.0,
+      "resets_at": "2026-12-02T09:00:00.000Z",
+      "observed_at": "2026-11-27T18:07:00.000Z",
+      "source": "live"
+    },
+    {
+      "provider": "antigravity",
+      "account": "a7c2e94b10d35f68",
+      "pool": "gemini",
+      "label": "dev@example.com",
+      "plan": "Pro",
+      "used_pct": 100.0,
+      "resets_at": "2026-11-30T07:02:06.000Z",
+      "observed_at": "2026-11-27T18:07:00.000Z",
+      "source": "live"
+    },
+    {
+      "provider": "antigravity",
+      "account": "a7c2e94b10d35f68",
+      "pool": "3p",
+      "label": "dev@example.com",
+      "plan": "Pro",
+      "used_pct": 0.0,
+      "resets_at": null,
+      "observed_at": "2026-11-27T18:07:00.000Z",
+      "source": "live"
+    }
+  ]
 }

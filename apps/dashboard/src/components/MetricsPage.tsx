@@ -9,7 +9,7 @@ import type {
 import { SATURATED_PCT } from "@aoc/protocol";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { setStaticTabStatus } from "../hooks/useTabStatus";
-import { fmtClock, PROVIDER_LABEL } from "../lib/format";
+import { fmtClock, quotaProviderLabel } from "../lib/format";
 import { parseMetricsRange, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
 import { ArrowLeftIcon, BeaconIcon, WarnIcon } from "./Icons";
 import {
@@ -146,8 +146,9 @@ function FleetAgents({ fleet }: { fleet: FleetMetrics }) {
   );
 }
 
-/** Weekly quota used per account over the range, on the fleet chart's time axis. A drop is a
- *  weekly reset (or a switch to a fresh account's figures). */
+/** Weekly quota used per account (a series per pool, for an account with several) over the
+ *  range, on the fleet chart's time axis. A drop is a weekly reset (or a switch to a fresh
+ *  account's figures). */
 function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHistory }) {
   const domain = useMemo<TimeDomain>(
     () => ({ from: fleet.from, to: fleet.to, stepMs: quotas.stepSec * 1000 }),
@@ -179,9 +180,9 @@ function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHist
         const peak = samples.reduce((m, p) => Math.max(m, p.avg ?? 0), 0);
         return (
           <Strip
-            key={`${a.provider}:${a.account}`}
+            key={`${a.provider}:${a.account}:${a.pool ?? ""}`}
             name={a.label ?? a.account}
-            note={PROVIDER_LABEL[a.provider] ?? a.provider}
+            note={quotaProviderLabel(a.provider, a.pool)}
             stat={samples.length > 0 && `${fleet.range} peak ${Math.round(peak)}% used`}
             readout={
               shown && shown.avg !== null ? (

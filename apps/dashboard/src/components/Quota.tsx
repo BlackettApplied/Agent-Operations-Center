@@ -1,6 +1,6 @@
 import type { AccountQuota, Provider } from "@aoc/protocol";
 import { createContext, useContext } from "react";
-import { fmtAge, PROVIDER_LABEL } from "../lib/format";
+import { fmtAge, PROVIDER_LABEL, quotaPoolLabel, quotaPoolRank, quotaProviderLabel } from "../lib/format";
 
 /** A reading older than this is shown dimmed: the account may have been used since. */
 const STALE_MS = 6 * 3600_000;
@@ -8,11 +8,28 @@ const STALE_MS = 6 * 3600_000;
 /** Quotas on the wall, for rows to find their own account's. */
 export const QuotaContext = createContext<{ quotas: AccountQuota[]; now: number }>({ quotas: [], now: 0 });
 
-/** The account signed in on `machineId` for `provider`, if it reports one. */
+/** The account signed in on `machineId` for `provider`, if it reports one. Only session
+ *  providers have rows, so Antigravity's quotas never match here. */
 export function useQuotaFor(provider: Provider, machineId: string | undefined): AccountQuota | undefined {
   const { quotas } = useContext(QuotaContext);
   if (!machineId) return undefined;
-  return quotas.find((q) => q.provider === provider && q.machineIds.includes(machineId));
+  // `== null`: a payload from before pools has no `pool` at all.
+  return quotas.find((q) => q.provider === provider && q.pool == null && q.machineIds.includes(machineId));
+}
+
+/** One card per account, in the order given; an account with several pools (Antigravity's
+ *  Gemini and Claude + GPT) keeps them together on its card, in pool order. */
+function byAccount(quotas: AccountQuota[]): AccountQuota[][] {
+  const cards = new Map<string, AccountQuota[]>();
+  for (const q of quotas) {
+    const k = `${q.provider}:${q.account}`;
+    const card = cards.get(k);
+    if (card) card.push(q);
+    else cards.set(k, [q]);
+  }
+  return [...cards.values()].map((pools) =>
+    pools.sort((a, b) => quotaPoolRank(a.pool) - quotaPoolRank(b.pool)),
+  );
 }
 
 interface Left {
@@ -46,7 +63,9 @@ function fmtResets(at: number | null, now: number): string | null {
 
 export function quotaTitle(q: AccountQuota, now: number): string {
   const l = left(q, now);
-  const who = q.label ?? `${PROVIDER_LABEL[q.provider]} account`;
+  // A pool's title says whose pool it is in full (its tag may be cut short on the card).
+  const name = q.label ?? `${PROVIDER_LABEL[q.provider]} account`;
+  const who = q.pool == null ? name : `${name} (${quotaProviderLabel(q.provider, q.pool)})`;
   if (l.reset) return `${who}: weekly quota reset; no reading since`;
   if (l.pct === null || q.usedPct === null || q.observedAt === null) {
     return `${who}: ${q.machineIds.length > 0 ? "signed in; " : ""}no weekly quota reading yet`;
@@ -91,46 +110,87 @@ export function RowQuota({ provider, machineId }: { provider: Provider; machineI
   return q ? <QuotaRing quota={q} now={now} /> : null;
 }
 
+const STAT_CLASS = { none: "muted", low: "high", warn: "warn", ok: "ok" } as const;
+
+function pctText(l: Left): string {
+  return l.reset ? "reset" : l.pct === null ? "no reading yet" : `${Math.round(l.pct)}% left`;
+}
+
 /** Every account the system has seen and what is left of each: where to switch a machine to.
- *  (Not signed in anywhere now: dashed.) */
+ *  (Not signed in anywhere now: dashed.) An account with pools shows a small ring and figure
+ *  per pool; it reads as low only when every pool is. */
 export function AccountStrip({ quotas, boardNow }: { quotas: AccountQuota[]; boardNow: number }) {
   if (quotas.length === 0) return null;
-  const lowCount = quotas.filter((q) => level(left(q, boardNow).pct) === "low").length;
+  const cards = byAccount(quotas);
+  const isLow = (pools: AccountQuota[]) => pools.every((q) => level(left(q, boardNow).pct) === "low");
+  const lowCount = cards.filter(isLow).length;
   return (
     <section className="machine-strip account-strip" aria-label="Agent accounts">
       <div className="ms-head">
         <span className="ms-title">
           <span>Accounts</span>
           <span className="ms-count">
-            {`${quotas.length}`}
+            {`${cards.length}`}
             {lowCount > 0 && <b className="ms-count-off">{` · ${lowCount} low`}</b>}
           </span>
         </span>
       </div>
       <div className="ms-list">
-        {quotas.map((q) => {
+        {cards.map((pools) => {
+          const q = pools[0];
+          const pooled = pools.length > 1 || q.pool != null;
+          const idle = pools.every((p) => p.machineIds.length === 0);
           const l = left(q, boardNow);
           const resets = fmtResets(q.resetsAt, boardNow);
           return (
             <div
               key={`${q.provider}:${q.account}`}
-              className={`ms-card acct-card${q.machineIds.length === 0 ? " idle" : ""}${level(l.pct) === "low" ? " bad" : ""}`}
-              title={quotaTitle(q, boardNow)}
+              className={`ms-card acct-card${pooled ? " pooled" : ""}${idle ? " idle" : ""}${isLow(pools) ? " bad" : ""}`}
+              title={pools.map((p) => quotaTitle(p, boardNow)).join("\n")}
             >
-              <QuotaRing quota={q} now={boardNow} size="lg" />
+              {pooled ? (
+                <span className="acct-rings">
+                  {pools.map((p) => (
+                    <QuotaRing key={p.pool ?? ""} quota={p} now={boardNow} />
+                  ))}
+                </span>
+              ) : (
+                <QuotaRing quota={q} now={boardNow} size="lg" />
+              )}
               <div className="ms-open">
                 <div className="ms-top">
                   <span className="ms-name">{q.label ?? q.account}</span>
-                  <span className="acct-prov">{PROVIDER_LABEL[q.provider]}</span>
+                  <span className="acct-prov">{PROVIDER_LABEL[q.provider] ?? q.provider}</span>
                 </div>
                 <div className="ms-stats">
-                  <span className={`ms-stat ${({ none: "muted", low: "high", warn: "warn", ok: "ok" } as const)[level(l.pct)]}`}>
-                    <b>{l.reset ? "reset" : l.pct === null ? "no reading yet" : `${Math.round(l.pct)}% left`}</b>
-                  </span>
-                  {resets && l.pct !== null && (
+                  {pooled ? (
+                    pools.map((p, i) => {
+                      const pl = left(p, boardNow);
+                      const pr = fmtResets(p.resetsAt, boardNow);
+                      return (
+                        <span key={p.pool ?? ""} className="acct-pool-stat">
+                          {i > 0 && <span className="sepdot">·</span>}
+                          <span className="acct-pool">{quotaPoolLabel(p.pool ?? "")}</span>
+                          <span className={`ms-stat ${STAT_CLASS[level(pl.pct)]}`}>
+                            <b>{pctText(pl).replace(" left", "")}</b>
+                          </span>
+                          {pr && pl.pct !== null && pl.pct < 100 && (
+                            <span className="acct-pool-reset">{pr.replace("resets ", "")}</span>
+                          )}
+                        </span>
+                      );
+                    })
+                  ) : (
                     <>
-                      <span className="sepdot">·</span>
-                      <span>{resets}</span>
+                      <span className={`ms-stat ${STAT_CLASS[level(l.pct)]}`}>
+                        <b>{pctText(l)}</b>
+                      </span>
+                      {resets && l.pct !== null && (
+                        <>
+                          <span className="sepdot">·</span>
+                          <span>{resets}</span>
+                        </>
+                      )}
                     </>
                   )}
                 </div>

@@ -1,10 +1,35 @@
-import type { HostApp, Os, Provider } from "@aoc/protocol";
+import type { HostApp, Os, Provider, QuotaProvider } from "@aoc/protocol";
 import { Fragment, type ReactNode } from "react";
 
-export const PROVIDER_LABEL: Record<Provider, string> = {
+/** Keyed by quota provider, which covers every session provider too. */
+export const PROVIDER_LABEL: Record<QuotaProvider, string> = {
   claude_code: "Claude Code",
   codex: "Codex",
+  antigravity: "Antigravity",
 };
+
+/** Antigravity's weekly quota pools, by key; another key is shown as it is. */
+const QUOTA_POOL_LABEL: Record<string, string> = {
+  gemini: "Gemini",
+  "3p": "Claude + GPT",
+};
+
+export function quotaPoolLabel(pool: string): string {
+  return QUOTA_POOL_LABEL[pool] ?? pool;
+}
+
+/** Order of an account's pools: the known ones first, as Antigravity lists them. */
+export function quotaPoolRank(pool: string | null): number {
+  if (pool == null) return 0;
+  const known = Object.keys(QUOTA_POOL_LABEL).indexOf(pool);
+  return known >= 0 ? 1 + known : 1 + Object.keys(QUOTA_POOL_LABEL).length;
+}
+
+/** "Claude Code", or "Antigravity · Gemini" for one of an account's pools. */
+export function quotaProviderLabel(provider: QuotaProvider, pool: string | null): string {
+  const name = PROVIDER_LABEL[provider] ?? provider;
+  return pool == null ? name : `${name} · ${quotaPoolLabel(pool)}`;
+}
 
 export const PROVIDER_SHORT_LABEL: Record<Provider, string> = {
   claude_code: "Claude",

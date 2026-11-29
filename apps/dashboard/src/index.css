@@ -2752,6 +2752,34 @@
   color: var(--ink-3);
   flex: none;
 }
+/* An account with pools (Antigravity: Gemini, Claude + GPT): a small ring per pool, stacked
+   where a single account's large ring sits, and each pool's figure on the second line. */
+.acct-rings {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.15rem;
+  flex: none;
+  width: 1.9rem;
+  align-items: center;
+}
+.acct-rings .q-ring {
+  margin: 0;
+  width: 0.95rem;
+  height: 0.95rem;
+}
+.acct-pool-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+.acct-pool {
+  color: var(--ink-3);
+}
+.acct-pool-reset {
+  color: var(--ink-4);
+}
 .acct-card .ms-stat.ok b {
   color: #5fbf8a;
 }

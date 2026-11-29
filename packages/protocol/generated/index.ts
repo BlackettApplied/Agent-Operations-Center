@@ -48,6 +48,7 @@ export type { PermissionRequestedPayload } from "./PermissionRequestedPayload";
 export type { ProtocolVersion } from "./ProtocolVersion";
 export type { Provider } from "./Provider";
 export type { ProviderCoverage } from "./ProviderCoverage";
+export type { QuotaProvider } from "./QuotaProvider";
 export type { QuotaReading } from "./QuotaReading";
 export type { SessionBackgroundPayload } from "./SessionBackgroundPayload";
 export type { SessionContextPayload } from "./SessionContextPayload";

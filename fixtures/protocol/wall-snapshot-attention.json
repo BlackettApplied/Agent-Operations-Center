@@ -785,5 +785,49 @@
     }
   ],
   "machineAttention": [],
-  "quotas": []
+  "quotas": [
+    {
+      "provider": "claude_code",
+      "account": "3f9a1c0d2b7e4a51",
+      "pool": null,
+      "label": "dev@example.com",
+      "plan": "Max",
+      "usedPct": 37,
+      "resetsAt": 1796065366000,
+      "observedAt": 1795806106000,
+      "source": "live",
+      "machineIds": [
+        "m-desk",
+        "m-mbp"
+      ]
+    },
+    {
+      "provider": "antigravity",
+      "account": "a7c2e94b10d35f68",
+      "pool": "gemini",
+      "label": "dev@example.com",
+      "plan": "Pro",
+      "usedPct": 100,
+      "resetsAt": 1795978966000,
+      "observedAt": 1795806106000,
+      "source": "live",
+      "machineIds": [
+        "m-desk"
+      ]
+    },
+    {
+      "provider": "antigravity",
+      "account": "a7c2e94b10d35f68",
+      "pool": "3p",
+      "label": "dev@example.com",
+      "plan": "Pro",
+      "usedPct": 0,
+      "resetsAt": null,
+      "observedAt": 1795806106000,
+      "source": "live",
+      "machineIds": [
+        "m-desk"
+      ]
+    }
+  ]
 }

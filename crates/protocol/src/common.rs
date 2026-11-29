@@ -10,6 +10,37 @@ pub enum Provider {
     Codex,
 }
 
+/// Agent accounts whose usage quota is reported. A superset of [`Provider`]: Antigravity reports
+/// a quota but no sessions. Same wire names as `Provider` for the agents both cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum QuotaProvider {
+    ClaudeCode,
+    Codex,
+    Antigravity,
+}
+
+impl QuotaProvider {
+    /// The wire name (`claude_code`, `codex`, `antigravity`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QuotaProvider::ClaudeCode => "claude_code",
+            QuotaProvider::Codex => "codex",
+            QuotaProvider::Antigravity => "antigravity",
+        }
+    }
+}
+
+impl From<Provider> for QuotaProvider {
+    fn from(p: Provider) -> Self {
+        match p {
+            Provider::ClaudeCode => QuotaProvider::ClaudeCode,
+            Provider::Codex => QuotaProvider::Codex,
+        }
+    }
+}
+
 /// Supported host operating systems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

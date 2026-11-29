@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub use crate::common::{Os, Provider};
+pub use crate::common::{Os, Provider, QuotaProvider};
 
 /// Server-clock epoch milliseconds (exported as `number` in TypeScript).
 pub type Ts = u64;
@@ -38,13 +38,17 @@ pub struct WallSnapshot {
     pub quotas: Vec<AccountQuota>,
 }
 
-/// One agent account's weekly usage quota on the wall.
+/// One agent account's weekly usage quota on the wall (one per pool, for an account with several).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct AccountQuota {
-    pub provider: Provider,
+    pub provider: QuotaProvider,
     pub account: String,
+    /// Which of the account's quotas this is (Antigravity: `gemini`, `3p`); `None` when the
+    /// account has one weekly quota.
+    #[serde(default)]
+    pub pool: Option<String>,
     pub label: Option<String>,
     pub plan: Option<String>,
     /// Share of the weekly quota used, whole percent (0-100); `None` until there is a figure.

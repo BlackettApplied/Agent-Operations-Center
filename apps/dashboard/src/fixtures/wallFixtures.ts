@@ -797,6 +797,7 @@ function buildAttention(now: number): WallSnapshot {
       {
         provider: "claude_code",
         account: "b6ce100a1f2e3d4c",
+        pool: null,
         label: "work@example.com",
         plan: "Max",
         usedPct: 93,
@@ -808,6 +809,7 @@ function buildAttention(now: number): WallSnapshot {
       {
         provider: "claude_code",
         account: "5e1a9c0b7d3f2a10",
+        pool: null,
         label: "spare@example.com",
         plan: "Max",
         usedPct: 12,
@@ -819,6 +821,7 @@ function buildAttention(now: number): WallSnapshot {
       {
         provider: "codex",
         account: "c0de5a11e7a3b9f0",
+        pool: null,
         label: "work@example.com",
         plan: "pro",
         usedPct: 78,
@@ -830,6 +833,7 @@ function buildAttention(now: number): WallSnapshot {
       {
         provider: "claude_code",
         account: "9e3b1c0d2a4f6e80",
+        pool: null,
         label: "new@example.com",
         plan: null,
         usedPct: null,
@@ -841,6 +845,7 @@ function buildAttention(now: number): WallSnapshot {
       {
         provider: "claude_code",
         account: "01d0ac0c0de00001",
+        pool: null,
         label: "old@example.com",
         plan: "Pro",
         usedPct: 40,
@@ -848,6 +853,31 @@ function buildAttention(now: number): WallSnapshot {
         observedAt: ago(9 * 86_400),
         source: "cache",
         machineIds: [],
+      },
+      // Antigravity: one card per pool of the account, each with its own week.
+      {
+        provider: "antigravity",
+        account: "a9e7c3b1d5f20864",
+        pool: "gemini",
+        label: "work@example.com",
+        plan: "Pro",
+        usedPct: 100,
+        resetsAt: now + 3 * 86_400_000 + 8 * 3600_000,
+        observedAt: ago(50),
+        source: "live",
+        machineIds: ["m-desk"],
+      },
+      {
+        provider: "antigravity",
+        account: "a9e7c3b1d5f20864",
+        pool: "3p",
+        label: "work@example.com",
+        plan: "Pro",
+        usedPct: 0,
+        resetsAt: null,
+        observedAt: ago(50),
+        source: "live",
+        machineIds: ["m-desk"],
       },
     ],
   };

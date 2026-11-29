@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub use common::{Os, Provider};
+pub use common::{Os, Provider, QuotaProvider};
 
 /// Protocol metadata version for health checks and handshake diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -27,6 +27,7 @@ pub fn export_ts_types(out_dir: impl AsRef<Path>) -> Result<(), ts_rs::ExportErr
     // Common & version
     ProtocolVersion::export_all_to(dir)?;
     Provider::export_all_to(dir)?;
+    QuotaProvider::export_all_to(dir)?;
     Os::export_all_to(dir)?;
 
     // Wire telemetry, snapshot, batch, and enrollment

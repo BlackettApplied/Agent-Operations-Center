@@ -808,12 +808,15 @@ export function createQuotaHistoryFixture(range: MetricsRange, now = Date.now())
   const from = to - METRICS_RANGE_MS[range];
   const week = 7 * 86_400_000;
   const accounts: QuotaHistory["accounts"] = [
-    { provider: "claude_code", account: "b6ce100a1f2e3d4c", label: "work@example.com", points: [] },
-    { provider: "claude_code", account: "5e1a9c0b7d3f2a10", label: "spare@example.com", points: [] },
-    { provider: "codex", account: "c0de5a11e7a3b9f0", label: "work@example.com", points: [] },
+    { provider: "claude_code", account: "b6ce100a1f2e3d4c", pool: null, label: "work@example.com", points: [] },
+    { provider: "claude_code", account: "5e1a9c0b7d3f2a10", pool: null, label: "spare@example.com", points: [] },
+    { provider: "codex", account: "c0de5a11e7a3b9f0", pool: null, label: "work@example.com", points: [] },
+    // Antigravity: a series per pool of the account, each with its own week.
+    { provider: "antigravity", account: "a9e7c3b1d5f20864", pool: "gemini", label: "work@example.com", points: [] },
+    { provider: "antigravity", account: "a9e7c3b1d5f20864", pool: "3p", label: "work@example.com", points: [] },
   ];
-  const pace = [1.15, 0.25, 0.8];
-  const phase = [2 * 86_400_000, 5 * 86_400_000, 3 * 86_400_000];
+  const pace = [1.15, 0.25, 0.8, 1.6, 0.1];
+  const phase = [2 * 86_400_000, 5 * 86_400_000, 3 * 86_400_000, 4 * 86_400_000, 1 * 86_400_000];
   for (let t = from; t <= to; t += step) {
     accounts.forEach((a, i) => {
       const into = (((t + phase[i]) % week) + week) % week;

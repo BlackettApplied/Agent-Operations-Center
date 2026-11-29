@@ -427,13 +427,16 @@ export const fleetMetricMinutes = pgTable("fleet_metric_minutes", {
 
 /**
  * Weekly usage quota per agent account: the newest reading any observer reported. `account` is
- * the observer's opaque key (a hash of the provider's account id); `label` its email.
+ * the observer's opaque key (a hash of the provider's account id); `label` its email. An account
+ * with several weekly quotas (Antigravity) has a row per `pool`; `''` for one with a single quota
+ * (null on the wire), so it can be part of the key.
  */
 export const accountQuotas = pgTable(
   "account_quotas",
   {
     provider: text("provider").notNull(),
     account: text("account").notNull(),
+    pool: text("pool").notNull().default(""),
     label: text("label"),
     plan: text("plan"),
     /** Null until a machine signed in to the account reports a figure. */
@@ -446,10 +449,10 @@ export const accountQuotas = pgTable(
     /** Last time any machine reported being signed in to it. */
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.provider, table.account] })],
+  (table) => [primaryKey({ columns: [table.provider, table.account, table.pool] })],
 );
 
-/** Which account each machine is signed in to, per provider, as of its last snapshot. */
+/** Which account each machine is signed in to, per provider and pool, as of its last snapshot. */
 export const machineAccounts = pgTable(
   "machine_accounts",
   {
@@ -457,23 +460,25 @@ export const machineAccounts = pgTable(
       .notNull()
       .references(() => machines.id, { onDelete: "cascade" }),
     provider: text("provider").notNull(),
+    pool: text("pool").notNull().default(""),
     account: text("account").notNull(),
     seenAt: timestamp("seen_at", { withTimezone: true }).notNull(),
   },
-  (table) => [primaryKey({ columns: [table.machineId, table.provider] })],
+  (table) => [primaryKey({ columns: [table.machineId, table.provider, table.pool] })],
 );
 
-/** Quota history: per account per minute, the highest figure reported for that minute. */
+/** Quota history: per account (and pool) per minute, the highest figure reported for that minute. */
 export const accountQuotaMinutes = pgTable(
   "account_quota_minutes",
   {
     provider: text("provider").notNull(),
     account: text("account").notNull(),
+    pool: text("pool").notNull().default(""),
     bucketAt: timestamp("bucket_at", { withTimezone: true }).notNull(),
     usedPctMax: real("used_pct_max").notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.provider, table.account, table.bucketAt] }),
+    primaryKey({ columns: [table.provider, table.account, table.pool, table.bucketAt] }),
     index("idx_account_quota_minutes_bucket_at").on(table.bucketAt),
   ],
 );

@@ -10,6 +10,10 @@
  * snapshot also says which account a machine is signed in to now, even before there is a figure
  * for it, so a row on the wall can show its own account's meter and an account switch shows up
  * at once without any setup.
+ *
+ * An account can have several weekly quotas, each with its own week (Antigravity: `gemini`, and
+ * `3p` for Claude and GPT models). Each is a pool: everything above is per (provider, account,
+ * pool). The database spells "no pool" `''` (it is part of the keys); the wire spells it null.
  */
 
 import {
@@ -17,9 +21,9 @@ import {
   METRICS_RANGE_STEP_SEC,
   type AccountQuota,
   type MetricsRange,
-  type Provider,
   type QuotaHistory,
   type QuotaHistoryAccount,
+  type QuotaProvider,
   type QuotaReading,
 } from "@aoc/protocol";
 import { sql, type SQL } from "drizzle-orm";
@@ -34,7 +38,10 @@ const FORGET_DAYS = 30;
 const SAME_WEEK = sql`interval '1 hour'`;
 const RETENTION_DAYS = 90;
 const BIN_ORIGIN = sql`TIMESTAMPTZ '2000-01-01 00:00:00+00'`;
-const PROVIDERS = new Set<Provider>(["claude_code", "codex"]);
+const PROVIDERS = new Set<QuotaProvider>(["claude_code", "codex", "antigravity"]);
+/** Readings per snapshot taken at most (Antigravity reports one per pool). */
+const MAX_READINGS = 16;
+const POOL_RE = /^[a-z0-9-]{1,32}$/;
 
 type Row = Record<string, unknown>;
 
@@ -66,16 +73,30 @@ function text(v: unknown, max: number): string | null {
   return typeof v === "string" && v.length > 0 && v.length <= max ? v : null;
 }
 
+/** A pool as the database keys it: `''` for none. */
+function poolKey(pool: string | null): string {
+  return pool ?? "";
+}
+
+/** A pool as the wire spells it: null for none. */
+function poolOf(v: unknown): string | null {
+  return typeof v === "string" && v !== "" ? v : null;
+}
+
 /** The well-formed readings of a snapshot; anything malformed is dropped. */
 export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
   if (!Array.isArray(raw)) return [];
   const out: QuotaReading[] = [];
-  for (const r of raw.slice(0, 8)) {
+  for (const r of raw.slice(0, MAX_READINGS)) {
     if (!r || typeof r !== "object") continue;
     const q = r as Record<string, unknown>;
-    const provider = q.provider as Provider;
+    const provider = q.provider as QuotaProvider;
     const account = text(q.account, 64);
     if (!PROVIDERS.has(provider) || !account || !/^[0-9a-f]+$/.test(account)) continue;
+    // No pool (absent, null or empty), or a short key.
+    if (q.pool !== undefined && q.pool !== null && typeof q.pool !== "string") continue;
+    const pool = poolOf(q.pool);
+    if (pool !== null && !POOL_RE.test(pool)) continue;
     const observed = typeof q.observed_at === "string" ? Date.parse(q.observed_at) : NaN;
     const used = typeof q.used_pct === "number" ? q.used_pct : NaN;
     // Without a figure the account is still signed in.
@@ -84,6 +105,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
     out.push({
       provider,
       account,
+      pool,
       label: text(q.label, 200),
       plan: text(q.plan, 64),
       used_pct: figure ? Math.min(100, Math.max(0, used)) : null,
@@ -105,18 +127,19 @@ export async function recordQuotas(
 ): Promise<void> {
   const now = serverNow.toISOString();
   for (const r of readings) {
+    const pool = poolKey(r.pool);
     await tx.execute(sql`
-      INSERT INTO machine_accounts (machine_id, provider, account, seen_at)
-      VALUES (${machineId}, ${r.provider}, ${r.account}, ${now})
-      ON CONFLICT (machine_id, provider) DO UPDATE SET account = EXCLUDED.account, seen_at = EXCLUDED.seen_at
+      INSERT INTO machine_accounts (machine_id, provider, pool, account, seen_at)
+      VALUES (${machineId}, ${r.provider}, ${pool}, ${r.account}, ${now})
+      ON CONFLICT (machine_id, provider, pool) DO UPDATE SET account = EXCLUDED.account, seen_at = EXCLUDED.seen_at
     `);
     // The account, and its figure when this one wins.
     const held = await rows(
       tx,
       sql`
-      INSERT INTO account_quotas AS q (provider, account, label, plan, used_pct, resets_at, observed_at, source, last_seen_at)
-      VALUES (${r.provider}, ${r.account}, ${r.label}, ${r.plan}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at}, ${r.source}, ${now})
-      ON CONFLICT (provider, account) DO UPDATE SET
+      INSERT INTO account_quotas AS q (provider, account, pool, label, plan, used_pct, resets_at, observed_at, source, last_seen_at)
+      VALUES (${r.provider}, ${r.account}, ${pool}, ${r.label}, ${r.plan}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at}, ${r.source}, ${now})
+      ON CONFLICT (provider, account, pool) DO UPDATE SET
         label = COALESCE(EXCLUDED.label, q.label),
         plan = COALESCE(EXCLUDED.plan, q.plan),
         last_seen_at = EXCLUDED.last_seen_at,
@@ -138,35 +161,36 @@ export async function recordQuotas(
     if (r.used_pct === null || used === null || used === undefined) continue;
     // History: the account's figure as of this minute (the highest held during it).
     await tx.execute(sql`
-      INSERT INTO account_quota_minutes AS m (provider, account, bucket_at, used_pct_max)
-      VALUES (${r.provider}, ${r.account}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${Number(used)})
-      ON CONFLICT (provider, account, bucket_at) DO UPDATE SET used_pct_max = EXCLUDED.used_pct_max
+      INSERT INTO account_quota_minutes AS m (provider, account, pool, bucket_at, used_pct_max)
+      VALUES (${r.provider}, ${r.account}, ${pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${Number(used)})
+      ON CONFLICT (provider, account, pool, bucket_at) DO UPDATE SET used_pct_max = EXCLUDED.used_pct_max
       WHERE EXCLUDED.used_pct_max > m.used_pct_max
     `);
   }
 }
 
-/** Every account heard of recently, with the machines signed in to it now. */
+/** Every account (and pool) heard of recently, with the machines signed in to it now. */
 export async function wallQuotas(): Promise<AccountQuota[]> {
   const list = await rows(
     db,
     sql`
-      SELECT q.provider, q.account, q.label, q.plan, q.used_pct, q.resets_at, q.observed_at, q.source,
+      SELECT q.provider, q.account, q.pool, q.label, q.plan, q.used_pct, q.resets_at, q.observed_at, q.source,
         COALESCE(
           (SELECT array_agg(m.machine_id::text ORDER BY m.machine_id)
              FROM machine_accounts m
-            WHERE m.provider = q.provider AND m.account = q.account
+            WHERE m.provider = q.provider AND m.account = q.account AND m.pool = q.pool
               AND m.seen_at > now() - make_interval(secs => ${SIGNED_IN_MS / 1000})),
           '{}'
         ) AS machine_ids
       FROM account_quotas q
       WHERE q.last_seen_at > now() - make_interval(days => ${FORGET_DAYS})
-      ORDER BY q.provider, q.label NULLS LAST, q.account
+      ORDER BY q.provider, q.label NULLS LAST, q.account, q.pool
     `,
   );
   return list.map((r) => ({
-    provider: r.provider as Provider,
+    provider: r.provider as QuotaProvider,
     account: String(r.account),
+    pool: poolOf(r.pool),
     label: (r.label as string | null) ?? null,
     plan: (r.plan as string | null) ?? null,
     usedPct: r.used_pct === null ? null : Math.round(Number(r.used_pct)),
@@ -177,31 +201,32 @@ export async function wallQuotas(): Promise<AccountQuota[]> {
   }));
 }
 
-/** Weekly share used over time, per account (the highest reading in each bucket). */
+/** Weekly share used over time, per account and pool (the highest reading in each bucket). */
 export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
   const step = METRICS_RANGE_STEP_SEC[range];
   const since = new Date(Date.now() - METRICS_RANGE_MS[range]).toISOString();
   const list = await rows(
     db,
     sql`
-      SELECT m.provider, m.account, q.label,
+      SELECT m.provider, m.account, m.pool, q.label,
         date_bin(make_interval(secs => ${step}), m.bucket_at, ${BIN_ORIGIN}) AS at,
         MAX(m.used_pct_max) AS used
       FROM account_quota_minutes m
-      LEFT JOIN account_quotas q ON q.provider = m.provider AND q.account = m.account
+      LEFT JOIN account_quotas q ON q.provider = m.provider AND q.account = m.account AND q.pool = m.pool
       WHERE m.bucket_at >= ${since}
-      GROUP BY 1, 2, 3, 4
-      ORDER BY 1, 3 NULLS LAST, 2, 4
+      GROUP BY 1, 2, 3, 4, 5
+      ORDER BY 1, 4 NULLS LAST, 2, 3, 5
     `,
   );
   const byAccount = new Map<string, QuotaHistoryAccount>();
   for (const r of list) {
-    const key = `${r.provider}:${r.account}`;
+    const key = `${r.provider}:${r.account}:${r.pool}`;
     let a = byAccount.get(key);
     if (!a) {
       a = {
-        provider: r.provider as Provider,
+        provider: r.provider as QuotaProvider,
         account: String(r.account),
+        pool: poolOf(r.pool),
         label: (r.label as string | null) ?? null,
         points: [],
       };

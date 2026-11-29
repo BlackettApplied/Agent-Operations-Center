@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use aoc_protocol::view::{
-    AttentionItem, AttentionKind, AttentionStatus, AttentionTier, Confidence, CoverageGap,
+    AccountQuota, AttentionItem, AttentionKind, AttentionStatus, AttentionTier, Confidence, CoverageGap,
     Evidence, EvidenceAtStyle, Fact, Freshness, Header, Machine, MachineConnectivity,
     SessionCoverage, SessionRow, SessionState, Ts, WallSnapshot,
 };
@@ -12,10 +12,10 @@ use aoc_protocol::wire::{
     PermissionCorrelation, PermissionRequestedPayload, ProviderCoverage, SessionRef,
     SessionStartedPayload, SignalClearScope, SignalClearedPayload, SignalKind, SignalRaisedPayload,
     SnapshotHeartbeat, SnapshotOutbox, SnapshotSessionItem, SnapshotSessions, SubagentPayload,
-    TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
+    QuotaReading, TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
     WIRE_VERSION,
 };
-use aoc_protocol::{Os, Provider};
+use aoc_protocol::{Os, Provider, QuotaProvider};
 
 fn main() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -299,7 +299,42 @@ fn build_snapshot() -> TelemetrySnapshot {
             dropped_total: 0,
         },
         rustdesk_id: None,
-        quotas: vec![],
+        quotas: vec![
+            QuotaReading {
+                provider: QuotaProvider::ClaudeCode,
+                account: "3f9a1c0d2b7e4a51".to_string(),
+                pool: None,
+                label: Some("dev@example.com".to_string()),
+                plan: Some("Max".to_string()),
+                used_pct: Some(37.0),
+                resets_at: Some("2026-12-02T09:00:00.000Z".to_string()),
+                observed_at: Some("2026-11-27T18:07:00.000Z".to_string()),
+                source: "live".to_string(),
+            },
+            // Antigravity: one reading per pool, each with its own week.
+            QuotaReading {
+                provider: QuotaProvider::Antigravity,
+                account: "a7c2e94b10d35f68".to_string(),
+                pool: Some("gemini".to_string()),
+                label: Some("dev@example.com".to_string()),
+                plan: Some("Pro".to_string()),
+                used_pct: Some(100.0),
+                resets_at: Some("2026-11-30T07:02:06.000Z".to_string()),
+                observed_at: Some("2026-11-27T18:07:00.000Z".to_string()),
+                source: "live".to_string(),
+            },
+            QuotaReading {
+                provider: QuotaProvider::Antigravity,
+                account: "a7c2e94b10d35f68".to_string(),
+                pool: Some("3p".to_string()),
+                label: Some("dev@example.com".to_string()),
+                plan: Some("Pro".to_string()),
+                used_pct: Some(0.0),
+                resets_at: None,
+                observed_at: Some("2026-11-27T18:07:00.000Z".to_string()),
+                source: "live".to_string(),
+            },
+        ],
     }
 }
 
@@ -898,6 +933,43 @@ fn build_wall_attention() -> WallSnapshot {
         machines,
         coverage,
         machine_attention: vec![],
-        quotas: vec![],
+        quotas: vec![
+            AccountQuota {
+                provider: QuotaProvider::ClaudeCode,
+                account: "3f9a1c0d2b7e4a51".to_string(),
+                pool: None,
+                label: Some("dev@example.com".to_string()),
+                plan: Some("Max".to_string()),
+                used_pct: Some(37),
+                resets_at: Some(T0 + 3 * 86_400_000),
+                observed_at: Some(ago(60)),
+                source: "live".to_string(),
+                machine_ids: vec!["m-desk".to_string(), "m-mbp".to_string()],
+            },
+            AccountQuota {
+                provider: QuotaProvider::Antigravity,
+                account: "a7c2e94b10d35f68".to_string(),
+                pool: Some("gemini".to_string()),
+                label: Some("dev@example.com".to_string()),
+                plan: Some("Pro".to_string()),
+                used_pct: Some(100),
+                resets_at: Some(T0 + 2 * 86_400_000),
+                observed_at: Some(ago(60)),
+                source: "live".to_string(),
+                machine_ids: vec!["m-desk".to_string()],
+            },
+            AccountQuota {
+                provider: QuotaProvider::Antigravity,
+                account: "a7c2e94b10d35f68".to_string(),
+                pool: Some("3p".to_string()),
+                label: Some("dev@example.com".to_string()),
+                plan: Some("Pro".to_string()),
+                used_pct: Some(0),
+                resets_at: None,
+                observed_at: Some(ago(60)),
+                source: "live".to_string(),
+                machine_ids: vec!["m-desk".to_string()],
+            },
+        ],
     }
 }

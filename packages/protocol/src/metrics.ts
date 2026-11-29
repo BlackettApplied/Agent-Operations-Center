@@ -12,6 +12,8 @@
  * Shares are of samples, so "71% of busy time" means 71% of the busy samples.
  */
 
+import type { QuotaProvider } from "../generated/index";
+
 export type MetricsRange = "24h" | "7d" | "30d";
 
 /** Bucket width per range: at most ~360 points per series. */
@@ -166,7 +168,7 @@ export interface FleetMetrics {
 }
 
 /**
- * Weekly usage quota history per agent account.
+ * Weekly usage quota history per agent account (per pool, for an account with several).
  *
  * GET /api/v1/metrics/quotas?range=24h|7d|30d  -> QuotaHistory
  *
@@ -180,8 +182,10 @@ export interface QuotaHistoryPoint {
 }
 
 export interface QuotaHistoryAccount {
-  provider: "claude_code" | "codex";
+  provider: QuotaProvider;
   account: string;
+  /** Which of the account's weekly quotas (Antigravity: `gemini`, `3p`); null when it has one. */
+  pool: string | null;
   label: string | null;
   points: QuotaHistoryPoint[];
 }

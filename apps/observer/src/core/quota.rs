@@ -12,8 +12,14 @@
 //! - **Codex**: the newest weekly `rate_limits` record in its session transcripts (Codex writes
 //!   one with every model reply), from sessions the signed-in account (`~/.codex/auth.json`)
 //!   created.
+//! - **Antigravity**: asks the local hub every running `agy` keeps (announced in
+//!   `~/.gemini/antigravity/daemon/hub_<port>.json`, with the token it wants back) for the
+//!   account's quota summary. Antigravity has two weekly quotas per account, each its own pool
+//!   (`gemini`, and `3p` for Claude and GPT models); both are reported. Only that loopback hub is
+//!   ever asked, and its token is never stored or reported. Nothing is reported while no `agy` is
+//!   running (the server keeps the last figure).
 //!
-//! A background thread reads both on its own schedule; snapshots take the cached answer.
+//! A background thread reads all three on its own schedule; snapshots take the cached answer.
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -21,7 +27,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aoc_protocol::wire::QuotaReading;
-use aoc_protocol::Provider;
+use aoc_protocol::QuotaProvider;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -49,10 +55,12 @@ fn cache() -> &'static Mutex<Vec<QuotaReading>> {
             .name("quota".into())
             .spawn(|| {
                 let mut claude = ClaudeLive::default();
+                let mut agy = AgyLive::default();
                 loop {
                     let mut out = Vec::new();
                     out.extend(claude.read());
                     out.extend(codex());
+                    out.extend(agy.read());
                     if let Ok(mut c) = cache().lock() {
                         *c = out;
                     }
@@ -74,6 +82,10 @@ fn home() -> Option<PathBuf> {
 }
 
 fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
+    // Regular files only: opening a named pipe would block the quota thread.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let f = std::fs::File::open(path).ok()?;
     if f.metadata().ok()?.len() > max {
         return None;
@@ -122,16 +134,12 @@ struct Figure {
     source: &'static str,
 }
 
-fn reading(provider: Provider, who: &Identity, fig: Option<&Figure>) -> QuotaReading {
+/// `pool`: which of the account's weekly quotas, for an account with several (Antigravity).
+fn reading(provider: QuotaProvider, who: &Identity, pool: Option<&str>, fig: Option<&Figure>) -> QuotaReading {
     QuotaReading {
-        account: account_key(
-            match provider {
-                Provider::ClaudeCode => "claude_code",
-                _ => "codex",
-            },
-            &who.id,
-        ),
+        account: account_key(provider.as_str(), &who.id),
         provider,
+        pool: pool.map(str::to_string),
         label: who.email.clone(),
         plan: who.plan.clone(),
         used_pct: fig.map(|f| f.used.clamp(0.0, 100.0) as f32),
@@ -210,7 +218,7 @@ impl ClaudeLive {
             (Some(l), Some(c)) => Some(if c.at_ms > l.at_ms { c } else { l }),
             (l, c) => l.or(c),
         };
-        Some(reading(Provider::ClaudeCode, &who, fig.as_ref()))
+        Some(reading(QuotaProvider::ClaudeCode, &who, None, fig.as_ref()))
     }
 
     /// The account of the login in `creds_dir`, with its weekly figure when the usage endpoint
@@ -338,7 +346,7 @@ fn codex() -> Option<QuotaReading> {
     if let Some((_, Some(plan))) = &fig {
         who.plan = Some(plan.clone());
     }
-    Some(reading(Provider::Codex, &who, fig.as_ref().map(|(f, _)| f)))
+    Some(reading(QuotaProvider::Codex, &who, None, fig.as_ref().map(|(f, _)| f)))
 }
 
 /// The most recently written transcripts (`sessions/YYYY/MM/DD/*.jsonl`) from the newest day
@@ -467,6 +475,213 @@ fn base64url(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// ---------------------------------------------------------------------------
+// Antigravity
+// ---------------------------------------------------------------------------
+
+/// The hub's API (Connect protocol over JSON), and the caller it expects.
+const AGY_SERVICE: &str = "exa.language_server_pb.LanguageServerService";
+const AGY_BODY: &str = r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#;
+const AGY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A hub answers from its own cache and refreshes it in the background, so the first answer from
+/// a hub that has sat idle can be days old: it is asked again after this, and only the second
+/// answer is used.
+const AGY_SETTLE: Duration = Duration::from_secs(3);
+/// Longest token, and longest pool key, taken from what a hub says.
+const AGY_MAX_TOKEN: usize = 256;
+const AGY_MAX_POOL: usize = 32;
+
+#[derive(Default)]
+struct AgyLive;
+
+/// A running `agy`'s hub, as its `hub_<port>.json` announces it.
+#[derive(PartialEq)]
+struct Hub {
+    pid: u32,
+    port: u16,
+    /// Sent back to the hub with every call; never shown.
+    csrf: String,
+}
+
+impl std::fmt::Debug for Hub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hub").field("pid", &self.pid).field("port", &self.port).finish_non_exhaustive()
+    }
+}
+
+impl AgyLive {
+    /// The signed-in account's weekly quotas, one reading per pool, from the newest hub that
+    /// answers. Nothing while no `agy` is running.
+    fn read(&mut self) -> Vec<QuotaReading> {
+        let Some(home) = home() else { return Vec::new() };
+        let mut sys = sysinfo::System::new();
+        let hubs = agy_hubs(&agy_dir(&home), |pid| pid_alive(&mut sys, pid));
+        let Some(client) = agy_client() else { return Vec::new() };
+        hubs.iter().find_map(|hub| self.ask(&client, hub)).unwrap_or_default()
+    }
+
+    /// `None` when this hub did not answer (the next one is tried).
+    ///
+    /// Whose account it is is asked on every pass, before and after the figures, and the figures
+    /// are used only if both answers name the same account: a hub that changed account (or a
+    /// new hub on a reused pid or port) mid-pass is skipped rather than credited to the wrong one.
+    fn ask(&mut self, client: &reqwest::blocking::Client, hub: &Hub) -> Option<Vec<QuotaReading>> {
+        let who = agy_identity(&agy_call(client, hub, "GetUserStatus")?)?;
+        // The first answer may be the hub's stale cache; asking starts its refresh.
+        agy_call(client, hub, "RetrieveUserQuotaSummary")?;
+        std::thread::sleep(AGY_SETTLE);
+        let summary = agy_call(client, hub, "RetrieveUserQuotaSummary")?;
+        let after = agy_identity(&agy_call(client, hub, "GetUserStatus")?)?;
+        if after.id != who.id {
+            return None;
+        }
+        let pools = agy_pools(&summary, now_ms())?;
+        Some(
+            pools
+                .iter()
+                .map(|(pool, fig)| reading(QuotaProvider::Antigravity, &who, Some(pool), fig.as_ref()))
+                .collect(),
+        )
+    }
+}
+
+/// Where each running `agy` announces its hub (`%USERPROFILE%\.gemini\...` on Windows).
+fn agy_dir(home: &Path) -> PathBuf {
+    home.join(".gemini").join("antigravity").join("daemon")
+}
+
+fn pid_alive(sys: &mut sysinfo::System, pid: u32) -> bool {
+    let pid = sysinfo::Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[pid]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing(),
+    );
+    sys.process(pid).is_some()
+}
+
+/// Loopback only: no proxy (one would otherwise be taken from the system settings), no redirects.
+fn agy_client() -> Option<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(AGY_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()
+}
+
+/// The live hubs announced in `dir`, newest first. A file stays behind after its `agy` exits, so
+/// one whose process is gone is skipped, as is one that does not read as a hub.
+fn agy_hubs(dir: &Path, mut alive: impl FnMut(u32) -> bool) -> Vec<Hub> {
+    let mut found: Vec<(SystemTime, Hub)> = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        if !name.to_str().is_some_and(|n| n.starts_with("hub_") && n.ends_with(".json")) {
+            continue;
+        }
+        let Some(hub) = read_json(&e.path(), MAX_SMALL).as_ref().and_then(agy_hub) else {
+            continue;
+        };
+        if alive(hub.pid) {
+            found.push((e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), hub));
+        }
+    }
+    found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    found.into_iter().map(|(_, h)| h).collect()
+}
+
+/// A hub file's process, port and token; `None` unless all three are of the expected form (the
+/// token goes into a header, so nothing but letters, digits and dashes).
+fn agy_hub(v: &Value) -> Option<Hub> {
+    let csrf = v.get("csrfToken")?.as_str()?;
+    if csrf.is_empty() || csrf.len() > AGY_MAX_TOKEN || !csrf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+    Some(Hub {
+        pid: u32::try_from(v.get("pid")?.as_u64()?).ok().filter(|p| *p != 0)?,
+        port: u16::try_from(v.get("httpPort")?.as_u64()?).ok().filter(|p| *p != 0)?,
+        csrf: csrf.to_string(),
+    })
+}
+
+/// One call to a hub; `None` when it fails, is refused, or the answer is too large or not JSON.
+fn agy_call(client: &reqwest::blocking::Client, hub: &Hub, method: &str) -> Option<Value> {
+    let resp = client
+        .post(format!("http://127.0.0.1:{}/{AGY_SERVICE}/{method}", hub.port))
+        .header("Content-Type", "application/json")
+        .header("X-Codeium-Csrf-Token", &hub.csrf)
+        .header("Connect-Protocol-Version", "1")
+        .body(AGY_BODY)
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    resp.take(MAX_SMALL + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_SMALL {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
+}
+
+/// Whose account a hub is signed in to. The email is the only id it gives, so it is the key
+/// (lowercased).
+fn agy_identity(status: &Value) -> Option<Identity> {
+    let email = str_at(status, "/userStatus/email")?;
+    Some(Identity {
+        id: email.to_lowercase(),
+        email: Some(email.to_string()),
+        plan: str_at(status, "/userStatus/planStatus/planInfo/planName").map(str::to_string),
+    })
+}
+
+/// The weekly quotas in a quota summary, by pool (the bucket id without its `-weekly`), each with
+/// its figure when there is one. The 5-hour buckets are left out. `None` when the answer is not a
+/// summary.
+fn agy_pools(summary: &Value, now: i64) -> Option<Vec<(String, Option<Figure>)>> {
+    let resp = summary.get("response")?.as_object()?;
+    let mut out: Vec<(String, Option<Figure>)> = Vec::new();
+    let groups = resp.get("groups").and_then(Value::as_array).into_iter().flatten();
+    for b in groups.filter_map(|g| g.get("buckets")?.as_array()).flatten() {
+        if b.get("window").and_then(Value::as_str) != Some("weekly") {
+            continue;
+        }
+        let Some(id) = str_at(b, "/bucketId") else { continue };
+        let pool = id.strip_suffix("-weekly").unwrap_or(id);
+        let well_formed = !pool.is_empty()
+            && pool.len() <= AGY_MAX_POOL
+            && pool.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+        if well_formed && !out.iter().any(|(p, _)| p == pool) {
+            out.push((pool.to_string(), agy_figure(b, now)));
+        }
+    }
+    Some(out)
+}
+
+/// A weekly bucket's figure. Zero values are left out of the answer, so a bucket without a
+/// remaining fraction is used up when it says when it resets, and unknown when it does not. An
+/// unused bucket's reset time is a week from now and moves on every time, so it is not reported.
+fn agy_figure(bucket: &Value, now: i64) -> Option<Figure> {
+    let resets_ms = str_at(bucket, "/resetTime")
+        .and_then(crate::outbox::time::rfc3339_to_ms)
+        .filter(|ms| *ms > 0);
+    let remaining = match bucket.get("remainingFraction") {
+        Some(v) => v.as_f64()?,
+        None => {
+            resets_ms?;
+            0.0
+        }
+    }
+    .clamp(0.0, 1.0);
+    Some(Figure {
+        used: (1.0 - remaining) * 100.0,
+        resets_at: resets_ms.filter(|_| remaining < 1.0).map(rfc3339_ms),
+        at_ms: now,
+        source: "live",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,10 +763,151 @@ mod tests {
     #[test]
     fn a_signed_in_account_without_a_figure_is_still_reported() {
         let who = Identity { id: "a".into(), email: Some("x@y".into()), plan: None };
-        let r = reading(Provider::Codex, &who, None);
+        let r = reading(QuotaProvider::Codex, &who, None, None);
         assert_eq!(r.used_pct, None);
         assert_eq!(r.observed_at, None);
         assert_eq!(r.source, "none");
         assert_eq!(r.account, account_key("codex", "a"));
+    }
+
+    /// The summary a hub gave (trimmed), plus a bucket per case the parser must handle.
+    const AGY_SUMMARY: &str = r#"{"response":{"groups":[
+      {"displayName":"Gemini Models","buckets":[
+        {"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":0,"resetTime":"2026-12-03T07:02:06Z"},
+        {"bucketId":"gemini-5h","displayName":"Five Hour Limit Remaining","window":"5h","remainingFraction":1,"resetTime":"2026-11-30T03:23:12Z"}]},
+      {"displayName":"Claude and GPT models","buckets":[
+        {"bucketId":"3p-weekly","displayName":"Weekly Limit Remaining","window":"weekly","remainingFraction":1,"resetTime":"2026-12-06T22:00:00Z"},
+        {"bucketId":"3p-5h","displayName":"Five Hour Limit Remaining","window":"5h","remainingFraction":1}]}],
+     "description":"Within each group, models share a weekly limit and a 5-hour limit."}}"#;
+
+    fn agy_bucket(json: &str) -> Option<Figure> {
+        agy_figure(&serde_json::from_str(json).unwrap(), 1_000)
+    }
+
+    #[test]
+    fn agy_reports_weekly_pools_only_keyed_without_the_suffix() {
+        let pools = agy_pools(&serde_json::from_str(AGY_SUMMARY).unwrap(), 1_000).unwrap();
+        let keys: Vec<&str> = pools.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(keys, ["gemini", "3p"]);
+        let gemini = pools[0].1.as_ref().unwrap();
+        assert_eq!(gemini.used, 100.0);
+        assert_eq!(gemini.resets_at.as_deref(), Some("2026-12-03T07:02:06.000Z"));
+        assert_eq!((gemini.at_ms, gemini.source), (1_000, "live"));
+        // Unused: its reset time is always a week from now, so it is not reported.
+        let unused = pools[1].1.as_ref().unwrap();
+        assert_eq!(unused.used, 0.0);
+        assert_eq!(unused.resets_at, None);
+        // Not a summary at all.
+        assert!(agy_pools(&serde_json::json!({"code": "unauthenticated"}), 0).is_none());
+    }
+
+    #[test]
+    fn agy_omitted_fraction_is_used_up_only_when_the_bucket_says_when_it_resets() {
+        let used_up = agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly","resetTime":"2026-12-03T07:02:06Z"}"#).unwrap();
+        assert_eq!(used_up.used, 100.0);
+        assert_eq!(used_up.resets_at.as_deref(), Some("2026-12-03T07:02:06.000Z"));
+        assert!(agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly"}"#).is_none());
+        // The zero time is no reset time.
+        assert!(agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-01T00:00:00Z"}"#).is_none());
+        assert!(agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly","resetTime":"soon"}"#).is_none());
+        let part = agy_bucket(r#"{"window":"weekly","remainingFraction":0.25,"resetTime":"2026-12-03T07:02:06.123456Z"}"#).unwrap();
+        assert!((part.used - 75.0).abs() < 1e-9);
+        assert_eq!(part.resets_at.as_deref(), Some("2026-12-03T07:02:06.123Z"));
+    }
+
+    #[test]
+    fn agy_pools_are_reported_per_account_with_their_key() {
+        let status = serde_json::json!({"userStatus": {"email": "Someone@Example.test",
+            "planStatus": {"planInfo": {"planName": "Pro"}}}});
+        let who = agy_identity(&status).unwrap();
+        assert_eq!(who.plan.as_deref(), Some("Pro"));
+        let pools = agy_pools(&serde_json::from_str(AGY_SUMMARY).unwrap(), 1_000).unwrap();
+        let r = reading(QuotaProvider::Antigravity, &who, Some(&pools[0].0), pools[0].1.as_ref());
+        assert_eq!(r.account, account_key("antigravity", "someone@example.test"));
+        assert_eq!(r.pool.as_deref(), Some("gemini"));
+        assert_eq!(r.label.as_deref(), Some("Someone@Example.test"));
+        assert_eq!(r.used_pct, Some(100.0));
+        assert!(agy_identity(&serde_json::json!({"userStatus": {}})).is_none());
+    }
+
+    #[test]
+    fn agy_hub_files_of_exited_processes_and_bad_tokens_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("aoc-quota-agy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = |name: &str, pid: u32, port: u16, csrf: &str, age_s: u64| {
+            let p = dir.join(name);
+            let body = serde_json::json!({"pid": pid, "httpPort": port, "httpsPort": 1, "lsVersion": "x", "csrfToken": csrf});
+            std::fs::write(&p, body.to_string()).unwrap();
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(age_s)).unwrap();
+        };
+        hub("hub_1001.json", 11, 1001, "0f1e2d3c-aaaa-bbbb", 10); // newest, but its process is gone
+        hub("hub_1002.json", 12, 1002, "1a2b-3c4d", 300);
+        hub("hub_1003.json", 13, 1003, "5e6f-7a8b", 60);
+        hub("hub_1004.json", 14, 1004, "bad token\r\nX-Other: 1", 0);
+        hub("hub_1005.json", 15, 1005, "bad$token", 0);
+        hub("other_1006.json", 16, 1006, "9c9c", 0);
+        let hubs = agy_hubs(&dir, |pid| pid != 11);
+        let ports: Vec<u16> = hubs.iter().map(|h| h.port).collect();
+        assert_eq!(ports, [1003, 1002], "live hubs, newest first");
+        assert_eq!(hubs[0].csrf, "5e6f-7a8b");
+        // And the token is never shown.
+        assert!(!format!("{:?}", hubs[0]).contains("5e6f"));
+        assert!(agy_hub(&serde_json::json!({"pid": 1, "httpPort": 2, "csrfToken": ""})).is_none());
+        assert!(agy_hub(&serde_json::json!({"pid": 1, "httpPort": 70000, "csrfToken": "ok"})).is_none());
+        assert!(agy_hub(&serde_json::json!({"pid": 0, "httpPort": 2, "csrfToken": "ok"})).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_our_own_process_counts_as_alive() {
+        let mut sys = sysinfo::System::new();
+        assert!(pid_alive(&mut sys, std::process::id()));
+    }
+
+    /// `cargo test -p aoc-observer agy_probe -- --ignored --nocapture`: this machine's
+    /// Antigravity buckets, first and second answer (ids, fractions and reset times only: no
+    /// email, no token).
+    #[test]
+    #[ignore]
+    fn agy_probe() {
+        let mut sys = sysinfo::System::new();
+        let hubs = agy_hubs(&agy_dir(&home().unwrap()), |pid| pid_alive(&mut sys, pid));
+        println!("live hubs: {}", hubs.len());
+        let client = agy_client().unwrap();
+        let show = |label: &str, v: &Value| {
+            for g in v.pointer("/response/groups").and_then(Value::as_array).into_iter().flatten() {
+                for b in g.get("buckets").and_then(Value::as_array).into_iter().flatten() {
+                    println!(
+                        "  {label} {} window={} remainingFraction={} resetTime={}",
+                        b.get("bucketId").unwrap_or(&Value::Null),
+                        b.get("window").unwrap_or(&Value::Null),
+                        b.get("remainingFraction").unwrap_or(&Value::Null),
+                        b.get("resetTime").unwrap_or(&Value::Null),
+                    );
+                }
+            }
+        };
+        for hub in &hubs {
+            let Some(first) = agy_call(&client, hub, "RetrieveUserQuotaSummary") else {
+                println!("hub pid {}: no answer", hub.pid);
+                continue;
+            };
+            std::thread::sleep(AGY_SETTLE);
+            let Some(second) = agy_call(&client, hub, "RetrieveUserQuotaSummary") else { continue };
+            println!("hub pid {}:", hub.pid);
+            show("first ", &first);
+            show("second", &second);
+            let status = agy_call(&client, hub, "GetUserStatus");
+            println!("  identity found: {}", status.as_ref().and_then(agy_identity).is_some());
+            break;
+        }
+        for r in AgyLive::default().read() {
+            println!(
+                "reading: pool={:?} plan={:?} used_pct={:?} resets_at={:?} source={}",
+                r.pool, r.plan, r.used_pct, r.resets_at, r.source
+            );
+        }
     }
 }
