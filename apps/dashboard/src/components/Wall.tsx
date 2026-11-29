@@ -704,7 +704,7 @@ export function Wall({
         )}
 
         {snapshot && (snapshot.quotas?.length ?? 0) > 0 && (
-          <AccountStrip quotas={snapshot.quotas} machines={snapshot.machines} boardNow={boardNow} />
+          <AccountStrip quotas={snapshot.quotas} boardNow={boardNow} />
         )}
 
         <footer className="foot">

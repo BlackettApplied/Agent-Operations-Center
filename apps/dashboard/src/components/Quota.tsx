@@ -1,4 +1,4 @@
-import type { AccountQuota, Machine, Provider } from "@aoc/protocol";
+import type { AccountQuota, Provider } from "@aoc/protocol";
 import { createContext, useContext } from "react";
 import { fmtAge, PROVIDER_LABEL } from "../lib/format";
 
@@ -91,18 +91,10 @@ export function RowQuota({ provider, machineId }: { provider: Provider; machineI
   return q ? <QuotaRing quota={q} now={now} /> : null;
 }
 
-/** Every account the system has seen: what is left of each, and where it is signed in. */
-export function AccountStrip({
-  quotas,
-  machines,
-  boardNow,
-}: {
-  quotas: AccountQuota[];
-  machines: Machine[];
-  boardNow: number;
-}) {
+/** Every account the system has seen and what is left of each: where to switch a machine to.
+ *  (Not signed in anywhere now: dashed.) */
+export function AccountStrip({ quotas, boardNow }: { quotas: AccountQuota[]; boardNow: number }) {
   if (quotas.length === 0) return null;
-  const name = new Map(machines.map((m) => [m.machineId, m.name]));
   const lowCount = quotas.filter((q) => level(left(q, boardNow).pct) === "low").length;
   return (
     <section className="machine-strip account-strip" aria-label="Agent accounts">
@@ -118,12 +110,11 @@ export function AccountStrip({
       <div className="ms-list">
         {quotas.map((q) => {
           const l = left(q, boardNow);
-          const where = q.machineIds.map((id) => name.get(id)).filter(Boolean);
           const resets = fmtResets(q.resetsAt, boardNow);
           return (
             <div
               key={`${q.provider}:${q.account}`}
-              className={`ms-card acct-card${where.length === 0 ? " idle" : ""}${level(l.pct) === "low" ? " bad" : ""}`}
+              className={`ms-card acct-card${q.machineIds.length === 0 ? " idle" : ""}${level(l.pct) === "low" ? " bad" : ""}`}
               title={quotaTitle(q, boardNow)}
             >
               <QuotaRing quota={q} now={boardNow} size="lg" />
@@ -142,10 +133,6 @@ export function AccountStrip({
                       <span>{resets}</span>
                     </>
                   )}
-                  <span className="sepdot">·</span>
-                  <span className={where.length === 0 ? "ms-stat muted" : undefined}>
-                    {where.length > 0 ? where.join(", ") : "not signed in"}
-                  </span>
                 </div>
               </div>
             </div>

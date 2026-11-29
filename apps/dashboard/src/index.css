@@ -14,7 +14,7 @@
   --coral: #ff7566;
   --sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, Menlo, monospace;
-  --c-g: 7.9rem;
+  --c-g: 6.2rem;
   /* density 0 = comfortable. fit() steps to .d1 (tighter spacing) only when the board would
      overflow; past that the board scrolls. */
   --tier-gap: 2rem;
@@ -133,7 +133,7 @@
   height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 2.2rem 4rem 1.6rem;
+  padding: 2.2rem 4rem 1.6rem 1.8rem;
 }
 
 /* top strip */
@@ -1257,9 +1257,21 @@
   gap: 0.6rem;
 }
 
+.g-head {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+
 .g-ic {
   display: flex;
   line-height: 1;
+}
+
+.g-head .q-ring {
+  margin: 0;
+  width: 1.2rem;
+  height: 1.2rem;
 }
 
 .g-tags {
@@ -1271,12 +1283,12 @@
 
 .g-prov {
   padding-left: 0.1rem;
-  font-family: var(--mono);
-  font-size: 0.95rem;
+  font-family: var(--sans);
+  font-size: 0.78rem;
   line-height: 1.35;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.01em;
   white-space: nowrap;
-  color: var(--ink-3);
+  color: var(--ink-4);
 }
 
 /* Inline copies of those tags are for phone only. */
@@ -1357,6 +1369,100 @@
     overflow-y: auto;
     background: var(--bg);
     box-shadow: 0 1.4rem 1.6rem -1.4rem rgba(0, 0, 0, 0.95);
+  }
+}
+
+/* Desktop: the tiers below Needs you share one set of columns, so machine names, buttons and
+   times line up from Your move down through Working, Idle and the rest. Each of those rows is
+   a card, with its tier's colour on the left edge. */
+@media (min-width: 601px) {
+  .board {
+    display: grid;
+    grid-template-columns: var(--c-g) minmax(0, 1fr) auto auto auto auto;
+    /* Rows keep their content's height (a grid would otherwise squeeze the scrolling Needs
+       you tier to fit). */
+    grid-auto-rows: max-content;
+    column-gap: 1.6rem;
+    align-content: start;
+  }
+
+  .board > * {
+    grid-column: 1 / -1;
+  }
+
+  .board > .tier:not(.t-ny):not(.t-mm) {
+    grid-template-columns: subgrid;
+  }
+
+  /* Your move has no activity trace: its main line takes that column. */
+  .row.ym {
+    grid-template-areas:
+      "g main main where btns age"
+      "g ev ev ev ev cap";
+  }
+
+  .t-ym > h2,
+  .t-wk > h2,
+  .t-idle > h2,
+  .t-fin > h2,
+  .t-lk > h2,
+  .t-unk > h2 {
+    border-bottom-color: transparent;
+    padding-bottom: 0.15rem;
+  }
+
+  .t-wk > h2 {
+    color: #5fbf8a;
+  }
+
+  .t-ym > .row,
+  .t-wk > .row,
+  .t-idle > .row,
+  .t-fin > .row,
+  .t-lk > .row,
+  .t-unk > .row {
+    --card-edge: #3a4552;
+    margin-top: 0.6rem;
+    border: 1px solid #1c232c;
+    border-left: 0.3rem solid var(--card-edge);
+    border-radius: 0.8rem;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.015) 60%);
+    padding-left: 1.3rem;
+  }
+
+  .t-ym > .row {
+    --card-edge: rgba(140, 200, 255, 0.75);
+    border-color: rgba(140, 200, 255, 0.14);
+    background: linear-gradient(90deg, rgba(140, 200, 255, 0.07), rgba(140, 200, 255, 0.015) 60%);
+  }
+
+  .t-wk > .row {
+    --card-edge: rgba(95, 191, 138, 0.75);
+    border-color: rgba(95, 191, 138, 0.12);
+    background: linear-gradient(90deg, rgba(95, 191, 138, 0.06), rgba(255, 255, 255, 0.012) 60%);
+  }
+
+  .t-unk > .row {
+    --card-edge: rgba(255, 117, 102, 0.5);
+  }
+
+  /* The card's first line names it: project bright, topic in the tier's colour. The message
+     under it steps back a little. */
+  .t-wk .proj {
+    color: var(--ink-1);
+    font-weight: 500;
+  }
+
+  .t-wk .topic {
+    color: #8fcfac;
+  }
+
+  .t-ym .topic {
+    color: #a9d4f5;
+  }
+
+  .t-wk .said q {
+    color: var(--ink-2);
   }
 }
 
@@ -2459,7 +2565,8 @@
   background: rgba(255, 255, 255, 0.05);
 }
 
-.wk .btns .rdid.compact .rdid-num {
+.wk .btns .rdid.compact .rdid-num,
+.ym .btns .rdid.compact .rdid-num {
   display: none;
 }
 
@@ -2635,19 +2742,6 @@
 }
 .q-ring.q-stale {
   opacity: 0.45;
-}
-.g-chip-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-.g-chip-line:empty {
-  display: none;
-}
-.g-chip-line .q-ring {
-  margin-left: 0;
-  width: 1.05rem;
-  height: 1.05rem;
 }
 .account-strip {
   margin-top: 0.6rem;
@@ -3770,21 +3864,24 @@
     display: none;
   }
 
-  .wk .connect.mini {
+  .wk .connect.mini,
+  .ym .connect.mini {
     min-width: 3.4rem;
     min-height: 3.4rem;
     justify-content: center;
     font-size: 1.35rem;
   }
 
-  .wk .btns .rdid.compact {
+  .wk .btns .rdid.compact,
+  .ym .btns .rdid.compact {
     min-height: 3.4rem;
     padding: 0.4rem 0.7rem;
     border: 1px solid var(--rule);
     font-size: 1.1rem;
   }
 
-  .wk .btns .rdid.compact .rdid-num {
+  .wk .btns .rdid.compact .rdid-num,
+  .ym .btns .rdid.compact .rdid-num {
     display: inline;
   }
 

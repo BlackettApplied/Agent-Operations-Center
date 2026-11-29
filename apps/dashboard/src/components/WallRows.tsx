@@ -247,6 +247,24 @@ function SessionBadges({
   );
 }
 
+/** The row's state icon, with the weekly quota ring of the machine's account beside it. */
+function RowHead({
+  icon,
+  provider,
+  machineId,
+}: {
+  icon: ReactNode;
+  provider: Provider;
+  machineId: string;
+}) {
+  return (
+    <span className="g-head">
+      <span className="g-ic">{icon}</span>
+      <RowQuota provider={provider} machineId={machineId} />
+    </span>
+  );
+}
+
 /**
  * Under the row's state icon: headless / host app badges, then the provider. On a Working-style
  * or Your move row they live in the left column so the main line keeps its room. On phone that
@@ -254,12 +272,10 @@ function SessionBadges({
  */
 function RowTags({
   provider,
-  machineId,
   attended,
   hostApp,
 }: {
   provider: Provider;
-  machineId?: string;
   attended?: boolean;
   hostApp?: HostApp | null;
 }) {
@@ -271,34 +287,22 @@ function RowTags({
           headless
         </span>
       )}
-      <span className="g-chip-line">
-        {host && (
-          <span className="badge badge-host" title={`Host app: ${host}`}>
-            {host}
-          </span>
-        )}
-        <RowQuota provider={provider} machineId={machineId} />
-      </span>
+      {host && (
+        <span className="badge badge-host" title={`Host app: ${host}`}>
+          {host}
+        </span>
+      )}
       <span className="g-prov">{PROVIDER_LABEL[provider] ?? provider}</span>
     </span>
   );
 }
 
 /** The branch on the main line; the provider before it shows only on phone (see RowTags). */
-function BranchMeta({
-  provider,
-  machineId,
-  branch,
-}: {
-  provider: Provider;
-  machineId?: string;
-  branch: string | null;
-}) {
+function BranchMeta({ provider, branch }: { provider: Provider; branch: string | null }) {
   return (
     <span className={`meta${branch ? "" : " no-branch"}`}>
       <span className="meta-prov">
         {PROVIDER_LABEL[provider] ?? provider}
-        <RowQuota provider={provider} machineId={machineId} />
         {branch ? " · " : ""}
       </span>
       {branch}
@@ -551,15 +555,8 @@ export function YourMoveRow({
   return (
     <article className={`row ym${isLastKnown ? " lk" : ""}`}>
       <span className="g">
-        <span className="g-ic">
-          <TurnDoneIcon />
-        </span>
-        <RowTags
-          provider={item.provider}
-          machineId={item.machineId}
-          attended={session?.attended}
-          hostApp={session?.hostApp}
-        />
+        <RowHead icon={<TurnDoneIcon />} provider={item.provider} machineId={item.machineId} />
+        <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
       </span>
       <div className="main">
         <span className="verb">{item.title}</span>
@@ -572,7 +569,7 @@ export function YourMoveRow({
             className="badges badges-inline"
           />
         )}
-        <BranchMeta provider={item.provider} machineId={item.machineId} branch={item.branch} />
+        <BranchMeta provider={item.provider} branch={item.branch} />
         {session?.activityLabel && <span className="fact bg-work">{session.activityLabel}</span>}
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
@@ -584,7 +581,8 @@ export function YourMoveRow({
         <MachineName machine={machine} onSelectMachine={onSelectMachine} />
       </div>
       <div className="btns">
-        <ConnectButton machine={machine} kind="ghost" />
+        <ConnectButton machine={machine} kind="mini" />
+        <CopyRustdeskButton machine={machine} compact />
       </div>
       <div className="age">
         <span>{fmtAge((boardNow - item.since) / 1000)}</span>
@@ -609,9 +607,6 @@ export function YourMoveRow({
           <span key="src">{item.sourceLabel}</span>,
         ])}
         <EvidenceList list={item.evidence} boardNow={boardNow} sep />
-      </div>
-      <div className="act">
-        <CopyRustdeskButton machine={machine} compact />
       </div>
       <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
     </article>
@@ -748,25 +743,14 @@ export function SessionRowView({
   return (
     <article className={classes}>
       <span className="g">
-        <span className="g-ic">
-          {lk ? (
-            <LastKnownIcon />
-          ) : fin ? (
-            <FinishedIcon />
-          ) : unk ? (
-            <EyeOffIcon />
-          ) : idle ? (
-            <IdleIcon />
-          ) : (
-            <WorkingIcon />
-          )}
-        </span>
-        <RowTags
+        <RowHead
+          icon={
+            lk ? <LastKnownIcon /> : fin ? <FinishedIcon /> : unk ? <EyeOffIcon /> : idle ? <IdleIcon /> : <WorkingIcon />
+          }
           provider={session.provider}
           machineId={session.machineId}
-          attended={session.attended}
-          hostApp={session.hostApp}
         />
+        <RowTags provider={session.provider} attended={session.attended} hostApp={session.hostApp} />
       </span>
       <div className="main">
         <span className="proj">{session.project}</span>
@@ -776,7 +760,7 @@ export function SessionRowView({
           hostApp={session.hostApp}
           className="badges badges-inline"
         />
-        <BranchMeta provider={session.provider} machineId={session.machineId} branch={session.branch} />
+        <BranchMeta provider={session.provider} branch={session.branch} />
         {session.facts.map((f, idx) => (
           <span key={`${f.code}-${idx}`} className={`fact conf ${f.confidence}`}>
             <ConfIcon kind={f.confidence} />
