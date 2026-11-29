@@ -10,6 +10,6 @@ spikes/hooks/logs
 # dev-only
 .aoc-dev/
 apps/dashboard/.screens/
-.codex-reviews/*.log
+.codex-reviews/
 .playwright-cli/
 crates/protocol/bindings/
