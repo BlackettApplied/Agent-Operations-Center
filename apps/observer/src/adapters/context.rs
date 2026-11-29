@@ -694,8 +694,32 @@ pub fn codex_title(thread_id: &str) -> Option<String> {
 
 /// A Codex thread's title and rollout file, read-only from Codex's state DB.
 pub fn codex_thread(thread_id: &str) -> Option<(Option<String>, Option<PathBuf>)> {
+    let conn = codex_state_db()?;
+    let (title, rollout): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT COALESCE(NULLIF(name, ''), title), rollout_path FROM threads WHERE id = ?1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    Some((
+        title.as_deref().and_then(title_line),
+        rollout.filter(|p| !p.is_empty()).map(PathBuf::from),
+    ))
+}
+
+/// Whether Codex keeps this thread in its thread list: `None` when that cannot be told.
+pub fn codex_thread_saved(thread_id: &str) -> Option<bool> {
+    match codex_state_db()?.query_row("SELECT 1 FROM threads WHERE id = ?1", [thread_id], |_| Ok(())) {
+        Ok(()) => Some(true),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Codex's thread database, newest schema version first (`state_5.sqlite`, ...), read-only.
+fn codex_state_db() -> Option<rusqlite::Connection> {
     let dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".codex")))?;
-    // Newest schema version first (`state_5.sqlite`, ...).
     let mut dbs: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)
         .ok()?
         .flatten()
@@ -713,17 +737,7 @@ pub fn codex_thread(thread_id: &str) -> Option<(Option<String>, Option<PathBuf>)
     )
     .ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
-    let (title, rollout): (Option<String>, Option<String>) = conn
-        .query_row(
-            "SELECT COALESCE(NULLIF(name, ''), title), rollout_path FROM threads WHERE id = ?1",
-            [thread_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok()?;
-    Some((
-        title.as_deref().and_then(title_line),
-        rollout.filter(|p| !p.is_empty()).map(PathBuf::from),
-    ))
+    Some(conn)
 }
 
 #[cfg(test)]

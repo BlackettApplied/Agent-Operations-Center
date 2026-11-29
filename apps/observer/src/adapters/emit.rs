@@ -167,6 +167,9 @@ pub fn emit_payload_str(
         return false;
     };
 
+    if is_app_internal_codex_thread(provider, obj) {
+        return true;
+    }
     let record = build_inbox_record(provider, event_arg, obj, received_at_ms);
     if !enqueue(db_path, &record) {
         store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
@@ -181,6 +184,17 @@ pub fn emit_payload_str(
         }
     }
     true
+}
+
+/// A thread the Codex app (desktop or IDE extension, through `codex app-server`) runs for itself,
+/// such as project suggestions: it is not saved (no transcript, not in Codex's thread list) and
+/// the app never shows it, so neither does the wall. A `codex exec --ephemeral` run is still the
+/// owner's.
+fn is_app_internal_codex_thread(provider: &str, obj: &Map<String, Value>) -> bool {
+    normalize_provider_name(provider) == "codex"
+        && obj.get("transcript_path").is_some_and(Value::is_null)
+        && matches!(probe_codex_ancestry(), (Some(host), attended) if host == "desktop" && attended != Some(false))
+        && get_str(obj, "session_id").is_some_and(|id| super::context::codex_thread_saved(&id) == Some(false))
 }
 
 /// Put one record in the inbox, or in the spool when the database is busy (or when earlier
