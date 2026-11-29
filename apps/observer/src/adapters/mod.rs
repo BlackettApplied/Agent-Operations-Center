@@ -141,6 +141,7 @@ pub fn process_inbox(conn: &Connection) -> Result<usize, String> {
             "claude_code" | "claude" => claude::normalize_and_enqueue(conn, row),
             "codex" => codex::normalize_and_enqueue(conn, row),
             signal::SIGNAL_PROVIDER_TAG => signal::normalize_and_enqueue(conn, row),
+            background::CONTEXT_PROVIDER_TAG => background::normalize_context(conn, row),
             other => {
                 tracing::debug!(
                     row_id = row.id,
@@ -204,5 +205,58 @@ pub fn signal_stub(needs: Option<&str>, clear: bool, message: Option<&str>) {
     };
     if let Err(err) = cli::signal(args) {
         eprintln!("aoc signal error: {err}");
+    }
+}
+
+#[cfg(test)]
+mod context_ordering_tests {
+    use super::*;
+    use crate::adapters::emit::AllowlistedHookFields;
+    use crate::outbox::schema::open_db;
+
+    fn hook(conn: &Connection, event: &str, f: AllowlistedHookFields) {
+        conn.execute(
+            "INSERT INTO hook_inbox (received_at, provider, event, fields_json, corr_hash) VALUES ('1795900000000', 'claude_code', ?1, ?2, NULL)",
+            rusqlite::params![event, serde_json::to_string(&f).unwrap()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn final_reply_context_follows_start_and_end() {
+        let dir = std::env::temp_dir().join(format!("aoc-ctx-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_db(dir.join("aoc.db")).unwrap();
+        let sid = "11111111-2222-4333-8444-555555555555";
+        let base = AllowlistedHookFields {
+            session_id: Some(sid.into()),
+            agent_pid: Some(4242),
+            agent_pid_start: Some(1),
+            project: Some("p".into()),
+            ..Default::default()
+        };
+        hook(&conn, "SessionStart", AllowlistedHookFields { hook_event_name: Some("SessionStart".into()), ..base.clone() });
+        hook(&conn, "Stop", AllowlistedHookFields {
+            hook_event_name: Some("Stop".into()),
+            last_message: Some("All six PRs are up; the playtest list is in each PR body.".into()),
+            ..base.clone()
+        });
+        hook(&conn, "SessionEnd", AllowlistedHookFields { hook_event_name: Some("SessionEnd".into()), ..base.clone() });
+        while process_inbox(&conn).unwrap() > 0 {}
+
+        let mut stmt = conn.prepare("SELECT type, body FROM outbox ORDER BY seq").unwrap();
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .flatten()
+            .collect();
+        let types: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        let pos = |t: &str| types.iter().position(|x| *x == t).unwrap_or_else(|| panic!("{t} missing in {types:?}"));
+        let ctx = pos("session.context");
+        assert!(pos("session.started") < ctx && pos("session.ended") < ctx, "{types:?}");
+        assert!(rows[ctx].1.contains("All six PRs are up"), "{}", rows[ctx].1);
+        assert!(rows[ctx].1.contains("last_message_at"), "{}", rows[ctx].1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

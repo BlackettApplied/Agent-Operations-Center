@@ -20,6 +20,7 @@ export type WallFixtureName =
   | "dropped"
   | "missing"
   | "overflow"
+  | "busy"
   | "metrics";
 export type FixtureName = WallFixtureName | "pending" | "login";
 
@@ -34,6 +35,7 @@ export const DEMO_FIXTURES: ReadonlyArray<{ id: FixtureName; keyNum: string; lab
   { id: "dropped", keyNum: "8", label: "Dropped" },
   { id: "pending", keyNum: "9", label: "Pending" },
   { id: "metrics", keyNum: "0", label: "Metrics" },
+  { id: "busy", keyNum: "b", label: "Busy" },
 ];
 
 export function isWallFixture(name: FixtureName | null): name is WallFixtureName {
@@ -47,6 +49,7 @@ export function isWallFixture(name: FixtureName | null): name is WallFixtureName
     name === "dropped" ||
     name === "missing" ||
     name === "overflow" ||
+    name === "busy" ||
     name === "metrics"
   );
 }
@@ -63,6 +66,7 @@ export function parseFixtureParam(search: string): FixtureName | null {
     raw === "dropped" ||
     raw === "missing" ||
     raw === "overflow" ||
+    raw === "busy" ||
     raw === "metrics" ||
     raw === "pending" ||
     raw === "login"
@@ -341,9 +345,11 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "vscode",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Instance culling for dense foliage",
+      lastPrompt: "Get the culling pass under 2 ms on the forest map, then run the full regression.",
+      lastMessage:
+        "Launching 4 subagents for the full regression run; I'll report back when they finish.",
+      lastMessageAt: ago(372),
     },
     {
       sessionId: "s-water",
@@ -370,9 +376,11 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Shoreline foam pass",
+      lastPrompt: "Finish shoreline foam and get it somewhere I can fly it.",
+      lastMessage:
+        "PR #5067 is ready to playtest on workstation; meanwhile I'm moving on to the fog pass.",
+      lastMessageAt: ago(220),
     },
     {
       sessionId: "s-shader",
@@ -406,9 +414,11 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "PSO stutter on first load",
+      lastPrompt: "Fix the hitch when a new material first appears.",
+      lastMessage:
+        "The stutter fix needs a clean cache to measure, so I'm rebuilding the whole shader cache from scratch first. That takes about 40 minutes; I'll compare frame times before and after once it finishes.",
+      lastMessageAt: ago(750),
     },
     {
       sessionId: "s-asset",
@@ -439,6 +449,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
     {
       sessionId: "s-metal",
@@ -465,9 +476,11 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "desktop",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Metal 4 port",
+      lastPrompt: "Port the water shaders to Metal 4.",
+      lastMessage:
+        "While porting the water shaders I noticed the material system is hard to follow, so I've started rewriting the material graph compiler before continuing with the port.",
+      lastMessageAt: ago(1320),
     },
     {
       sessionId: "s-aoc",
@@ -494,9 +507,11 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "vscode",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Fleet utilization views",
+      lastPrompt: "Add the machine drawer Utilization section.",
+      lastMessage:
+        "History API is in and the drawer renders real data. Two reviewers are going over the diff now; next I'll wire the /metrics fleet page.",
+      lastMessageAt: ago(95),
     },
     {
       sessionId: "s-game-client",
@@ -520,9 +535,10 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       attended: true,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Settings panel refresh",
+      lastPrompt: "Rework the graphics settings panel to the new layout.",
+      lastMessage: "Reading the existing settings panel before I change anything.",
+      lastMessageAt: ago(48),
     },
     {
       sessionId: "s-terrain",
@@ -549,6 +565,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
   ];
 }
@@ -961,6 +978,7 @@ function buildHeadless(now: number): WallSnapshot {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
     {
       sessionId: "s-codex-app",
@@ -984,9 +1002,11 @@ function buildHeadless(now: number): WallSnapshot {
       attended: true,
       hostApp: "desktop",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Metal 4 port",
+      lastPrompt: "Port the water shaders to Metal 4.",
+      lastMessage:
+        "Water shaders are ported and the shoreline scene renders. You can playtest it on buildbox; until then I'll hold here.",
+      lastMessageAt: ago(372),
     },
     {
       sessionId: "s-nightly-eval",
@@ -1013,9 +1033,11 @@ function buildHeadless(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
+      topic: "Nightly shader sweep",
       lastPrompt: null,
-      lastMessage: null,
+      lastMessage:
+        "Sweep is 212 of 640 permutations in, no failures so far. Continuing with the DX12 variants.",
+      lastMessageAt: ago(125),
     },
     {
       sessionId: "s-codex-exec-live",
@@ -1039,9 +1061,11 @@ function buildHeadless(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
+      topic: "Cloth NaN soak",
       lastPrompt: null,
-      lastMessage: null,
+      lastMessage:
+        "Reproduced the NaN on seed 4471. Two workers are bisecting the solver change while I write the regression test.",
+      lastMessageAt: ago(70),
     },
     // Finished headless runs: remain visible dimmed for 10 min, excluded from header counts
     {
@@ -1068,7 +1092,9 @@ function buildHeadless(now: number): WallSnapshot {
       endedAt: ago(3 * 60 + 20),
       topic: null,
       lastPrompt: null,
-      lastMessage: null,
+      lastMessage:
+        "Generated LODs for 318 meshes; 4 skipped for non-manifold geometry (listed in the log).",
+      lastMessageAt: ago(200),
     },
     {
       sessionId: "s-fin-2",
@@ -1095,6 +1121,7 @@ function buildHeadless(now: number): WallSnapshot {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
   ];
 
@@ -1378,6 +1405,7 @@ function buildPhone(now: number): WallSnapshot {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
     {
       sessionId: "s-metal",
@@ -1404,6 +1432,7 @@ function buildPhone(now: number): WallSnapshot {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
     {
       sessionId: "s-water",
@@ -1427,9 +1456,11 @@ function buildPhone(now: number): WallSnapshot {
       attended: true,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
-      lastPrompt: null,
-      lastMessage: null,
+      topic: "Shoreline foam pass",
+      lastPrompt: "Finish shoreline foam and get it somewhere I can fly it.",
+      lastMessage:
+        "Foam is in and PR #5067 is up. You can playtest it on buildbox; I'd start with the dusk shoreline.",
+      lastMessageAt: ago(11 * 60),
     },
     {
       sessionId: "s-nightly",
@@ -1453,9 +1484,11 @@ function buildPhone(now: number): WallSnapshot {
       attended: false,
       hostApp: "cli",
       endedAt: null,
-      topic: null,
+      topic: "Nightly shader sweep",
       lastPrompt: null,
-      lastMessage: null,
+      lastMessage:
+        "Sweep is 212 of 640 permutations in, no failures so far. Continuing with the DX12 variants.",
+      lastMessageAt: ago(125),
     },
     {
       sessionId: "s-phone-fin",
@@ -1482,6 +1515,7 @@ function buildPhone(now: number): WallSnapshot {
       topic: null,
       lastPrompt: null,
       lastMessage: null,
+      lastMessageAt: null,
     },
   ];
 
@@ -1603,6 +1637,281 @@ function buildPhone(now: number): WallSnapshot {
   };
 }
 
+/**
+ * A busy fleet: more Working and Idle rows than one screen holds, so the board scrolls.
+ * Every Working row carries a mid-turn message; Idle rows carry the reply that ended their turn.
+ */
+function buildBusy(now: number): WallSnapshot {
+  const ago = (s: number) => now - s * 1000;
+  const calm = buildCalm(now);
+  const tr = makeTraces();
+  const traces = [tr.foliage, tr.water, tr.metal, tr.aoc, tr.game-client];
+
+  type Extra = {
+    id: string;
+    project: string;
+    topic: string;
+    branch: string | null;
+    provider: SessionRow["provider"];
+    machineId: string;
+    hostApp: SessionRow["hostApp"];
+    /** Seconds since the turn started (working) or since the session went idle. */
+    since: number;
+    said: string | null;
+    /** Seconds since the agent wrote `said`; null as from an older observer. */
+    saidAgo: number | null;
+    label?: string;
+  };
+
+  const row = (e: Extra, state: "working" | "idle", idx: number): SessionRow => ({
+    sessionId: e.id,
+    provider: e.provider,
+    project: e.project,
+    branch: e.branch,
+    machineId: e.machineId,
+    state,
+    stateSince: ago(e.since),
+    turnStartedAt: state === "working" ? ago(e.since) : null,
+    lastEventAt: state === "working" ? ago(3 + idx) : ago(e.since),
+    freshness: "live",
+    lastReportedAt: null,
+    confidence: "confirmed",
+    evidence:
+      state === "working"
+        ? [ev("last_agent_event", "Last agent event", ago(3 + idx))]
+        : [ev("last_agent_event", "Last agent event", ago(e.since))],
+    subagentsActive: 0,
+    facts: [],
+    activity: state === "working" ? traces[idx % traces.length] : tr.terrain,
+    coverage: "full",
+    activityLabel: e.label ?? null,
+    attended: true,
+    hostApp: e.hostApp,
+    endedAt: null,
+    topic: e.topic,
+    lastPrompt: null,
+    lastMessage: e.said,
+    lastMessageAt: e.said !== null && e.saidAgo !== null ? ago(e.saidAgo) : null,
+  });
+
+  const working: Extra[] = [
+    {
+      id: "s-b-weather",
+      project: "game-client",
+      topic: "Ocean water integration into weather system",
+      branch: "feature/water-surf-v3",
+      provider: "claude_code",
+      machineId: "m-desk",
+      hostApp: "vscode",
+      since: 2 * 3600 + 39 * 60,
+      said: "Storm swell now follows wind direction. You can playtest it on workstation (PR #5067); until then I'm working through the foam LOD popping.",
+      saidAgo: 14 * 60,
+      label: "waiting on 1 subagent, 1 shell",
+    },
+    {
+      id: "s-b-infra",
+      project: "infra-refactor",
+      topic: "Tool duplication error on ops site",
+      branch: null,
+      provider: "claude_code",
+      machineId: "m-desk",
+      hostApp: "vscode",
+      since: 2 * 60,
+      said: "Found it: the tool registry is loaded twice when the ops site hot-reloads. Writing the fix now.",
+      saidAgo: 35,
+    },
+    {
+      id: "s-b-pr4110",
+      project: "game-client",
+      topic: "PR 4110 continuation and planning",
+      branch: "release/next",
+      provider: "claude_code",
+      machineId: "m-rip",
+      hostApp: "vscode",
+      since: 18 * 3600 + 51 * 60,
+      said: "Launching 6 subagents for the overnight soak across all four maps; I'll summarize failures when they finish.",
+      saidAgo: 3 * 3600 + 12 * 60,
+      label: "waiting on 2 subagents, 7 shells",
+    },
+    {
+      id: "s-b-triage",
+      project: "game-client",
+      topic: "Open issue triage and fixes",
+      branch: "release/next",
+      provider: "claude_code",
+      machineId: "m-mini",
+      hostApp: "vscode",
+      since: 64 * 60,
+      said: "12 of 31 issues closed. #4702 and #4688 need your call on scope, so I've parked them and I'm continuing down the list.",
+      saidAgo: 9 * 60,
+      label: "waiting on 1 subagent, 5 shells",
+    },
+    {
+      id: "s-b-media",
+      project: "game-client",
+      topic: "Native media player PR 4980",
+      branch: "fix/4686-gpu-frame-fence-hang",
+      provider: "claude_code",
+      machineId: "m-mbp",
+      hostApp: "vscode",
+      since: 28 * 60,
+      said: "Handed the fence-hang repro to an agy agent; reviewing its patch as soon as it lands.",
+      saidAgo: 21 * 60,
+      label: "waiting on 1 agy agent",
+    },
+    {
+      id: "s-b-backplane",
+      project: "backplane-server",
+      topic: "Backplane engineering specification council",
+      branch: "dev",
+      provider: "claude_code",
+      machineId: "m-mbp",
+      hostApp: "vscode",
+      since: 14 * 60,
+      // From an observer that predates `lastMessageAt`: the message shows without an age.
+      said: "Council round 2 is running: codex on the bus protocol, agy on power budget.",
+      saidAgo: null,
+      label: "waiting on 2 background shells",
+    },
+    {
+      id: "s-b-fog",
+      project: "game-client",
+      topic: "Volumetric fog pass",
+      branch: "feat/fog-froxels",
+      provider: "codex",
+      machineId: "m-air",
+      hostApp: "cli",
+      since: 37 * 60,
+      said: "Froxel grid is rendering; tuning the temporal reprojection to kill the shimmer.",
+      saidAgo: 6 * 60,
+    },
+    {
+      id: "s-b-docs",
+      project: "Agent-Operations-Center",
+      topic: "Observer install docs",
+      branch: "dev",
+      provider: "codex",
+      machineId: "m-air",
+      hostApp: "cli",
+      since: 5 * 60,
+      // A turn that has not said anything yet.
+      said: null,
+      saidAgo: null,
+    },
+  ];
+
+  const idle: Extra[] = [
+    {
+      id: "s-b-i1",
+      project: "game-client",
+      topic: "Audio occlusion probes",
+      branch: "feat/occlusion-probes",
+      provider: "claude_code",
+      machineId: "m-desk",
+      hostApp: "vscode",
+      since: 52 * 60,
+      // Said a while before the session went idle: the message keeps its own age.
+      said: "Probes bake in 40s now. Ready for you to listen in the cave map whenever you have a minute.",
+      saidAgo: 71 * 60,
+    },
+    {
+      id: "s-b-i2",
+      project: "game-client",
+      topic: "Crash on avatar load",
+      branch: "fix/4711-avatar-null",
+      provider: "claude_code",
+      machineId: "m-rip",
+      hostApp: "vscode",
+      since: 2 * 3600 + 5 * 60,
+      said: "Fixed and merged in PR #5052; nothing left on this one.",
+      saidAgo: 2 * 3600 + 5 * 60,
+    },
+    {
+      id: "s-b-i3",
+      project: "backplane-server",
+      topic: "Connector pinout review",
+      branch: "dev",
+      provider: "codex",
+      machineId: "m-mini",
+      hostApp: "cli",
+      since: 3 * 3600 + 40 * 60,
+      said: "Pinout rev C matches the spec. Two open questions are in the review doc.",
+      saidAgo: 3 * 3600 + 40 * 60,
+    },
+    {
+      id: "s-b-i4",
+      project: "infra-refactor",
+      topic: "Build cache on build1",
+      branch: "infra/sccache",
+      provider: "claude_code",
+      machineId: "m-mbp",
+      hostApp: "vscode",
+      since: 4 * 3600 + 18 * 60,
+      said: "sccache is live on build1; cold builds went from 31 to 12 minutes.",
+      saidAgo: 4 * 3600 + 18 * 60,
+    },
+    {
+      id: "s-b-i5",
+      project: "game-client",
+      topic: "Terrain LOD stitching",
+      branch: "lod-stitching",
+      provider: "claude_code",
+      machineId: "m-air",
+      hostApp: "cli",
+      since: 5 * 3600 + 2 * 60,
+      said: "Seams are gone at LOD 0-2. LOD 3 still cracks at tile corners; I stopped there for your direction.",
+      saidAgo: 5 * 3600 + 2 * 60,
+    },
+    {
+      id: "s-b-i6",
+      project: "Agent-Operations-Center",
+      topic: "Web Push for Needs you",
+      branch: "dev",
+      provider: "claude_code",
+      machineId: "m-mbp",
+      hostApp: "vscode",
+      since: 7 * 3600 + 30 * 60,
+      said: "Push works on iOS once the wall is installed to the home screen.",
+      saidAgo: 7 * 3600 + 30 * 60,
+    },
+    {
+      id: "s-b-i7",
+      project: "game-client",
+      topic: "Shader permutation audit",
+      branch: null,
+      provider: "codex",
+      machineId: "m-desk",
+      hostApp: "desktop",
+      since: 9 * 3600 + 11 * 60,
+      said: null,
+      saidAgo: null,
+    },
+  ];
+
+  const sessions = [
+    ...calm.sessions,
+    ...working.map((e, i) => row(e, "working", i)),
+    ...idle.map((e, i) => row(e, "idle", i)),
+  ];
+  const count = (state: SessionRow["state"]) => sessions.filter((s) => s.state === state).length;
+
+  return {
+    ...calm,
+    streamId: "st_fixture_busy",
+    seq: 5200,
+    sessions,
+    header: {
+      ...calm.header,
+      sessionCount: sessions.length,
+      workingCount: count("working"),
+      idleCount: count("idle"),
+      longestTurnSince: ago(18 * 3600 + 51 * 60),
+      coverageObserved: sessions.length - 1,
+      coverageTotal: sessions.length,
+    },
+  };
+}
+
 /** The calm wall on the fleet whose utilization history `metricsFixtures` generates. */
 function buildMetrics(now: number): WallSnapshot {
   return {
@@ -1682,6 +1991,14 @@ export function createFixtureBundle(name: WallFixtureName, now = Date.now()): Fi
     case "overflow":
       return {
         snapshot: buildOverflow(now),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
+    case "busy":
+      return {
+        snapshot: buildBusy(now),
         streamStatus: "live",
         lastMessageAt: now - 1000,
         droppedAt: null,

@@ -57,6 +57,13 @@
       "when": 1795907832026,
       "tag": "0007_metrics_accounting",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795965114324,
+      "tag": "0008_session_last_message_at",
+      "breakpoints": true
     }
   ]
 }

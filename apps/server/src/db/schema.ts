@@ -194,6 +194,8 @@ export const agentSessions = pgTable(
     firstPrompt: text("first_prompt"),
     lastPrompt: text("last_prompt"),
     lastMessage: text("last_message"),
+    /** When the agent wrote `lastMessage` (mid-turn included); null from older observers. */
+    lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
     lastStreamId: text("last_stream_id"),
     lastSeq: bigint("last_seq", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

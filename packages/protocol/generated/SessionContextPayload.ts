@@ -14,6 +14,11 @@ title: string | null,
  */
 prompt: string | null, 
 /**
- * First paragraph of the agent's last reply.
+ * The agent's latest message: its last text in the transcript, mid-turn included
+ * (opening paragraph, one line).
  */
-last_message: string | null, };
+last_message: string | null, 
+/**
+ * When the agent wrote `last_message` (RFC 3339). Absent from older observers.
+ */
+last_message_at?: string, };

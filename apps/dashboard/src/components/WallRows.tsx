@@ -22,6 +22,7 @@ import {
 } from "../lib/format";
 import {
   AttentionKindIcon,
+  ChevronIcon,
   ConfirmedIcon,
   ConnectIcon,
   CopyIcon,
@@ -84,10 +85,16 @@ function EvidenceList({
   list,
   boardNow,
   clearsOn,
+  sep = false,
+  lead,
 }: {
   list: Evidence[];
   boardNow: number;
   clearsOn?: string | null;
+  /** Something precedes the list on its line: open with a separator that hides with the list. */
+  sep?: boolean;
+  /** Rendered before the clauses, inside the list, so it hides with it. */
+  lead?: ReactNode;
 }) {
   const clauses: ReactNode[] = [];
 
@@ -115,12 +122,16 @@ function EvidenceList({
 
   return (
     <span className="why">
-      {clauses.map((clause, i) => (
-        <Fragment key={i}>
-          {i > 0 && <span className="sepdot">; </span>}
-          {clause}
-        </Fragment>
-      ))}
+      <span className="why-in">
+        {sep && <span className="sepdot why-sep">·</span>}
+        {lead}
+        {clauses.map((clause, i) => (
+          <Fragment key={i}>
+            {i > 0 && <span className="sepdot">; </span>}
+            {clause}
+          </Fragment>
+        ))}
+      </span>
     </span>
   );
 }
@@ -415,6 +426,21 @@ function contextTip(session?: SessionRow): string | undefined {
   return lines.length > 0 ? lines.join("\n") : undefined;
 }
 
+/**
+ * The agent's latest message (mid-turn text included) and how long ago it wrote it.
+ * `at` is null from observers that predate `lastMessageAt`; then the message stands alone.
+ */
+function Said({ text, at, boardNow }: { text: string; at?: number | null; boardNow: number }) {
+  return (
+    <span className="said" title={text}>
+      <q>{text}</q>
+      {at !== null && at !== undefined && (
+        <span className="said-age">{`${fmtAge((boardNow - at) / 1000)} ago`}</span>
+      )}
+    </span>
+  );
+}
+
 /** What the session is about, next to the project (Claude/Codex title, else first prompt). */
 function Topic({ session }: { session?: SessionRow }) {
   if (!session?.topic) return null;
@@ -468,16 +494,26 @@ export function YourMoveRow({
       <div className="age">
         <span>{fmtAge((boardNow - item.since) / 1000)}</span>
       </div>
+      {/* The reply that ended the turn leads the line. Its age shows only when it differs
+          from the row's own (the turn's end), e.g. a progress note written well before. */}
       <div className="ev">
         {joinSegments([
+          session?.lastMessage && (
+            <Said
+              key="said"
+              text={session.lastMessage}
+              at={
+                session.lastMessageAt !== null && Math.abs(session.lastMessageAt - item.since) >= 60_000
+                  ? session.lastMessageAt
+                  : null
+              }
+              boardNow={boardNow}
+            />
+          ),
           <ConfBadge key="conf" kind={confKind} />,
           <span key="src">{item.sourceLabel}</span>,
-          session?.lastMessage && <q key="said">{session.lastMessage}</q>,
-          item.evidence.length > 0 && (
-            <EvidenceList key="why" list={item.evidence} boardNow={boardNow} />
-          ),
-
         ])}
+        <EvidenceList list={item.evidence} boardNow={boardNow} sep />
       </div>
       <div className="act">
         <CopyRustdeskButton machine={machine} compact />
@@ -524,7 +560,6 @@ export function SessionRowView({
     ? session.evidence.filter((e) => e.code !== "background")
     : session.evidence;
 
-  // Finished rows keep their evidence line visible so "finished N min ago" never disappears in d2.
   const plain = !lead && !fin;
   const endedTs = session.endedAt ?? session.stateSince;
   const ageTs = lk
@@ -536,11 +571,21 @@ export function SessionRowView({
         : (session.turnStartedAt ?? session.stateSince);
   // Working with no turn open: the lead is waiting on agents/subagents it started.
   const bgBusy = session.state === "working" && session.turnStartedAt === null;
-  // Between turns, what the agent last said tells you where it stands.
-  const said =
-    session.turnStartedAt === null && session.lastMessage ? (
-      <q key="said">{session.lastMessage}</q>
-    ) : null;
+  // What the agent last said, mid-turn included: on a Working row it is the status report
+  // (launching a big run, ready to playtest, off on a tangent), with how long ago it was said.
+  // An Idle or Finished row usually went quiet right after its last message, so there the
+  // message's age is left off when it would only repeat the row's own.
+  const saidAt = session.lastMessageAt;
+  const saidAgeRepeatsRow =
+    (idle || fin) && saidAt !== null && Math.abs(saidAt - ageTs) < 60_000;
+  const said = session.lastMessage ? (
+    <Said
+      key="said"
+      text={session.lastMessage}
+      at={saidAgeRepeatsRow ? null : saidAt}
+      boardNow={boardNow}
+    />
+  ) : null;
   const cap = lk
     ? "unseen"
     : fin
@@ -560,7 +605,9 @@ export function SessionRowView({
     fin ? "fin" : "",
     unk ? "unk" : "",
     idle ? "idle" : "",
-    plain ? "plain" : "",
+    // Rows whose evidence is the explanation (stale, unobserved, inferred, coverage gap)
+    // never let the message squeeze it out.
+    lk || unk || gap || session.confidence === "inferred" ? "keep-why" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -611,32 +658,38 @@ export function SessionRowView({
       <div className="age">
         <span>{fmtAge((boardNow - ageTs) / 1000)}</span>
       </div>
+      {/* The message leads the line; the evidence follows and gives way to it. */}
       <div className="ev">
         {fin ? (
-          joinSegments([
-            <ConfBadge key="conf" kind="confirmed" iconOnly />,
-            <span key="fin-ago" className="fin-ago">
-              {fmtFinishedAgo((boardNow - endedTs) / 1000)}
-            </span>,
-            said,
-            evidence.length > 0 && (
-              <EvidenceList key="why" list={evidence} boardNow={boardNow} />
-            ),
-          ])
+          <>
+            {joinSegments([
+              said,
+              <Fragment key="fin">
+                <ConfBadge kind="confirmed" iconOnly />
+                <span className="fin-ago">{fmtFinishedAgo((boardNow - endedTs) / 1000)}</span>
+              </Fragment>,
+            ])}
+            <EvidenceList list={evidence} boardNow={boardNow} sep />
+          </>
         ) : plain ? (
           <>
-            <ConfBadge kind="confirmed" iconOnly />
             {said}
-            <EvidenceList list={evidence} boardNow={boardNow} />
+            {evidence.length > 0 ? (
+              <EvidenceList
+                list={evidence}
+                boardNow={boardNow}
+                sep={said !== null}
+                lead={<ConfBadge kind="confirmed" iconOnly />}
+              />
+            ) : (
+              !said && <ConfBadge kind="confirmed" iconOnly />
+            )}
           </>
         ) : (
-          joinSegments([
-            lead,
-            said,
-            evidence.length > 0 && (
-              <EvidenceList key="why" list={evidence} boardNow={boardNow} />
-            ),
-          ])
+          <>
+            {joinSegments([said, lead])}
+            <EvidenceList list={evidence} boardNow={boardNow} sep />
+          </>
         )}
       </div>
       <div className="act" />
@@ -743,6 +796,8 @@ export function TierSection({
   count,
   hint,
   extra,
+  collapsed = false,
+  onToggle,
   children,
 }: {
   className: string;
@@ -751,17 +806,44 @@ export function TierSection({
   count?: string | number | null;
   hint?: string;
   extra?: ReactNode;
+  /** Only meaningful with `onToggle`: the rows are hidden, the header (and count) stays. */
+  collapsed?: boolean;
+  /** Makes the header row a button that shows or hides the tier's rows. */
+  onToggle?: () => void;
   children: ReactNode;
 }) {
+  const isCollapsed = onToggle !== undefined && collapsed;
+  const head = (
+    <>
+      {icon}
+      {label}
+      {count !== undefined && count !== null && <span className="n">{count}</span>}
+      {onToggle && (
+        <span className="chev">
+          <ChevronIcon />
+        </span>
+      )}
+      {extra ?? (hint ? <span className="hint">{hint}</span> : null)}
+    </>
+  );
   return (
-    <section className={`tier ${className}`}>
-      <h2>
-        {icon}
-        {label}
-        {count !== undefined && count !== null && <span className="n">{count}</span>}
-        {extra ?? (hint ? <span className="hint">{hint}</span> : null)}
-      </h2>
-      {children}
+    <section className={`tier ${className}${isCollapsed ? " collapsed" : ""}`}>
+      {onToggle ? (
+        <h2 className="tog">
+          <button
+            type="button"
+            className="tier-toggle"
+            aria-expanded={!isCollapsed}
+            title={isCollapsed ? `Show ${label}` : `Hide ${label}`}
+            onClick={onToggle}
+          >
+            {head}
+          </button>
+        </h2>
+      ) : (
+        <h2>{head}</h2>
+      )}
+      {!isCollapsed && children}
     </section>
   );
 }

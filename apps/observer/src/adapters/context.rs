@@ -4,7 +4,9 @@
 //! - **title**: Claude's own session title (`ai-title` / `custom-title` records in the
 //!   transcript) or the Codex thread title (`~/.codex/state_*.sqlite`, `threads.name|title`).
 //! - **prompt**: the latest user prompt, one line.
-//! - **last message**: the first paragraph of the agent's last reply (`Stop`).
+//! - **last message**: the opening of the agent's latest message, mid-turn included: the last
+//!   assistant text in the Claude transcript / Codex rollout, re-read with the title, or the
+//!   final reply from `Stop`.
 //!
 //! Text is collapsed to one line, capped, and scrubbed of secret-looking tokens here, on the
 //! machine. Full prompts, replies and transcripts never leave it.
@@ -14,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 pub const TITLE_MAX: usize = 120;
 pub const PROMPT_MAX: usize = 200;
-pub const MESSAGE_MAX: usize = 240;
+pub const MESSAGE_MAX: usize = 400;
+/// A first paragraph shorter than this ("Done.", a heading) takes the next one along.
+const MESSAGE_LEAD_MIN: usize = 60;
 
 /// Bytes read from the end of a Claude transcript when looking for its title.
 const TRANSCRIPT_TAIL: u64 = 512 * 1024;
@@ -31,45 +35,60 @@ pub fn prompt_preview(prompt: &str) -> Option<String> {
     one_line(t, PROMPT_MAX)
 }
 
-/// First paragraph of the agent's last reply as one capped line (markdown markers dropped,
-/// code blocks skipped).
+/// Opening of an agent message as one capped line: the first paragraph, plus the following
+/// ones while it is still short. Markdown markers are dropped; code blocks, tables and rules
+/// are skipped.
 pub fn message_preview(message: &str) -> Option<String> {
     let mut in_fence = false;
-    let mut para: Vec<&str> = Vec::new();
+    let mut paras: Vec<Vec<&str>> = vec![Vec::new()];
     for line in message.lines() {
         let l = line.trim();
         if l.starts_with("```") {
             in_fence = !in_fence;
-            if !para.is_empty() {
-                break;
-            }
+            paras.push(Vec::new());
             continue;
         }
-        if in_fence {
+        // A table or a rule says nothing on its own; a blank line ends a paragraph.
+        if in_fence
+            || l.is_empty()
+            || l.starts_with('|')
+            || l.chars().all(|c| c == '-' || c == '=' || c == '*')
+        {
+            paras.push(Vec::new());
             continue;
         }
-        if l.is_empty() {
-            if !para.is_empty() {
-                break;
-            }
-            continue;
-        }
-        // A table or a rule says nothing on its own.
-        if l.starts_with('|') || l.chars().all(|c| c == '-' || c == '=' || c == '*') {
-            if !para.is_empty() {
-                break;
-            }
-            continue;
-        }
-        para.push(l);
+        paras.last_mut().expect("non-empty").push(l);
     }
-    let joined = para
-        .iter()
-        .map(|l| l.trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let cleaned: String = joined.replace("**", "").replace('`', "");
-    one_line(&cleaned, MESSAGE_MAX)
+    let mut out = String::new();
+    for para in paras.iter().filter(|p| !p.is_empty()) {
+        let text = para
+            .iter()
+            .map(|l| l.trim_start_matches(['#', '>', '-', '*', '+', ' ']).trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace("**", "")
+            .replace('`', "");
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            // A heading or label runs into what follows it.
+            out.push_str(if out.ends_with(['.', '!', '?', ':', ';']) { " " } else { ": " });
+        }
+        out.push_str(text);
+        if out.chars().count() >= MESSAGE_LEAD_MIN {
+            break;
+        }
+    }
+    one_line(&out, MESSAGE_MAX)
+}
+
+/// An agent's latest message and when it was written (epoch ms).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestMessage {
+    pub text: String,
+    pub at_ms: Option<i64>,
 }
 
 /// A title as one capped line.
@@ -142,20 +161,109 @@ pub fn find_claude_transcript(session_id: &str) -> Option<PathBuf> {
 /// Claude's current session title from its transcript: the last `custom-title` (a rename)
 /// or `ai-title` record.
 pub fn claude_title(transcript: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(transcript).ok()?;
+    claude_context(transcript, "", true).0
+}
+
+/// Title and the session's latest main-thread message from one read of a Claude transcript's
+/// tail. Records stamped with another session id are not this session's (`session_id` empty:
+/// no check). The whole file is scanned for a title only when `full_title` and the tail has none.
+pub fn claude_context(
+    transcript: &Path,
+    session_id: &str,
+    full_title: bool,
+) -> (Option<String>, Option<LatestMessage>) {
+    let Some((buf, whole)) = read_tail(transcript) else { return (None, None) };
+    let message = last_claude_message_in(&buf, session_id);
+    let mut title = last_title_in(&buf);
+    if title.is_none() && full_title && !whole {
+        if let Ok(meta) = std::fs::metadata(transcript) {
+            if meta.len() <= TRANSCRIPT_FULL_MAX {
+                title = std::fs::read(transcript).ok().and_then(|all| last_title_in(&all));
+            }
+        }
+    }
+    (title, message)
+}
+
+/// The last `TRANSCRIPT_TAIL` bytes of a file, and whether that is the whole file.
+fn read_tail(path: &Path) -> Option<(Vec<u8>, bool)> {
+    let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
-    let mut buf = Vec::new();
     let start = len.saturating_sub(TRANSCRIPT_TAIL);
     f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
-    if let Some(t) = last_title_in(&buf) {
-        return Some(t);
+    Some((buf, start == 0))
+}
+
+/// Last text the main agent wrote: an `assistant` record with a text part, not from a
+/// subagent (sidechain) and not a synthetic API error.
+fn last_claude_message_in(buf: &[u8], session_id: &str) -> Option<LatestMessage> {
+    let text = String::from_utf8_lossy(buf);
+    for line in text.lines().rev() {
+        if !line.contains("\"assistant\"") || !line.contains("\"text\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v.get("type").and_then(|t| t.as_str()) != Some("assistant")
+            || v.get("isSidechain").and_then(|b| b.as_bool()) == Some(true)
+            || v.get("isApiErrorMessage").and_then(|b| b.as_bool()) == Some(true)
+            || v.get("agentId").is_some_and(|a| !a.is_null())
+            || (!session_id.is_empty()
+                && v.get("sessionId").and_then(|s| s.as_str()) != Some(session_id))
+        {
+            continue;
+        }
+        let Some(parts) = v.pointer("/message/content").and_then(|c| c.as_array()) else { continue };
+        let joined = parts
+            .iter()
+            .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("text"))
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if let Some(preview) = message_preview(&joined) {
+            let at_ms = v
+                .get("timestamp")
+                .and_then(|t| t.as_str())
+                .and_then(crate::outbox::time::rfc3339_to_ms);
+            return Some(LatestMessage { text: preview, at_ms });
+        }
     }
-    if start == 0 || len > TRANSCRIPT_FULL_MAX {
-        return None;
+    None
+}
+
+/// Last assistant message in a Codex rollout (`response_item` / `message` / `assistant`).
+pub fn codex_latest_message(rollout: &Path) -> Option<LatestMessage> {
+    let (buf, _) = read_tail(rollout)?;
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines().rev() {
+        if !line.contains("\"assistant\"") || !line.contains("output_text") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let p = v.get("payload")?;
+        if v.get("type").and_then(|t| t.as_str()) != Some("response_item")
+            || p.get("type").and_then(|t| t.as_str()) != Some("message")
+            || p.get("role").and_then(|t| t.as_str()) != Some("assistant")
+        {
+            continue;
+        }
+        let Some(parts) = p.get("content").and_then(|c| c.as_array()) else { continue };
+        let joined = parts
+            .iter()
+            .filter(|p| p.get("type").and_then(|t| t.as_str()) == Some("output_text"))
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if let Some(preview) = message_preview(&joined) {
+            let at_ms = v
+                .get("timestamp")
+                .and_then(|t| t.as_str())
+                .and_then(crate::outbox::time::rfc3339_to_ms);
+            return Some(LatestMessage { text: preview, at_ms });
+        }
     }
-    let all = std::fs::read(transcript).ok()?;
-    last_title_in(&all)
+    None
 }
 
 fn last_title_in(buf: &[u8]) -> Option<String> {
@@ -184,8 +292,13 @@ fn last_title_in(buf: &[u8]) -> Option<String> {
     custom.or(ai).and_then(|t| title_line(&t))
 }
 
-/// The Codex thread title (`name` when renamed, else `title`), read-only from Codex's state DB.
+/// The Codex thread title (`name` when renamed, else `title`).
 pub fn codex_title(thread_id: &str) -> Option<String> {
+    codex_thread(thread_id)?.0
+}
+
+/// A Codex thread's title and rollout file, read-only from Codex's state DB.
+pub fn codex_thread(thread_id: &str) -> Option<(Option<String>, Option<PathBuf>)> {
     let dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".codex")))?;
     // Newest schema version first (`state_5.sqlite`, ...).
     let mut dbs: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)
@@ -205,14 +318,17 @@ pub fn codex_title(thread_id: &str) -> Option<String> {
     )
     .ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
-    let title: String = conn
+    let (title, rollout): (Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT COALESCE(NULLIF(name, ''), title) FROM threads WHERE id = ?1",
+            "SELECT COALESCE(NULLIF(name, ''), title), rollout_path FROM threads WHERE id = ?1",
             [thread_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok()?;
-    title_line(&title)
+    Some((
+        title.as_deref().and_then(title_line),
+        rollout.filter(|p| !p.is_empty()).map(PathBuf::from),
+    ))
 }
 
 #[cfg(test)]
@@ -229,12 +345,59 @@ mod tests {
     }
 
     #[test]
-    fn message_preview_takes_the_first_paragraph() {
+    fn message_preview_takes_the_opening() {
+        // A heading runs into the paragraph after it.
         let m = "## Status\n\nThe **final** quality check and `e2e` suite are running.\nI'll report back.\n\n| a | b |\n|---|---|\n\nMore.";
-        assert_eq!(message_preview(m), Some("Status".into()));
-        let m = "```\ncode\n```\n\nThe final quality check and `e2e` suite are running.\nI'll report back.\n\nMore.";
-        assert_eq!(message_preview(m), Some("The final quality check and e2e suite are running. I'll report back.".into()));
+        assert_eq!(
+            message_preview(m),
+            Some("Status: The final quality check and e2e suite are running. I'll report back.".into())
+        );
+        let m = "```\ncode\n```\n\nThe final quality check and `e2e` suite are running, all four shards, about 20 minutes left.\n\nMore.";
+        assert_eq!(
+            message_preview(m),
+            Some("The final quality check and e2e suite are running, all four shards, about 20 minutes left.".into())
+        );
         assert_eq!(message_preview("- one\n- two"), Some("one two".into()));
+        let m = "Done.\n\nPR #5067 is ready to playtest on workstation. Meanwhile I'm moving on to the fog pass.\n\nDetails below.";
+        assert_eq!(
+            message_preview(m),
+            Some("Done. PR #5067 is ready to playtest on workstation. Meanwhile I'm moving on to the fog pass.".into())
+        );
+        assert!(message_preview(&"word ".repeat(200)).unwrap().chars().count() <= MESSAGE_MAX);
+    }
+
+    #[test]
+    fn latest_claude_message_is_main_thread_text() {
+        let buf = br#"{"type":"assistant","isSidechain":false,"sessionId":"s1","timestamp":"2026-11-29T10:00:00.000Z","message":{"content":[{"type":"text","text":"Launching 4 subagents for the full regression run; I'll report back when they finish."}]}}
+{"type":"assistant","isSidechain":false,"sessionId":"s1","timestamp":"2026-11-29T10:00:01.000Z","message":{"content":[{"type":"tool_use","name":"Agent","input":{}}]}}
+{"type":"assistant","isSidechain":true,"sessionId":"s1","timestamp":"2026-11-29T10:00:05.000Z","message":{"content":[{"type":"text","text":"subagent chatter"}]}}
+{"type":"assistant","isApiErrorMessage":true,"sessionId":"s1","timestamp":"2026-11-29T10:00:06.000Z","message":{"content":[{"type":"text","text":"API Error: overloaded"}]}}
+{"type":"user","timestamp":"2026-11-29T10:00:07.000Z","message":{"content":[{"type":"tool_result","content":"\"assistant\" \"text\""}]}}
+"#;
+        let m = last_claude_message_in(buf, "s1").unwrap();
+        assert!(m.text.starts_with("Launching 4 subagents"), "{}", m.text);
+        assert_eq!(m.at_ms, crate::outbox::time::rfc3339_to_ms("2026-11-29T10:00:00.000Z"));
+        assert_eq!(last_claude_message_in(b"{}", ""), None);
+        // Another session's newer text in the same file is never this session's.
+        let other = br#"{"type":"assistant","sessionId":"s1","timestamp":"2026-11-29T10:00:00.000Z","message":{"content":[{"type":"text","text":"Mine: running the full suite on build1 now, results in about ten minutes."}]}}
+{"type":"assistant","sessionId":"s2","timestamp":"2026-11-29T10:05:00.000Z","message":{"content":[{"type":"text","text":"Not mine: a different session's newer message that must not leak."}]}}
+"#;
+        assert!(last_claude_message_in(other, "s1").unwrap().text.starts_with("Mine"));
+    }
+
+    #[test]
+    fn latest_codex_message_from_rollout() {
+        let dir = std::env::temp_dir().join(format!("aoc-ctx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout.jsonl");
+        std::fs::write(&path, r#"{"timestamp":"2026-11-29T10:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reviewing the diff against L1 and L2 now; the findings go to review.md when I'm done."}]}}
+{"timestamp":"2026-11-29T10:00:02.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec"}}
+{"timestamp":"2026-11-29T10:00:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}
+"#).unwrap();
+        let m = codex_latest_message(&path).unwrap();
+        assert!(m.text.starts_with("Reviewing the diff"), "{}", m.text);
+        assert_eq!(m.at_ms, crate::outbox::time::rfc3339_to_ms("2026-11-29T10:00:00.000Z"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

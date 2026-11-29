@@ -15,7 +15,8 @@
   --sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, Menlo, monospace;
   --c-g: 4.6rem;
-  /* density 0 = comfortable. fit() steps to .d1/.d2/.d3/.d4 only when the board would overflow. */
+  /* density 0 = comfortable. fit() steps to .d1 (tighter spacing) only when the board would
+     overflow; past that the board scrolls. */
   --tier-gap: 2rem;
   --pad-big: 1.45rem;
   --pad-ym: 1rem;
@@ -553,12 +554,41 @@
   flex: 1;
   min-height: 0;
   margin-top: 0.6rem;
-  overflow: hidden;
+  /* More agents than one screen holds: the board scrolls between the top bar and the machine
+     strip, which stay put. The scrollbar lives in the wall's side padding (its gutter is
+     always reserved), so rows keep lining up with the top bar and nothing shifts when it
+     appears. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  margin-right: -1.6rem;
+  padding-right: 0.9rem;
   transition: opacity 0.5s, filter 0.5s;
 }
 
-.board.d5 {
-  overflow-y: auto;
+.board::-webkit-scrollbar {
+  width: 0.7rem;
+}
+
+.board::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.board::-webkit-scrollbar-thumb {
+  border-radius: 0.35rem;
+  background: #2b3540;
+}
+
+.board::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-4);
+}
+
+/* Browsers without ::-webkit-scrollbar (Firefox). */
+@supports not selector(::-webkit-scrollbar) {
+  .board {
+    scrollbar-width: thin;
+    scrollbar-color: #2b3540 transparent;
+  }
 }
 
 .board.d1 {
@@ -566,63 +596,6 @@
   --pad-big: 1.08rem;
   --pad-ym: 0.7rem;
   --pad-wk: 0.62rem;
-}
-
-/* d2: plain confirmed Working rows drop their evidence line. Inferred, not-observed and last-known rows never do. */
-.board.d2 .wk.plain > .ev,
-.board.d2 .wk.plain > .cap,
-.board.d2 .wk.plain > .act {
-  display: none;
-}
-
-/* d3: Your move rows drop theirs too. Needs you rows are never reduced. */
-.board.d3 .ym > .ev,
-.board.d3 .ym > .cap,
-.board.d3 .ym > .act {
-  display: none;
-}
-
-/* d4: Idle and Finished fold into compact count summaries. Working rows never fold (owner:
-   which agents are working, and where, is the point); d5 lets the board scroll instead. */
-.wk-folded,
-.idle-folded,
-.fin-folded {
-  display: none;
-  align-items: center;
-  gap: 1.2rem;
-  padding: 0.65rem 1.6rem;
-  border-bottom: 1px solid var(--rule);
-  font-family: var(--mono);
-  font-size: 1.2rem;
-  color: var(--ink-3);
-}
-
-.wk-folded b,
-.idle-folded b,
-.fin-folded b {
-  font-weight: 500;
-  color: var(--ink-2);
-}
-
-.idle-folded b,
-.fin-folded b {
-  color: var(--ink-3);
-}
-
-.wk-folded .sepdot,
-.idle-folded .sepdot,
-.fin-folded .sepdot {
-  color: var(--ink-4);
-}
-
-.board.d4 .t-idle > .row,
-.board.d4 .t-fin > .row {
-  display: none;
-}
-
-.board.d4 .t-idle > .idle-folded,
-.board.d4 .t-fin > .fin-folded {
-  display: flex;
 }
 
 /* Each tier is one grid its rows share (subgrid), so a column is as wide as its widest entry
@@ -670,6 +643,48 @@
   letter-spacing: 0.03em;
   text-transform: none;
   color: var(--ink-4);
+}
+
+/* Collapsible tier (Idle, Finished): the whole header row is the button. */
+.tier > h2.tog {
+  display: block;
+  padding: 0;
+}
+
+.tier-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  width: 100%;
+  padding: 0 1.6rem 0.7rem;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  transition: color 0.14s;
+}
+
+.tier-toggle:hover {
+  color: var(--ink-2);
+}
+
+.tier-toggle:focus-visible {
+  outline: 1px solid var(--ink-3);
+  outline-offset: -1px;
+  border-radius: 0.4rem;
+}
+
+.tier > h2 .chev {
+  color: var(--ink-4);
+  transition: transform 0.14s;
+}
+
+.tier > h2 .chev svg {
+  font-size: 1.2rem;
+}
+
+.tier.collapsed > h2 .chev {
+  transform: rotate(-90deg);
 }
 
 .t-ny > h2 {
@@ -842,6 +857,24 @@
   min-width: 8rem;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* What the agent last said, and how long ago. */
+.ev > .said {
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.said q {
+  min-width: 0;
+}
+
+.said-age {
+  flex: none;
+  color: var(--ink-4);
 }
 
 .ev .why {
@@ -1071,6 +1104,72 @@
   align-self: center;
 }
 
+/* The agent's latest message is the second line of a Working row (and of Your move, Idle,
+   Finished and Last known rows): the text you read from across the room to see where a
+   session stands. It may wrap to two lines; the evidence after it gives way before the
+   message does. */
+.wk > .ev,
+.ym > .ev {
+  align-items: baseline;
+}
+
+/* A badge sits on the text baseline by its word, not by the bottom of its icon. */
+.wk > .ev .conf,
+.ym > .ev .conf,
+.wk > .ev .gap {
+  align-items: baseline;
+}
+
+.wk > .ev .conf svg,
+.ym > .ev .conf svg,
+.wk > .ev .gap svg {
+  align-self: center;
+}
+
+.wk > .ev .conf.icon-only svg {
+  position: relative;
+  top: 0.2em;
+}
+
+.wk .said q,
+.ym .said q {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  font-size: 1.5rem;
+  line-height: 1.3;
+  color: var(--ink-1);
+}
+
+/* The evidence takes the room the message leaves, and steps aside rather than show a sliver. */
+.wk > .ev > .why,
+.ym > .ev > .why {
+  flex: 1 1 0;
+  container-type: inline-size;
+}
+
+/* Last known / not observed / inferred is the point of those rows: the message yields to it. */
+.wk.keep-why > .ev > .why {
+  flex: 0 0 auto;
+  max-width: 60%;
+}
+
+@container (max-width: 20rem) {
+  .wk:not(.keep-why) > .ev > .why > .why-in,
+  .ym > .ev > .why > .why-in {
+    display: none;
+  }
+}
+
+.why-sep {
+  margin-right: 0.7rem;
+}
+
+.why .conf.icon-only {
+  margin-right: 0.7rem;
+}
+
 /* What a lead is still running after its turn ("waiting on 3 agy agents"). */
 .bg-work {
   margin-left: 1.2rem;
@@ -1137,6 +1236,13 @@
 
 .wk.idle > .ev {
   color: var(--ink-4);
+}
+
+.wk.idle .said q,
+.wk.fin .said q,
+.wk.lk .said q,
+.wk.unk .said q {
+  color: var(--ink-2);
 }
 
 .wk.idle .trace {
@@ -3187,7 +3293,10 @@
     flex-direction: column;
     flex: none;
     overflow: visible;
+    scrollbar-gutter: auto;
     margin-top: 0.4rem;
+    margin-right: 0;
+    padding-right: 0;
   }
 
   .tier {
@@ -3212,6 +3321,21 @@
 
   .tier > h2 .hint {
     display: none;
+  }
+
+  /* A collapsible header is a tap target; the taller row borrows from the gap above it. */
+  .tier > h2.tog {
+    margin-top: -0.9rem;
+  }
+
+  .tier-toggle {
+    min-height: 3.6rem;
+    padding: 0 0.2rem;
+    gap: 0.6rem;
+  }
+
+  .tier > h2 .chev svg {
+    font-size: 1.5rem;
   }
 
   .rail {
@@ -3291,6 +3415,33 @@
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
+  }
+
+  .wk > .ev > .why,
+  .ym > .ev > .why {
+    flex: 0 1 auto;
+    container-type: normal;
+  }
+
+  /* The message has its own line; the evidence after it starts the next one. */
+  .wk > .ev > .said + .why .why-sep,
+  .ev > .said + .sepdot {
+    display: none;
+  }
+
+  /* The message takes its own line(s); its age sits under it. */
+  .ev > .said {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.8rem;
+  }
+
+  .wk .said q,
+  .ym .said q {
+    -webkit-line-clamp: 4;
+    overflow: hidden;
+    font-size: 1.4rem;
+    line-height: 1.35;
   }
 
   /* Tap-sized Needs you & Machine missing cards */

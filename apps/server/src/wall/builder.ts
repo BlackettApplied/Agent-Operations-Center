@@ -438,6 +438,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       topic: s.title ?? s.firstPrompt ?? null,
       lastPrompt: s.lastPrompt ?? null,
       lastMessage: s.lastMessage ?? null,
+      lastMessageAt: s.lastMessage && s.lastMessageAt ? s.lastMessageAt.getTime() : null,
     };
   });
 

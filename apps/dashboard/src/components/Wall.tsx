@@ -42,6 +42,39 @@ import {
 
 type VisualState = "calm" | "attention" | "missing" | "dropped";
 
+/** Tiers whose header row shows or hides their rows. Needs you and Your move never collapse. */
+type CollapsibleTier = "idle" | "finished";
+
+const TIER_COLLAPSE_KEY = "aoc.wall.collapsed";
+
+/** Idle starts collapsed: its header keeps the count, and a click brings the rows back. */
+const DEFAULT_COLLAPSED: Record<CollapsibleTier, boolean> = { idle: true, finished: false };
+
+function readStoredCollapsed(): Record<CollapsibleTier, boolean> {
+  const out = { ...DEFAULT_COLLAPSED };
+  try {
+    const raw = window.localStorage.getItem(TIER_COLLAPSE_KEY);
+    const stored: unknown = raw ? JSON.parse(raw) : null;
+    if (stored && typeof stored === "object") {
+      for (const tier of Object.keys(out) as CollapsibleTier[]) {
+        const v = (stored as Record<string, unknown>)[tier];
+        if (typeof v === "boolean") out[tier] = v;
+      }
+    }
+  } catch {
+    // Unreadable or blocked storage: fall back to the defaults.
+  }
+  return out;
+}
+
+function writeStoredCollapsed(state: Record<CollapsibleTier, boolean>): void {
+  try {
+    window.localStorage.setItem(TIER_COLLAPSE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors (private browsing, etc.)
+  }
+}
+
 const FALLBACK_MACHINE = (machineId: string, now: number): Machine => ({
   machineId,
   name: machineId,
@@ -153,6 +186,13 @@ export function Wall({
     }
   }, [activeFixture, snapshot?.machines]);
 
+  const [collapsed, setCollapsed] = useState(readStoredCollapsed);
+  const toggleTier = (tier: CollapsibleTier) => {
+    const next = { ...collapsed, [tier]: !collapsed[tier] };
+    setCollapsed(next);
+    writeStoredCollapsed(next);
+  };
+
   const sessionById = useMemo<Record<string, SessionRow>>(() => {
     if (!snapshot) return {};
     return Object.fromEntries(snapshot.sessions.map((s) => [s.sessionId, s]));
@@ -200,13 +240,11 @@ export function Wall({
 
   const visualState = deriveVisualState(snapshot, status, liveMachineAttention.length > 0);
 
-  // Density stepping on desktop (>600px): d0 comfortable -> d1 compact -> d2 drop plain Working & Idle
-  // evidence -> d3 drop Your move evidence -> d4 fold Idle & Finished rows into count summaries
-  // -> d5 scroll. Working rows are never folded.
-  // Needs you rows are never reduced. On phone (<=600px) the board scrolls vertically in a single column.
-  const hasFoldableRows = idle.length > 0 || finished.length > 0;
+  // Density on desktop (>600px): comfortable spacing, then one tighter-spacing step (d1) when the
+  // board would overflow, then it scrolls. Nothing is ever hidden or folded to make room; only
+  // the owner collapses a tier. On phone (<=600px) the whole page scrolls in a single column.
   const layoutKey = snapshot
-    ? `${visualState}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}`
+    ? `${visualState}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${collapsed.idle}:${collapsed.finished}`
     : `empty:${status}`;
 
   useLayoutEffect(() => {
@@ -214,33 +252,38 @@ export function Wall({
     if (!el) return;
 
     const fit = () => {
-      el.classList.remove("d1", "d2", "d3", "d4", "d5");
+      el.classList.remove("d1");
       if (window.innerWidth <= 600) {
         el.dataset.density = "mobile";
         return;
       }
-      // d5: still too tall: scroll rather than hide Working rows.
-      const steps: Array<"d1" | "d2" | "d3" | "d4" | "d5"> = hasFoldableRows
-        ? ["d1", "d2", "d3", "d4", "d5"]
-        : ["d1", "d2", "d3", "d5"];
       let applied = "d0";
-      for (const step of steps) {
-        if (el.scrollHeight <= el.clientHeight + 1) break;
-        el.classList.add(step);
-        applied = step;
+      if (el.scrollHeight > el.clientHeight + 1) {
+        el.classList.add("d1");
+        applied = el.scrollHeight > el.clientHeight + 1 ? "scroll" : "d1";
       }
       el.dataset.density = applied;
     };
 
     fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    window.addEventListener("resize", fit);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", fit);
+    // Re-fit on the next frame, not inside ResizeObserver delivery (fit resizes what it observes).
+    let frame = 0;
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
     };
-  }, [layoutKey, hasFoldableRows]);
+    // The tiers are watched too: a message that grows to a second line changes the height
+    // without changing any count in `layoutKey`.
+    const ro = new ResizeObserver(schedule);
+    ro.observe(el);
+    for (const tier of el.children) ro.observe(tier);
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [layoutKey]);
 
   const openMachinePanel = (machineId?: string) => {
     if (!snapshot || snapshot.machines.length === 0) return;
@@ -557,6 +600,8 @@ export function Wall({
               label="Idle"
               count={h.idleCount}
               hint="observed, no active turn"
+              collapsed={collapsed.idle}
+              onToggle={() => toggleTier("idle")}
             >
               {idle.map((s) => (
                 <SessionRowView
@@ -568,13 +613,6 @@ export function Wall({
                   onSelectMachine={openMachinePanel}
                 />
               ))}
-              <div className="idle-folded" aria-label="Idle sessions folded summary">
-                <b>
-                  {`${h.idleCount} ${h.idleCount === 1 ? "agent" : "agents"} idle`}
-                </b>
-                <span className="sepdot">·</span>
-                <span>folded to fit the wall</span>
-              </div>
             </TierSection>
           )}
 
@@ -585,6 +623,8 @@ export function Wall({
               label="Finished"
               count={finished.length}
               hint="headless runs, shown for 10 min"
+              collapsed={collapsed.finished}
+              onToggle={() => toggleTier("finished")}
             >
               {finished.map((s) => (
                 <SessionRowView
@@ -596,13 +636,6 @@ export function Wall({
                   onSelectMachine={openMachinePanel}
                 />
               ))}
-              <div className="fin-folded" aria-label="Finished headless sessions folded summary">
-                <b>
-                  {`${finished.length} ${finished.length === 1 ? "headless run" : "headless runs"} finished`}
-                </b>
-                <span className="sepdot">·</span>
-                <span>folded to fit the wall</span>
-              </div>
             </TierSection>
           )}
 

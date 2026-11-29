@@ -296,9 +296,14 @@ pub struct SessionContextPayload {
     /// The latest user prompt.
     #[serde(default)]
     pub prompt: Option<String>,
-    /// First paragraph of the agent's last reply.
+    /// The agent's latest message: its last text in the transcript, mid-turn included
+    /// (opening paragraph, one line).
     #[serde(default)]
     pub last_message: Option<String>,
+    /// When the agent wrote `last_message` (RFC 3339). Absent from older observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

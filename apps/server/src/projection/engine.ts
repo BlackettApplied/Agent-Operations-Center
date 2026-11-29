@@ -723,12 +723,23 @@ async function applySessionContext(
   if (!session) return;
   const title = clip(ev.payload.title, 160);
   const prompt = clip(ev.payload.prompt, 240);
-  const lastMessage = clip(ev.payload.last_message, 320);
+  const lastMessage = clip(ev.payload.last_message, 420);
+  const rawAt: unknown = ev.payload.last_message_at;
+  const writtenAt = typeof rawAt === "string" ? Date.parse(rawAt) : NaN;
+  const lastMessageAt = Number.isNaN(writtenAt) ? null : new Date(writtenAt);
+  // Never regress: a message known to be older (or undated, against a dated one) than the
+  // stored one is a late or replayed observation.
+  const heldAt = session.lastMessageAt?.getTime() ?? null;
+  const notOlder =
+    heldAt === null || (lastMessageAt !== null && lastMessageAt.getTime() >= heldAt);
   const set: Partial<typeof agentSessions.$inferInsert> = {};
   if (title && title !== session.title) set.title = title;
   if (prompt && prompt !== session.lastPrompt) set.lastPrompt = prompt;
   if (prompt && !session.firstPrompt) set.firstPrompt = prompt;
-  if (lastMessage && lastMessage !== session.lastMessage) set.lastMessage = lastMessage;
+  if (lastMessage && notOlder) {
+    if (lastMessage !== session.lastMessage) set.lastMessage = lastMessage;
+    if (lastMessageAt && lastMessageAt.getTime() !== heldAt) set.lastMessageAt = lastMessageAt;
+  }
   if (Object.keys(set).length === 0) return;
   await tx.update(agentSessions).set(set).where(eq(agentSessions.id, session.id));
 }

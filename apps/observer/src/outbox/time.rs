@@ -36,6 +36,42 @@ pub fn ms_to_rfc3339_utc(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
+/// Parse a UTC RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.fff)?Z`) to epoch milliseconds.
+pub fn rfc3339_to_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim().strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let num = |part: &str, len: usize| -> Option<i64> {
+        (part.len() == len && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse().ok())?
+    };
+    let d: Vec<&str> = date.split('-').collect();
+    let (hms, frac) = match time.split_once('.') {
+        Some((h, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => (h, f),
+        Some(_) => return None,
+        None => (time, ""),
+    };
+    let t: Vec<&str> = hms.split(':').collect();
+    if d.len() != 3 || t.len() != 3 {
+        return None;
+    }
+    let (year, month, day) = (num(d[0], 4)?, num(d[1], 2)?, num(d[2], 2)?);
+    let (h, m, sec) = (num(t[0], 2)?, num(t[1], 2)?, num(t[2], 2)?);
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || h > 23 || m > 59 || sec > 59 {
+        return None;
+    }
+    let ms: i64 = format!("{:0<3}", &frac[..frac.len().min(3)]).parse().ok()?;
+    // Days from civil (Howard Hinnant).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let out = ((days * 86_400 + h * 3_600 + m * 60 + sec) * 1_000) + ms;
+    // Reject impossible dates (Feb 31 rolls into March).
+    (ms_to_rfc3339_utc(out).get(..10) == Some(date)).then_some(out)
+}
+
 /// Howard Hinnant's algorithm converting days since 1970-01-01 to proleptic Gregorian `(Y, M, D)`.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
@@ -91,4 +127,24 @@ fn format_uuid(b: &[u8; 16]) -> String {
         b[8], b[9],
         b[10], b[11], b[12], b[13], b[14], b[15]
     )
+}
+
+#[cfg(test)]
+mod rfc3339_parse_tests {
+    use super::*;
+    #[test]
+    fn round_trips() {
+        for ms in [0_i64, 1_795_900_000_123, 1_700_000_000_000] {
+            assert_eq!(rfc3339_to_ms(&ms_to_rfc3339_utc(ms)), Some(ms));
+        }
+        assert_eq!(rfc3339_to_ms("2026-11-29T15:09:51Z"), rfc3339_to_ms("2026-11-29T15:09:51.000Z"));
+        assert_eq!(rfc3339_to_ms("2026-11-29T15:09:51.5Z").map(|v| v % 1000), Some(500));
+        assert_eq!(rfc3339_to_ms("2026-11-29 15:09"), None);
+        assert_eq!(rfc3339_to_ms("2026-02-31T00:00:00Z"), None);
+        assert_eq!(rfc3339_to_ms("2026-11-29T15:09:51.x1Z"), None);
+        assert_eq!(rfc3339_to_ms("2026-11-29T15:09:51+00:00"), None);
+        assert_eq!(rfc3339_to_ms("2026-11-29T15:09:51.Z"), None);
+        assert_eq!(rfc3339_to_ms("2026-11-29T-1:09:51Z"), None);
+        assert_eq!(rfc3339_to_ms("2026-11-29T15:09:51:07Z"), None);
+    }
 }

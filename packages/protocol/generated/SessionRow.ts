@@ -34,6 +34,10 @@ topic: string | null,
  */
 lastPrompt: string | null, 
 /**
- * M2: first paragraph of the agent's last reply.
+ * The agent's latest message (mid-turn included), opening paragraph.
  */
-lastMessage: string | null, };
+lastMessage: string | null, 
+/**
+ * When the agent wrote `last_message`; null when unknown (older observer).
+ */
+lastMessageAt: number | null, };

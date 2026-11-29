@@ -238,6 +238,15 @@ export function ConnectIcon() {
   );
 }
 
+/** Points down; a collapsed tier turns it to point right. */
+export function ChevronIcon() {
+  return (
+    <Icon>
+      <path d="M6.5 9.5l5.5 5.5 5.5-5.5" />
+    </Icon>
+  );
+}
+
 export function CopyIcon() {
   return (
     <Icon>

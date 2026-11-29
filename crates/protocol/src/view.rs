@@ -167,9 +167,13 @@ pub struct SessionRow {
     /// M2: the latest user prompt.
     #[serde(default)]
     pub last_prompt: Option<String>,
-    /// M2: first paragraph of the agent's last reply.
+    /// The agent's latest message (mid-turn included), opening paragraph.
     #[serde(default)]
     pub last_message: Option<String>,
+    /// When the agent wrote `last_message`; null when unknown (older observer).
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub last_message_at: Option<Ts>,
 }
 
 fn default_true() -> bool {

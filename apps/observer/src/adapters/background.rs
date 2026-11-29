@@ -97,14 +97,19 @@ struct BgState {
     prompt: Option<String>,
     #[serde(default)]
     last_message: Option<String>,
-    /// Local-only: Claude transcript, read for the session title.
+    /// When the agent wrote `last_message` (epoch ms).
+    #[serde(default)]
+    last_message_at: Option<i64>,
+    /// Local-only: Claude transcript, read for the title and the latest message.
     #[serde(default)]
     transcript_path: Option<String>,
     #[serde(default)]
     title: Option<String>,
-    /// Last `session.context` sent: (title, prompt, last message).
+    /// Last `session.context` sent: (title, prompt, last message), and the message's time.
     #[serde(default)]
     context_sent: Option<(Option<String>, Option<String>, Option<String>)>,
+    #[serde(default)]
+    context_sent_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -194,9 +199,10 @@ fn delete_state(conn: &Connection, provider: &str, session_id: &str) -> Result<(
     Ok(())
 }
 
-/// The agent's own title for a session, if it keeps one.
-fn lookup_title(provider: &str, session_id: &str, st: &mut BgState) -> Option<String> {
-    match provider {
+/// Re-read the agent's own records: its title, and its latest message when that is newer
+/// than the one held (a `Stop` reply is not replaced by an older transcript line).
+fn refresh_context(provider: &str, session_id: &str, st: &mut BgState) {
+    let (title, latest) = match provider {
         "claude_code" => {
             if st.transcript_path.is_none() {
                 // Sessions seen before their first hook (adopted, or running when the
@@ -204,38 +210,114 @@ fn lookup_title(provider: &str, session_id: &str, st: &mut BgState) -> Option<St
                 st.transcript_path = super::context::find_claude_transcript(session_id)
                     .map(|p| p.to_string_lossy().to_string());
             }
-            st.transcript_path
-                .as_deref()
-                .and_then(|p| super::context::claude_title(std::path::Path::new(p)))
+            match st.transcript_path.as_deref() {
+                Some(p) => super::context::claude_context(
+                    std::path::Path::new(p),
+                    session_id,
+                    st.title.is_none(),
+                ),
+                None => (None, None),
+            }
         }
-        "codex" => super::context::codex_title(session_id),
-        _ => None,
+        "codex" => match super::context::codex_thread(session_id) {
+            Some((title, rollout)) => {
+                (title, rollout.and_then(|r| super::context::codex_latest_message(&r)))
+            }
+            None => (None, None),
+        },
+        _ => (None, None),
+    };
+    if title.is_some() {
+        st.title = title;
+    }
+    if let Some(m) = latest {
+        merge_message(st, m.text, m.at_ms);
     }
 }
 
-/// Send `session.context` when title, prompt or last reply changed. Returns whether it sent.
-fn send_context(conn: &Connection, provider: &str, session_id: &str, st: &mut BgState, now_ms: i64) -> Result<bool, String> {
-    let ctx = (st.title.clone(), st.prompt.clone(), st.last_message.clone());
-    if (ctx.0.is_none() && ctx.1.is_none() && ctx.2.is_none()) || st.context_sent.as_ref() == Some(&ctx) {
-        return Ok(false);
+/// One rule for every source (transcript, `Stop`): a message replaces the held one only when
+/// it is not known to be older. Known times beat unknown ones; the same text only fills in a
+/// missing time or advances a repeat ("Done." on the next turn).
+fn merge_message(st: &mut BgState, text: String, at_ms: Option<i64>) {
+    let same = st.last_message.as_deref() == Some(text.as_str());
+    let take = match (at_ms, st.last_message_at) {
+        (Some(new), Some(held)) => new > held,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => !same,
+    };
+    if take {
+        st.last_message = Some(text);
+        st.last_message_at = at_ms;
     }
+}
+
+/// Inbox provider tag for queued `session.context` rows.
+pub const CONTEXT_PROVIDER_TAG: &str = "context";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ContextInboxFields {
+    provider: String,
+    session_id: String,
+    title: Option<String>,
+    prompt: Option<String>,
+    last_message: Option<String>,
+    last_message_at: Option<String>,
+}
+
+/// Normalize a queued context row into the `session.context` wire event.
+pub fn normalize_context(conn: &Connection, row: &InboxRow) -> Result<usize, String> {
+    let Ok(f) = serde_json::from_str::<ContextInboxFields>(&row.record.fields_json) else {
+        return Ok(0); // malformed: drop it rather than wedge the inbox
+    };
     store::outbox_enqueue(
         conn,
         WireEvent::SessionContext(SessionContextPayload {
-            title: ctx.0.clone(),
-            prompt: ctx.1.clone(),
-            last_message: ctx.2.clone(),
+            title: f.title,
+            prompt: f.prompt,
+            last_message: f.last_message,
+            last_message_at: f.last_message_at,
         }),
         EnqueueMeta {
             source_kind: "observer".to_string(),
-            provider: Some(provider.to_string()),
+            provider: Some(f.provider),
             provider_version: None,
-            session_id: Some(session_id.to_string()),
+            session_id: Some(f.session_id),
             turn_id: None,
-            occurred_at_ms: now_ms,
+            occurred_at_ms: row.record.received_at_ms,
         },
     )?;
+    Ok(1)
+}
+
+/// Queue `session.context` when title, prompt or last reply changed. Returns whether it queued.
+fn send_context(conn: &Connection, provider: &str, session_id: &str, st: &mut BgState, now_ms: i64) -> Result<bool, String> {
+    let ctx = (st.title.clone(), st.prompt.clone(), st.last_message.clone());
+    let at = st.last_message_at.filter(|_| ctx.2.is_some());
+    if (ctx.0.is_none() && ctx.1.is_none() && ctx.2.is_none())
+        || (st.context_sent.as_ref() == Some(&ctx) && st.context_sent_at == at)
+    {
+        return Ok(false);
+    }
+    // Through the inbox, not straight to the outbox: inbox rows are normalized in order, so
+    // the context lands behind this session's start (an adoption's synthetic one included)
+    // and behind the hook that triggered it (a SessionEnd being processed right now).
+    let fields = ContextInboxFields {
+        provider: provider.to_string(),
+        session_id: session_id.to_string(),
+        title: ctx.0.clone(),
+        prompt: ctx.1.clone(),
+        last_message: ctx.2.clone(),
+        last_message_at: at.map(crate::outbox::time::ms_to_rfc3339_utc),
+    };
+    let json = serde_json::to_string(&fields).map_err(|e| format!("serialize context: {e}"))?;
+    conn.execute(
+        "INSERT INTO hook_inbox (received_at, provider, event, fields_json, corr_hash) VALUES (?1, ?2, 'session.context', ?3, NULL)",
+        params![now_ms.to_string(), CONTEXT_PROVIDER_TAG, json],
+    )
+    .map_err(|e| format!("queue session context: {e}"))?;
     st.context_sent = Some(ctx);
+    st.context_sent_at = at;
     Ok(true)
 }
 
@@ -257,9 +339,7 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     if event == "SessionEnd" {
         // Headless runs end right after their last Stop: send what they were about first.
         if let Some(mut st) = load_state(conn, provider, session_id) {
-            if st.title.is_none() {
-                st.title = lookup_title(provider, session_id, &mut st);
-            }
+            refresh_context(provider, session_id, &mut st);
             send_context(conn, provider, session_id, &mut st, at_ms)?;
         }
         return delete_state(conn, provider, session_id);
@@ -313,9 +393,17 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
         }
         st.inventory = Some(inv);
     }
+    // A `Stop` reply is the latest message as of this hook, unless the transcript already
+    // showed a newer one.
+    if let Some(m) = fields.last_message.clone() {
+        let before = (st.last_message.clone(), st.last_message_at);
+        merge_message(&mut st, m, Some(at_ms));
+        if (st.last_message.clone(), st.last_message_at) != before {
+            changed = true;
+        }
+    }
     for (slot, value) in [
         (&mut st.prompt, &fields.prompt_preview),
-        (&mut st.last_message, &fields.last_message),
         (&mut st.transcript_path, &fields.transcript_path),
     ] {
         if value.is_some() && slot != value {
@@ -516,6 +604,11 @@ fn adopt_claude_sessions(conn: &Connection, sys: &mut System) -> Result<(), Stri
         if is_print_mode(p) {
             continue;
         }
+        // Announce before keeping any state: a session's context is only ever queued behind
+        // its start, so there must be no state (and no context) if the start never got queued.
+        if !claude_announced(conn, session_id) {
+            announce_registry_session(conn, &v, session_id, pid as u32, p.start_time())?;
+        }
         let mut st = load_state(conn, "claude_code", session_id).unwrap_or_default();
         if st.root_pid.is_none() {
             st.root_pid = Some(pid as u32);
@@ -524,12 +617,6 @@ fn adopt_claude_sessions(conn: &Connection, sys: &mut System) -> Result<(), Stri
                 st.last_event_ms = updated;
             }
             save_state(conn, "claude_code", session_id, &st)?;
-        }
-        // A session no hook has reported yet is announced from the registry, so it shows on
-        // the wall now rather than at its next hook (which may be an hour away while it waits
-        // on background agents).
-        if !claude_announced(conn, session_id) {
-            announce_registry_session(conn, &v, session_id, pid as u32, p.start_time())?;
         }
     }
     Ok(())
@@ -572,6 +659,9 @@ fn claude_announced(conn: &Connection, session_id: &str) -> bool {
 
 /// Queue a synthetic `SessionStart` (and `UserPromptSubmit` when Claude says the session is
 /// busy) for a session found in `~/.claude/sessions`, as if its hooks had fired.
+/// A session no hook has reported yet is announced from the registry, so it shows on the wall
+/// now rather than at its next hook (which may be an hour away while it waits on background
+/// agents).
 fn announce_registry_session(
     conn: &Connection,
     v: &serde_json::Value,
@@ -892,15 +982,13 @@ impl BackgroundScanner {
                 }
             }
 
-            // What the session is about (title from the agent's own records).
+            // What the session is about and what it last said (the agent's own records).
             if !root_dead {
                 let key = (e.provider.clone(), e.session_id.clone());
                 let due = self.title_checked.get(&key).is_none_or(|t| t.elapsed() >= TITLE_INTERVAL);
                 if due {
                     self.title_checked.insert(key, Instant::now());
-                    if let Some(t) = lookup_title(&e.provider, &e.session_id, &mut e.state) {
-                        e.state.title = Some(t);
-                    }
+                    refresh_context(&e.provider, &e.session_id, &mut e.state);
                 }
                 if send_context(conn, &e.provider, &e.session_id, &mut e.state, now_ms)? {
                     save_state(conn, &e.provider, &e.session_id, &e.state)?;
@@ -1200,6 +1288,26 @@ fn is_bash_tool_shell(p: &Process) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_merge_never_regresses() {
+        let mut st = BgState::default();
+        merge_message(&mut st, "A".into(), Some(100));
+        // A delayed Stop (received earlier) or an older transcript line loses.
+        merge_message(&mut st, "old".into(), Some(90));
+        assert_eq!((st.last_message.as_deref(), st.last_message_at), (Some("A"), Some(100)));
+        // Undated text never displaces a dated message.
+        merge_message(&mut st, "undated".into(), None);
+        assert_eq!(st.last_message.as_deref(), Some("A"));
+        // Newer wins; a repeat of the same text advances its time.
+        merge_message(&mut st, "B".into(), Some(200));
+        merge_message(&mut st, "B".into(), Some(300));
+        assert_eq!((st.last_message.as_deref(), st.last_message_at), (Some("B"), Some(300)));
+        // An undated held message gets its time filled in.
+        let mut legacy = BgState { last_message: Some("C".into()), ..Default::default() };
+        merge_message(&mut legacy, "C".into(), Some(50));
+        assert_eq!(legacy.last_message_at, Some(50));
+    }
 
     #[test]
     fn base_names() {
