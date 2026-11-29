@@ -252,14 +252,19 @@ function RowHead({
   icon,
   provider,
   machineId,
+  how,
 }: {
   icon: ReactNode;
   provider: Provider;
   machineId: string;
+  /** How the state is known, on hover; the row itself marks only the exceptions. */
+  how?: string;
 }) {
   return (
     <span className="g-head">
-      <span className="g-ic">{icon}</span>
+      <span className="g-ic" title={how}>
+        {icon}
+      </span>
       <RowQuota provider={provider} machineId={machineId} />
     </span>
   );
@@ -395,7 +400,7 @@ export function NeedsYouRow({
       <div className="ev">
         {item.detail && <q>{item.detail}</q>}
         {joinSegments([
-          <ConfBadge key="conf" kind={confKind} />,
+          confKind !== "confirmed" && <ConfBadge key="conf" kind={confKind} />,
           <span key="src">
             {`${item.sourceLabel} · ${formatMetaLine(item.provider, item.branch)}`}
           </span>,
@@ -462,7 +467,7 @@ export function MachineNeedsYouRow({
       <div className="ev">
         {item.detail && <q>{item.detail}</q>}
         {joinSegments([
-          <ConfBadge key="conf" kind={confKind} />,
+          confKind !== "confirmed" && <ConfBadge key="conf" kind={confKind} />,
           <span key="src">{`${item.sourceLabel} · ${osLabel} · machine-scoped`}</span>,
           isLastKnown && (
             <span key="lk-age" className="why">
@@ -557,7 +562,12 @@ export function YourMoveRow({
     // tier header says it); screen readers still hear it.
     <article className={`row ym${isLastKnown ? " lk" : ""}`} aria-label={`${item.title}: ${item.project}`}>
       <span className="g">
-        <RowHead icon={<TurnDoneIcon />} provider={item.provider} machineId={item.machineId} />
+        <RowHead
+          icon={<TurnDoneIcon />}
+          provider={item.provider}
+          machineId={item.machineId}
+          how={`${CONF_LABEL[confKind]}: ${item.sourceLabel}`}
+        />
         <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
       </span>
       <div className="main">
@@ -577,6 +587,10 @@ export function YourMoveRow({
             +{item.alsoOpen}
           </span>
         )}
+        <span className="state">
+          {isLastKnown && <ConfBadge kind="last_known" />}
+          <EvidenceList list={item.evidence} boardNow={boardNow} sep={isLastKnown} />
+        </span>
       </div>
       <div className="where">
         <MachineName machine={machine} onSelectMachine={onSelectMachine} />
@@ -588,26 +602,20 @@ export function YourMoveRow({
       <div className="age">
         <span>{fmtAge((boardNow - item.since) / 1000)}</span>
       </div>
-      {/* The reply that ended the turn leads the line. Its age shows only when it differs
+      {/* The reply that ended the turn is the second line. Its age shows only when it differs
           from the row's own (the turn's end), e.g. a progress note written well before. */}
       <div className="ev">
-        {joinSegments([
-          session?.lastMessage && (
-            <Said
-              key="said"
-              text={session.lastMessage}
-              at={
-                session.lastMessageAt !== null && Math.abs(session.lastMessageAt - item.since) >= 60_000
-                  ? session.lastMessageAt
-                  : null
-              }
-              boardNow={boardNow}
-            />
-          ),
-          <ConfBadge key="conf" kind={confKind} />,
-          <span key="src">{item.sourceLabel}</span>,
-        ])}
-        <EvidenceList list={item.evidence} boardNow={boardNow} sep />
+        {session?.lastMessage && (
+          <Said
+            text={session.lastMessage}
+            at={
+              session.lastMessageAt !== null && Math.abs(session.lastMessageAt - item.since) >= 60_000
+                ? session.lastMessageAt
+                : null
+            }
+            boardNow={boardNow}
+          />
+        )}
       </div>
       <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
     </article>
@@ -684,10 +692,18 @@ export function SessionRowView({
     session.lastMessage && saidAt !== null && !saidAgeRepeatsRow ? (
       <SaidAge at={saidAt} boardNow={boardNow} />
     ) : null;
-  // "Last agent event 33s ago" reads as just "33s ago" behind the Confirmed tick.
-  const shortEvidence = evidence.map((e) =>
-    e.code === "last_agent_event" ? { ...e, text: "" } : e,
-  );
+  // Confirmed is the unmarked default: the last-event age that vouched for it moves to the
+  // state icon's tooltip, and the line keeps only what the agent is doing.
+  const lastEvent = evidence.find((e) => e.code === "last_agent_event");
+  const doing = evidence.filter((e) => e.code !== "last_agent_event");
+  const how = lk
+    ? `${CONF_LABEL.last_known}: ${machine.name} is ${machine.connectivity}`
+    : [
+        CONF_LABEL[session.confidence === "inferred" ? "inferred" : "confirmed"],
+        lastEvent?.at != null ? `last agent event ${fmtAge((boardNow - lastEvent.at) / 1000)} ago` : null,
+      ]
+        .filter(Boolean)
+        .join(": ");
   const cap = lk
     ? "unseen"
     : fin
@@ -718,21 +734,12 @@ export function SessionRowView({
   // of the main line, so the second line belongs to the message.
   const state = fin ? (
     <span className="state">
-      <ConfBadge kind="confirmed" iconOnly />
       <span className="fin-ago">{fmtFinishedAgo((boardNow - endedTs) / 1000)}</span>
-      <EvidenceList list={evidence} boardNow={boardNow} sep />
+      <EvidenceList list={doing} boardNow={boardNow} sep />
     </span>
   ) : plain ? (
     <span className="state">
-      {shortEvidence.length > 0 ? (
-        <EvidenceList
-          list={shortEvidence}
-          boardNow={boardNow}
-          lead={<ConfBadge kind="confirmed" iconOnly />}
-        />
-      ) : (
-        <ConfBadge kind="confirmed" iconOnly />
-      )}
+      <EvidenceList list={doing} boardNow={boardNow} />
     </span>
   ) : (
     <span className="state">
@@ -750,6 +757,7 @@ export function SessionRowView({
           }
           provider={session.provider}
           machineId={session.machineId}
+          how={how}
         />
         <RowTags provider={session.provider} attended={session.attended} hostApp={session.hostApp} />
       </span>
@@ -827,7 +835,6 @@ export function MachineMissingRow({
       </div>
       <div className="ev">
         {joinSegments([
-          <ConfBadge key="conf" kind="confirmed" />,
           <span key="hb">
             {`last heartbeat ${fmtClock(machine.lastHeartbeatAt)} · ${OS_LABEL[machine.os] ?? machine.os}`}
           </span>,

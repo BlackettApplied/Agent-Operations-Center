@@ -710,8 +710,6 @@ export function Wall({
         <footer className="foot">
           <div className="cov">{renderCoverage()}</div>
           <div className="legend">
-            <ConfBadge kind="confirmed" />
-            <span>hook or signal</span>
             <ConfBadge kind="inferred" />
             <span>timing or process</span>
             <ConfBadge kind="last_known" />
