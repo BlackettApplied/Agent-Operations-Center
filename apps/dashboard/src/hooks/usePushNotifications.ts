@@ -122,7 +122,9 @@ export function usePushNotifications() {
       const res = await post("/api/v1/push/subscribe", { subscription: sub.toJSON(), ...prefs });
       if (!res.ok) throw new Error("The server did not accept this device");
       setState("on");
-      await post("/api/v1/push/test", { endpoint: sub.endpoint });
+      // The test alert is the only end-to-end check: say so when the push service refused it.
+      const test = await post("/api/v1/push/test", { endpoint: sub.endpoint });
+      if (!test.ok) throw new Error("Subscribed, but the test alert could not be delivered");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not turn on notifications");
     } finally {

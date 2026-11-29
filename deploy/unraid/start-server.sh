@@ -18,6 +18,9 @@ BIND_IP="${AOC_BIND_IP:-<tailscale-ip>}"
 PORT="${AOC_PORT:-3001}"
 LAN_IP="${AOC_LAN_IP-<lan-ip>}"
 AUDIENCE="${AOC_AUDIENCE:-http://<tailscale-ip>:3001}"
+# The wall's HTTPS address. Web push sends it as the VAPID contact; Apple rejects pushes
+# whose contact is not a real https: or mailto: address.
+PUBLIC_URL="${AOC_PUBLIC_URL:-https://<host>.<tailnet>.ts.net:3443}"
 
 if [[ ! -f "${SECRETS_DIR}/db_password" ]]; then
   echo "[aoc-server] Missing ${SECRETS_DIR}/db_password. Run setup.sh first." >&2
@@ -53,6 +56,7 @@ docker run -d \
   -e HOST=0.0.0.0 \
   -e PORT=3001 \
   -e AOC_AUDIENCE="${AUDIENCE}" \
+  -e AOC_PUBLIC_URL="${PUBLIC_URL}" \
   -e PGHOST="${DB_HOST}" \
   -e PGPORT=5432 \
   -e PGUSER=aoc \

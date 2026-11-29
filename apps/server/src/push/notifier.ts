@@ -17,7 +17,16 @@ import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
 
 const VAPID_KEY = "vapid";
-const VAPID_SUBJECT = "mailto:aoc@localhost";
+/** The VAPID contact: the wall's public HTTPS address. Apple rejects every push (403
+ * BadJwtToken) when it is not a real https: or mailto: address, e.g. "mailto:x@localhost". */
+const VAPID_SUBJECT = (() => {
+  const url = process.env.AOC_PUBLIC_URL?.trim();
+  if (url && /^(https:\/\/|mailto:)/.test(url) && !/localhost/i.test(url)) return url;
+  console.warn(
+    "[aoc-server] AOC_PUBLIC_URL is not set to the wall's https:// address; Apple will refuse web push",
+  );
+  return "mailto:aoc@localhost";
+})();
 const POLL_MS = 5_000;
 /** More new items than this in one pass become a single summary alert. */
 const MAX_INDIVIDUAL = 3;
@@ -264,7 +273,11 @@ async function send(sub: SubRow, alert: Alert): Promise<boolean> {
       console.log("[aoc-server] Removed expired push subscription");
       return false;
     }
-    console.warn(`[aoc-server] Push send failed (${status ?? "network"}): ${(err as Error).message}`);
+    // The push service's own reason (Apple: {"reason":"BadJwtToken"}) says what to fix.
+    const reason = String((err as { body?: unknown }).body ?? "").slice(0, 200).trim();
+    console.warn(
+      `[aoc-server] Push send failed (${status ?? "network"}): ${(err as Error).message}${reason ? ` ${reason}` : ""}`,
+    );
     await db
       .update(pushSubscriptions)
       .set({ failures: dsql`${pushSubscriptions.failures} + 1` })
