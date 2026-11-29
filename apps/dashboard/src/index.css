@@ -2596,6 +2596,73 @@
   white-space: nowrap;
 }
 
+/* Weekly quota: a ring that drains as an account's week is used (green, amber at a quarter
+   left, coral at a tenth). Dimmed when the reading is hours old. */
+.q-ring {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  vertical-align: -0.2em;
+  margin-left: 0.4em;
+}
+.q-ring.q-lg {
+  width: 1.9rem;
+  height: 1.9rem;
+  margin: 0;
+}
+.q-ring circle {
+  fill: none;
+  stroke-width: 3;
+}
+.q-ring .q-track {
+  stroke: #2a323c;
+}
+.q-ring .q-fill {
+  stroke-linecap: round;
+}
+.q-ring.q-ok .q-fill {
+  stroke: #5fbf8a;
+}
+.q-ring.q-warn .q-fill {
+  stroke: var(--amber);
+}
+.q-ring.q-low .q-fill {
+  stroke: var(--coral);
+}
+.q-ring.q-none .q-track {
+  stroke-dasharray: 2 2.4;
+  stroke: var(--ink-4);
+}
+.q-ring.q-stale {
+  opacity: 0.45;
+}
+.g-chip-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.g-chip-line:empty {
+  display: none;
+}
+.g-chip-line .q-ring {
+  margin-left: 0;
+  width: 1.05rem;
+  height: 1.05rem;
+}
+.account-strip {
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+}
+.acct-prov {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  color: var(--ink-3);
+  flex: none;
+}
+.acct-card .ms-stat.ok b {
+  color: #5fbf8a;
+}
+
 /* Busy or idle at a glance: green "N working" on busy cards; idle cards go hollow (dashed)
    so a machine with nothing to do stands out in the row. */
 .ms-work {
@@ -4710,6 +4777,17 @@
   --mx-rw: 2.6rem;
 }
 
+.mxp-quotas {
+  --mx-h: 7rem;
+  --mx-yw: 3rem;
+  --mx-rw: 2.6rem;
+}
+
+.mxp-quotas .mx-name {
+  text-transform: none;
+  letter-spacing: 0.02em;
+}
+
 .mxp-table {
   display: grid;
   grid-template-columns:
@@ -4851,7 +4929,8 @@
   }
 
   .mx-util,
-  .mxp-agents {
+  .mxp-agents,
+  .mxp-quotas {
     --mx-h: 6.4rem;
     --mx-yw: 2.5rem;
     --mx-rw: 2.1rem;

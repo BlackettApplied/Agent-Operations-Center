@@ -3,6 +3,7 @@
 /** Server-clock epoch milliseconds (mirrors Rust `view::Ts`). */
 export type Ts = number;
 
+export type { AccountQuota } from "./AccountQuota";
 export type { AttentionItem } from "./AttentionItem";
 export type { AttentionKind } from "./AttentionKind";
 export type { AttentionStatus } from "./AttentionStatus";
@@ -47,6 +48,7 @@ export type { PermissionRequestedPayload } from "./PermissionRequestedPayload";
 export type { ProtocolVersion } from "./ProtocolVersion";
 export type { Provider } from "./Provider";
 export type { ProviderCoverage } from "./ProviderCoverage";
+export type { QuotaReading } from "./QuotaReading";
 export type { SessionBackgroundPayload } from "./SessionBackgroundPayload";
 export type { SessionContextPayload } from "./SessionContextPayload";
 export type { SessionCoverage } from "./SessionCoverage";

@@ -299,6 +299,7 @@ fn build_snapshot() -> TelemetrySnapshot {
             dropped_total: 0,
         },
         rustdesk_id: None,
+        quotas: vec![],
     }
 }
 
@@ -897,5 +898,6 @@ fn build_wall_attention() -> WallSnapshot {
         machines,
         coverage,
         machine_attention: vec![],
+        quotas: vec![],
     }
 }

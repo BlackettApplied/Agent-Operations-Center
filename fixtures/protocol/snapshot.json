@@ -18,13 +18,15 @@
       "provider": "claude_code",
       "hooks_installed": true,
       "last_event_at": "2026-11-27T18:07:00Z",
-      "inbox_dropped": 0
+      "inbox_dropped": 0,
+      "spool_backlog": 0
     },
     {
       "provider": "codex",
       "hooks_installed": true,
       "last_event_at": "2026-11-27T18:06:12Z",
-      "inbox_dropped": 0
+      "inbox_dropped": 0,
+      "spool_backlog": 0
     }
   ],
   "sessions": {
@@ -45,5 +47,6 @@
   "outbox": {
     "depth": 0,
     "dropped_total": 0
-  }
+  },
+  "quotas": []
 }

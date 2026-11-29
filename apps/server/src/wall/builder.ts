@@ -38,6 +38,7 @@ import {
   isBackgroundBusy,
 } from "../projection/engine";
 import { runtime } from "../state/runtime";
+import { wallQuotas } from "../quota/store";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
   needs_you: 0,
@@ -298,6 +299,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       machines: [],
       coverage: [],
       machineAttention: [],
+      quotas: await wallQuotas(),
     };
   }
 
@@ -694,5 +696,6 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     machines: machineDtos,
     coverage: coverageDtos,
     machineAttention: machineAttentionDtos,
+    quotas: await wallQuotas(),
   };
 }

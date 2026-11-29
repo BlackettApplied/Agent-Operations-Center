@@ -1,8 +1,9 @@
-import type { FleetMetrics, MachineMetricsHistory, MetricsRange } from "@aoc/protocol";
+import type { FleetMetrics, MachineMetricsHistory, MetricsRange, QuotaHistory } from "@aoc/protocol";
 import { useEffect, useRef, useState } from "react";
 import {
   createFleetMetricsFixture,
   createMachineHistoryFixture,
+  createQuotaHistoryFixture,
 } from "../fixtures/metricsFixtures";
 
 /** History is refetched at most this often while a view is open. */
@@ -193,6 +194,21 @@ export function useFleetMetrics(
       fixtureMode
         ? fromFixture(() => createFleetMetricsFixture(range))
         : getJson<FleetMetrics>("/api/v1/metrics/fleet", range, signal),
+    onUnauthorized,
+  );
+}
+
+export function useQuotaHistory(
+  range: MetricsRange,
+  { fixtureMode, onUnauthorized }: MetricsQueryOptions,
+): MetricsQuery<QuotaHistory> {
+  return useMetricsQuery(
+    fixtureMode ? "fixture:quotas" : "quotas",
+    range,
+    (signal) =>
+      fixtureMode
+        ? fromFixture(() => createQuotaHistoryFixture(range))
+        : getJson<QuotaHistory>("/api/v1/metrics/quotas", range, signal),
     onUnauthorized,
   );
 }

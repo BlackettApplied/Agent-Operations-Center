@@ -362,6 +362,33 @@ pub struct TelemetrySnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rustdesk_id: Option<String>,
+    /// The agent accounts signed in on this machine, with each one's weekly usage quota as last
+    /// read. An account appears as soon as it is signed in, before it has a figure.
+    #[serde(default)]
+    pub quotas: Vec<QuotaReading>,
+}
+
+/// An agent account signed in on this machine, and its weekly (7-day) usage quota as the
+/// provider last reported it (`used_pct`/`observed_at` are `None` until there is a figure).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct QuotaReading {
+    pub provider: Provider,
+    /// Stable, opaque account key (a hash of the provider's account id).
+    pub account: String,
+    /// Shown name: the account's email address, when known.
+    pub label: Option<String>,
+    /// Plan name as the provider reports it ("Max", "promax", ...).
+    pub plan: Option<String>,
+    /// Share of the weekly quota used, 0-100.
+    pub used_pct: Option<f32>,
+    /// RFC3339 UTC time the weekly window resets.
+    pub resets_at: Option<String>,
+    /// RFC3339 UTC time the provider reported this figure.
+    pub observed_at: Option<String>,
+    /// `live` (asked the provider), `cache` (the agent's own cached figure), `transcript`, or
+    /// `none` (signed in, no figure yet).
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

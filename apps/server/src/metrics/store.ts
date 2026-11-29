@@ -36,6 +36,7 @@ import { db } from "../db";
 import type { DbTx } from "../projection/engine";
 import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
+import { pruneQuotas } from "../quota/store";
 
 /** Observer snapshot cadence; one sample stands for this much observed time. */
 const SAMPLE_SEC = 10;
@@ -247,6 +248,7 @@ async function prune(): Promise<void> {
     await db.execute(
       sql`DELETE FROM fleet_metric_minutes WHERE bucket_at < now() - make_interval(days => ${RETENTION_DAYS})`,
     );
+    await pruneQuotas();
   } catch (err) {
     console.error("[aoc-server] Metrics retention prune failed:", err);
   }

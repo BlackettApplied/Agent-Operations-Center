@@ -1,0 +1,219 @@
+/**
+ * Weekly usage quota per agent account (contract: `QuotaReading` in, `AccountQuota` on the wall,
+ * `QuotaHistory` from the metrics route).
+ *
+ * Several machines can be signed in to one account, each with its own copy of the figure (Claude
+ * Code caches it, and some machines ask live). Machine clocks are not trusted to say which is
+ * newest: usage only grows within a week, so the highest figure for the account's current week
+ * wins, and a figure for a later week (by the provider's reset time) starts over. History records
+ * the winning figure at the server's time, so it does not depend on machine clocks either. Each
+ * snapshot also says which account a machine is signed in to now, even before there is a figure
+ * for it, so a row on the wall can show its own account's meter and an account switch shows up
+ * at once without any setup.
+ */
+
+import {
+  METRICS_RANGE_MS,
+  METRICS_RANGE_STEP_SEC,
+  type AccountQuota,
+  type MetricsRange,
+  type Provider,
+  type QuotaHistory,
+  type QuotaHistoryAccount,
+  type QuotaReading,
+} from "@aoc/protocol";
+import { sql, type SQL } from "drizzle-orm";
+import { db } from "../db";
+import type { DbTx } from "../projection/engine";
+
+/** A machine's account counts as signed in while its snapshots keep reporting it. */
+const SIGNED_IN_MS = 10 * 60_000;
+/** Accounts no machine has been signed in to for this long leave the wall (history is kept). */
+const FORGET_DAYS = 30;
+/** Reset times of one week can differ this much between readings (Claude's carry jitter). */
+const SAME_WEEK = sql`interval '1 hour'`;
+const RETENTION_DAYS = 90;
+const BIN_ORIGIN = sql`TIMESTAMPTZ '2000-01-01 00:00:00+00'`;
+const PROVIDERS = new Set<Provider>(["claude_code", "codex"]);
+
+type Row = Record<string, unknown>;
+
+/** In the account upsert, comparing the incoming figure's week with the held one's. */
+const LATER_WEEK = sql`(EXCLUDED.resets_at > q.resets_at + ${SAME_WEEK})`;
+const EARLIER_WEEK = sql`(EXCLUDED.resets_at < q.resets_at - ${SAME_WEEK})`;
+/** The incoming figure replaces the held one: none held, the held week is over, a later week,
+ *  a figure that knows its week replacing one that does not, or higher in the same week. A
+ *  figure for a week already over never replaces one held. (An incoming figure without a reset
+ *  time counts as the held week.) */
+const WINS = sql`EXCLUDED.used_pct IS NOT NULL AND (
+  q.used_pct IS NULL
+  OR ((EXCLUDED.resets_at IS NULL OR EXCLUDED.resets_at > now()) AND (
+    q.resets_at <= now()
+    OR (q.resets_at IS NULL AND EXCLUDED.resets_at IS NOT NULL)
+    OR ${LATER_WEEK} IS TRUE
+    OR (${EARLIER_WEEK} IS NOT TRUE AND EXCLUDED.used_pct > q.used_pct)
+  ))
+)`;
+/** The same figure again: only the "as of" time moves on. */
+const SAME = sql`EXCLUDED.used_pct IS NOT NULL AND EXCLUDED.used_pct = q.used_pct
+  AND ${LATER_WEEK} IS NOT TRUE AND ${EARLIER_WEEK} IS NOT TRUE`;
+
+async function rows(ex: { execute: (q: SQL) => Promise<unknown> }, q: SQL): Promise<Row[]> {
+  return (await ex.execute(q)) as unknown as Row[];
+}
+
+function text(v: unknown, max: number): string | null {
+  return typeof v === "string" && v.length > 0 && v.length <= max ? v : null;
+}
+
+/** The well-formed readings of a snapshot; anything malformed is dropped. */
+export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
+  if (!Array.isArray(raw)) return [];
+  const out: QuotaReading[] = [];
+  for (const r of raw.slice(0, 8)) {
+    if (!r || typeof r !== "object") continue;
+    const q = r as Record<string, unknown>;
+    const provider = q.provider as Provider;
+    const account = text(q.account, 64);
+    if (!PROVIDERS.has(provider) || !account || !/^[0-9a-f]+$/.test(account)) continue;
+    const observed = typeof q.observed_at === "string" ? Date.parse(q.observed_at) : NaN;
+    const used = typeof q.used_pct === "number" ? q.used_pct : NaN;
+    // Without a figure the account is still signed in.
+    const figure = Number.isFinite(used) && Number.isFinite(observed);
+    const resets = typeof q.resets_at === "string" ? Date.parse(q.resets_at) : NaN;
+    out.push({
+      provider,
+      account,
+      label: text(q.label, 200),
+      plan: text(q.plan, 64),
+      used_pct: figure ? Math.min(100, Math.max(0, used)) : null,
+      resets_at: figure && Number.isFinite(resets) ? new Date(resets).toISOString() : null,
+      // Shown as "as of"; a clock running ahead must not show a time from the future.
+      observed_at: figure ? new Date(Math.min(observed, serverNow.getTime())).toISOString() : null,
+      source: figure ? (text(q.source, 16) ?? "unknown") : "none",
+    });
+  }
+  return out;
+}
+
+/** Record one snapshot's readings (inside the ingest transaction). */
+export async function recordQuotas(
+  tx: DbTx,
+  machineId: string,
+  readings: QuotaReading[],
+  serverNow: Date,
+): Promise<void> {
+  const now = serverNow.toISOString();
+  for (const r of readings) {
+    await tx.execute(sql`
+      INSERT INTO machine_accounts (machine_id, provider, account, seen_at)
+      VALUES (${machineId}, ${r.provider}, ${r.account}, ${now})
+      ON CONFLICT (machine_id, provider) DO UPDATE SET account = EXCLUDED.account, seen_at = EXCLUDED.seen_at
+    `);
+    // The account, and its figure when this one wins.
+    const held = await rows(
+      tx,
+      sql`
+      INSERT INTO account_quotas AS q (provider, account, label, plan, used_pct, resets_at, observed_at, source, last_seen_at)
+      VALUES (${r.provider}, ${r.account}, ${r.label}, ${r.plan}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at}, ${r.source}, ${now})
+      ON CONFLICT (provider, account) DO UPDATE SET
+        label = COALESCE(EXCLUDED.label, q.label),
+        plan = COALESCE(EXCLUDED.plan, q.plan),
+        last_seen_at = EXCLUDED.last_seen_at,
+        used_pct = CASE WHEN ${WINS} THEN EXCLUDED.used_pct ELSE q.used_pct END,
+        resets_at = CASE
+          WHEN ${WINS} THEN COALESCE(EXCLUDED.resets_at, CASE WHEN q.resets_at > now() THEN q.resets_at END)
+          ELSE q.resets_at
+        END,
+        source = CASE WHEN ${WINS} THEN EXCLUDED.source ELSE q.source END,
+        observed_at = CASE
+          WHEN ${WINS} THEN EXCLUDED.observed_at
+          WHEN ${SAME} THEN GREATEST(q.observed_at, EXCLUDED.observed_at)
+          ELSE q.observed_at
+        END
+      RETURNING q.used_pct
+    `,
+    );
+    const used = held[0]?.used_pct;
+    if (r.used_pct === null || used === null || used === undefined) continue;
+    // History: the account's figure as of this minute (the highest held during it).
+    await tx.execute(sql`
+      INSERT INTO account_quota_minutes AS m (provider, account, bucket_at, used_pct_max)
+      VALUES (${r.provider}, ${r.account}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${Number(used)})
+      ON CONFLICT (provider, account, bucket_at) DO UPDATE SET used_pct_max = EXCLUDED.used_pct_max
+      WHERE EXCLUDED.used_pct_max > m.used_pct_max
+    `);
+  }
+}
+
+/** Every account heard of recently, with the machines signed in to it now. */
+export async function wallQuotas(): Promise<AccountQuota[]> {
+  const list = await rows(
+    db,
+    sql`
+      SELECT q.provider, q.account, q.label, q.plan, q.used_pct, q.resets_at, q.observed_at, q.source,
+        COALESCE(
+          (SELECT array_agg(m.machine_id::text ORDER BY m.machine_id)
+             FROM machine_accounts m
+            WHERE m.provider = q.provider AND m.account = q.account
+              AND m.seen_at > now() - make_interval(secs => ${SIGNED_IN_MS / 1000})),
+          '{}'
+        ) AS machine_ids
+      FROM account_quotas q
+      WHERE q.last_seen_at > now() - make_interval(days => ${FORGET_DAYS})
+      ORDER BY q.provider, q.label NULLS LAST, q.account
+    `,
+  );
+  return list.map((r) => ({
+    provider: r.provider as Provider,
+    account: String(r.account),
+    label: (r.label as string | null) ?? null,
+    plan: (r.plan as string | null) ?? null,
+    usedPct: r.used_pct === null ? null : Math.round(Number(r.used_pct)),
+    resetsAt: r.resets_at ? new Date(r.resets_at as string).getTime() : null,
+    observedAt: r.observed_at ? new Date(r.observed_at as string).getTime() : null,
+    source: String(r.source),
+    machineIds: (r.machine_ids as string[]) ?? [],
+  }));
+}
+
+/** Weekly share used over time, per account (the highest reading in each bucket). */
+export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
+  const step = METRICS_RANGE_STEP_SEC[range];
+  const since = new Date(Date.now() - METRICS_RANGE_MS[range]).toISOString();
+  const list = await rows(
+    db,
+    sql`
+      SELECT m.provider, m.account, q.label,
+        date_bin(make_interval(secs => ${step}), m.bucket_at, ${BIN_ORIGIN}) AS at,
+        MAX(m.used_pct_max) AS used
+      FROM account_quota_minutes m
+      LEFT JOIN account_quotas q ON q.provider = m.provider AND q.account = m.account
+      WHERE m.bucket_at >= ${since}
+      GROUP BY 1, 2, 3, 4
+      ORDER BY 1, 3 NULLS LAST, 2, 4
+    `,
+  );
+  const byAccount = new Map<string, QuotaHistoryAccount>();
+  for (const r of list) {
+    const key = `${r.provider}:${r.account}`;
+    let a = byAccount.get(key);
+    if (!a) {
+      a = {
+        provider: r.provider as Provider,
+        account: String(r.account),
+        label: (r.label as string | null) ?? null,
+        points: [],
+      };
+      byAccount.set(key, a);
+    }
+    a.points.push({ at: new Date(r.at as string).getTime(), usedPct: Math.round(Number(r.used) * 10) / 10 });
+  }
+  return { range, stepSec: step, accounts: [...byAccount.values()] };
+}
+
+export async function pruneQuotas(): Promise<void> {
+  await db.execute(
+    sql`DELETE FROM account_quota_minutes WHERE bucket_at < now() - make_interval(days => ${RETENTION_DAYS})`,
+  );
+}

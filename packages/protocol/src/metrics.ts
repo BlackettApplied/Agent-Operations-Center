@@ -164,3 +164,30 @@ export interface FleetMetrics {
   machines: FleetMachineMetrics[];
   agents: FleetAgentsPoint[];
 }
+
+/**
+ * Weekly usage quota history per agent account.
+ *
+ * GET /api/v1/metrics/quotas?range=24h|7d|30d  -> QuotaHistory
+ *
+ * Each point is the highest weekly share used reported in that bucket (a weekly reset shows as
+ * a drop). Buckets with no new reading are absent.
+ */
+export interface QuotaHistoryPoint {
+  /** Bucket start, epoch ms. */
+  at: number;
+  usedPct: number;
+}
+
+export interface QuotaHistoryAccount {
+  provider: "claude_code" | "codex";
+  account: string;
+  label: string | null;
+  points: QuotaHistoryPoint[];
+}
+
+export interface QuotaHistory {
+  range: MetricsRange;
+  stepSec: number;
+  accounts: QuotaHistoryAccount[];
+}

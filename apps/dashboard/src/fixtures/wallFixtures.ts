@@ -612,6 +612,7 @@ function buildCalm(now: number): WallSnapshot {
     machines: baseMachines(ago),
     coverage: baseCoverage(ago),
     machineAttention: [],
+    quotas: [],
   };
 }
 
@@ -792,6 +793,63 @@ function buildAttention(now: number): WallSnapshot {
     machines: baseMachines(ago),
     coverage: baseCoverage(ago),
     machineAttention,
+    quotas: [
+      {
+        provider: "claude_code",
+        account: "b6ce100a1f2e3d4c",
+        label: "work@example.com",
+        plan: "Max",
+        usedPct: 93,
+        resetsAt: now + 2 * 86_400_000,
+        observedAt: ago(40),
+        source: "live",
+        machineIds: ["m-desk", "m-rip"],
+      },
+      {
+        provider: "claude_code",
+        account: "5e1a9c0b7d3f2a10",
+        label: "spare@example.com",
+        plan: "Max",
+        usedPct: 12,
+        resetsAt: now + 5 * 86_400_000,
+        observedAt: ago(3 * 60),
+        source: "cache",
+        machineIds: ["m-mbp", "m-mini"],
+      },
+      {
+        provider: "codex",
+        account: "c0de5a11e7a3b9f0",
+        label: "work@example.com",
+        plan: "pro",
+        usedPct: 78,
+        resetsAt: now + 3 * 86_400_000,
+        observedAt: ago(90),
+        source: "transcript",
+        machineIds: ["m-desk", "m-air"],
+      },
+      {
+        provider: "claude_code",
+        account: "9e3b1c0d2a4f6e80",
+        label: "new@example.com",
+        plan: null,
+        usedPct: null,
+        resetsAt: null,
+        observedAt: null,
+        source: "none",
+        machineIds: ["m-air"],
+      },
+      {
+        provider: "claude_code",
+        account: "01d0ac0c0de00001",
+        label: "old@example.com",
+        plan: "Pro",
+        usedPct: 40,
+        resetsAt: now - 86_400_000,
+        observedAt: ago(9 * 86_400),
+        source: "cache",
+        machineIds: [],
+      },
+    ],
   };
 }
 
@@ -1216,6 +1274,7 @@ function buildHeadless(now: number): WallSnapshot {
     machines,
     coverage: [],
     machineAttention,
+    quotas: [],
   };
 }
 
@@ -1634,6 +1693,7 @@ function buildPhone(now: number): WallSnapshot {
     machines,
     coverage: [],
     machineAttention,
+    quotas: [],
   };
 }
 

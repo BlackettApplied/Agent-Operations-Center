@@ -238,7 +238,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-water",
@@ -305,7 +309,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-shader",
@@ -379,7 +387,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-asset",
@@ -421,7 +433,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-metal",
@@ -488,7 +504,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-aoc",
@@ -555,7 +575,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-game-client",
@@ -616,7 +640,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     },
     {
       "sessionId": "s-terrain",
@@ -677,7 +705,11 @@
       "activityLabel": null,
       "attended": true,
       "hostApp": null,
-      "endedAt": null
+      "endedAt": null,
+      "topic": null,
+      "lastPrompt": null,
+      "lastMessage": null,
+      "lastMessageAt": null
     }
   ],
   "machines": [
@@ -752,5 +784,6 @@
       "since": 1795804306000
     }
   ],
-  "machineAttention": []
+  "machineAttention": [],
+  "quotas": []
 }

@@ -28,6 +28,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { type MachineWork, MachinePanel, MachineStrip } from "./MachinePanel";
+import { AccountStrip, QuotaContext } from "./Quota";
 import { NotifyControl } from "./NotifyControl";
 import {
   ConfBadge,
@@ -382,6 +383,7 @@ export function Wall({
   const hasLastKnownRows = lastKnown.length > 0 || lastKnownMachineAttention.length > 0;
 
   return (
+    <QuotaContext.Provider value={{ quotas: snapshot?.quotas ?? [], now: boardNow }}>
     <div data-state={visualState}>
       <div className="ambient" />
       <div className="edge" />
@@ -701,6 +703,10 @@ export function Wall({
           />
         )}
 
+        {snapshot && (snapshot.quotas?.length ?? 0) > 0 && (
+          <AccountStrip quotas={snapshot.quotas} machines={snapshot.machines} boardNow={boardNow} />
+        )}
+
         <footer className="foot">
           <div className="cov">{renderCoverage()}</div>
           <div className="legend">
@@ -745,5 +751,6 @@ export function Wall({
         />
       )}
     </div>
+    </QuotaContext.Provider>
   );
 }

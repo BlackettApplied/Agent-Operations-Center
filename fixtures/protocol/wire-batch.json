@@ -45,7 +45,8 @@
         "branch": "feat/instance-culling",
         "host_app": "cli",
         "source": "startup",
-        "attended": null
+        "attended": null,
+        "parent": null
       }
     },
     {
@@ -136,7 +137,8 @@
       "type": "tool.completed",
       "payload": {
         "tool_use_id": "toolu_01ABC",
-        "duration_ms": 35000
+        "duration_ms": 35000,
+        "resolved_request_id": null
       }
     },
     {

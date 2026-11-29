@@ -4,12 +4,13 @@ import type {
   Machine,
   MetricsRange,
   MetricsSummary,
+  QuotaHistory,
 } from "@aoc/protocol";
 import { SATURATED_PCT } from "@aoc/protocol";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { setStaticTabStatus } from "../hooks/useTabStatus";
-import { fmtClock } from "../lib/format";
-import { parseMetricsRange, useFleetMetrics } from "../lib/metricsApi";
+import { fmtClock, PROVIDER_LABEL } from "../lib/format";
+import { parseMetricsRange, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
 import { ArrowLeftIcon, BeaconIcon, WarnIcon } from "./Icons";
 import {
   type AgentsSample,
@@ -20,6 +21,8 @@ import {
   DayStripScale,
   fmtDay,
   fmtHourMinute,
+  type PctSample,
+  PctPlot,
   RangeControl,
   sparseRanges,
   Strip,
@@ -143,6 +146,76 @@ function FleetAgents({ fleet }: { fleet: FleetMetrics }) {
   );
 }
 
+/** Weekly quota used per account over the range, on the fleet chart's time axis. A drop is a
+ *  weekly reset (or a switch to a fresh account's figures). */
+function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHistory }) {
+  const domain = useMemo<TimeDomain>(
+    () => ({ from: fleet.from, to: fleet.to, stepMs: quotas.stepSec * 1000 }),
+    [fleet.from, fleet.to, quotas.stepSec],
+  );
+  const ticks = useMemo(() => buildTicks(domain, fleet.range), [domain, fleet.range]);
+  const series = useMemo(
+    () =>
+      quotas.accounts.map((a) => ({
+        a,
+        samples: a.points.map<PctSample>((p) => ({ t: p.at, avg: p.usedPct, max: p.usedPct, sat: null })),
+      })),
+    [quotas],
+  );
+  const times = useMemo(() => {
+    const all = new Set<number>();
+    for (const s of series) for (const p of s.samples) all.add(p.t);
+    return [...all].sort((x, y) => x - y);
+  }, [series]);
+  const scrub = useScrub(domain, times);
+  const at = scrub.hover && scrub.hover.index >= 0 ? times[scrub.hover.index] : null;
+
+  return (
+    <div className="mx-strips mxp-quotas" role="group" aria-label="Weekly quota by account" {...scrub.bind}>
+      {series.map(({ a, samples }) => {
+        const last = samples.length > 0 ? samples[samples.length - 1] : null;
+        const hovered = at === null ? null : (samples.find((p) => p.t === at) ?? null);
+        const shown = scrub.hover ? hovered : last;
+        const peak = samples.reduce((m, p) => Math.max(m, p.avg ?? 0), 0);
+        return (
+          <Strip
+            key={`${a.provider}:${a.account}`}
+            name={a.label ?? a.account}
+            note={PROVIDER_LABEL[a.provider] ?? a.provider}
+            stat={samples.length > 0 && `${fleet.range} peak ${Math.round(peak)}% used`}
+            readout={
+              shown && shown.avg !== null ? (
+                <>
+                  <em>{scrub.hover ? "used" : "latest"}</em>
+                  <b>{`${Math.round(shown.avg)}%`}</b>
+                </>
+              ) : (
+                <span className="quiet">no reading</span>
+              )
+            }
+            scale={[
+              { at: 0, label: "0" },
+              { at: 50, label: "50" },
+              { at: 100, label: "100" },
+            ]}
+            plot={<PctPlot domain={domain} ticks={ticks} samples={samples} notBefore={null} />}
+            hover={scrub.hover}
+            dot={shown?.avg ?? null}
+            short
+          />
+        );
+      })}
+      <TimeAxis
+        domain={domain}
+        ticks={ticks}
+        hover={scrub.hover}
+        range={fleet.range}
+        trackRef={scrub.trackRef}
+      />
+    </div>
+  );
+}
+
 function MachineRow({
   row,
   machine,
@@ -221,6 +294,8 @@ export function MetricsPage({
   const [openId, setOpenId] = useState<string | null>(() => readLink().machine);
   const query = useFleetMetrics(range, { fixtureMode, onUnauthorized });
   const fleet = query.data;
+  const quotaQuery = useQuotaHistory(range, { fixtureMode, onUnauthorized });
+  const quotas = quotaQuery.data;
 
   useEffect(() => {
     setStaticTabStatus("Fleet metrics · AOC");
@@ -360,6 +435,17 @@ export function MetricsPage({
             <section className="mxp-sec">
               <FleetAgents fleet={fleet} />
             </section>
+
+            {quotas && quotas.range === fleet.range && quotas.accounts.length > 0 && (
+              <section className="mxp-sec">
+                <h2>
+                  Weekly quota
+                  <span className="n">{quotas.accounts.length}</span>
+                  <span className="hint">share of each account's week used; a drop is a reset</span>
+                </h2>
+                <QuotaTrends fleet={fleet} quotas={quotas} />
+              </section>
+            )}
 
             <section className="mxp-sec">
               <h2>

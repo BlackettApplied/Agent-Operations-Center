@@ -70,6 +70,7 @@ import {
   startMetrics,
 } from "./metrics/store";
 import { buildWallSnapshot } from "./wall/builder";
+import { cleanReadings, quotaHistory, recordQuotas } from "./quota/store";
 import {
   ensureRunning as ensurePushNotifier,
   getSubscription as getPushSubscription,
@@ -420,6 +421,12 @@ app.get("/api/v1/metrics/fleet", dashboardReadAuth, async (c) => {
   const range = parseRange(c.req.query("range"));
   if (!range) return c.json({ error: "BAD_REQUEST", message: "Unknown range" }, 400);
   return c.json(await fleetMetrics(range, await parseTz(c.req.query("tz"))));
+});
+
+app.get("/api/v1/metrics/quotas", dashboardReadAuth, async (c) => {
+  const range = parseRange(c.req.query("range"));
+  if (!range) return c.json({ error: "BAD_REQUEST", message: "Unknown range" }, 400);
+  return c.json(await quotaHistory(range));
 });
 
 app.get("/api/v1/stream", dashboardReadAuth, (c) => {
@@ -934,6 +941,14 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
       await tx.transaction((sp) => recordSnapshotSample(sp, reg.machineId, body, serverNow, agents));
     } catch (err) {
       console.error("[aoc-server] Recording utilization sample failed:", err);
+    }
+    const quotas = cleanReadings(body.quotas, serverNow);
+    if (quotas.length > 0) {
+      try {
+        await tx.transaction((sp) => recordQuotas(sp, reg.machineId, quotas, serverNow));
+      } catch (err) {
+        console.error("[aoc-server] Recording quota readings failed:", err);
+      }
     }
   });
 

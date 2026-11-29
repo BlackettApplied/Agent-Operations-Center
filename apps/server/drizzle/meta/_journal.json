@@ -64,6 +64,13 @@
       "when": 1795965114324,
       "tag": "0008_session_last_message_at",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795984377225,
+      "tag": "0009_account_quotas",
+      "breakpoints": true
     }
   ]
 }

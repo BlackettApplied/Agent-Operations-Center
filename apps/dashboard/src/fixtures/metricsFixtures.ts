@@ -19,6 +19,7 @@ import type {
   MetricsSummary,
   MetricsVerdict,
   Os,
+  QuotaHistory,
 } from "@aoc/protocol";
 import {
   METRICS_RANGE_MS,
@@ -798,4 +799,27 @@ export function createMetricsFixtureMachines(now = Date.now()): Machine[] {
       observerVersion: "0.3.0",
     };
   });
+}
+
+/** Weekly quota used per account: a week's climb that drops back at each reset. */
+export function createQuotaHistoryFixture(range: MetricsRange, now = Date.now()): QuotaHistory {
+  const step = METRICS_RANGE_STEP_SEC[range] * 1000;
+  const to = Math.floor(now / step) * step;
+  const from = to - METRICS_RANGE_MS[range];
+  const week = 7 * 86_400_000;
+  const accounts: QuotaHistory["accounts"] = [
+    { provider: "claude_code", account: "b6ce100a1f2e3d4c", label: "work@example.com", points: [] },
+    { provider: "claude_code", account: "5e1a9c0b7d3f2a10", label: "spare@example.com", points: [] },
+    { provider: "codex", account: "c0de5a11e7a3b9f0", label: "work@example.com", points: [] },
+  ];
+  const pace = [1.15, 0.25, 0.8];
+  const phase = [2 * 86_400_000, 5 * 86_400_000, 3 * 86_400_000];
+  for (let t = from; t <= to; t += step) {
+    accounts.forEach((a, i) => {
+      const into = (((t + phase[i]) % week) + week) % week;
+      const used = Math.min(100, (into / week) * 100 * pace[i]);
+      a.points.push({ at: t, usedPct: Math.round(used * 10) / 10 });
+    });
+  }
+  return { range, stepSec: step / 1000, accounts };
 }

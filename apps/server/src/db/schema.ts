@@ -424,3 +424,56 @@ export const fleetMetricMinutes = pgTable("fleet_metric_minutes", {
   waitingSum: integer("waiting_sum").notNull().default(0),
   waitingMax: integer("waiting_max").notNull().default(0),
 });
+
+/**
+ * Weekly usage quota per agent account: the newest reading any observer reported. `account` is
+ * the observer's opaque key (a hash of the provider's account id); `label` its email.
+ */
+export const accountQuotas = pgTable(
+  "account_quotas",
+  {
+    provider: text("provider").notNull(),
+    account: text("account").notNull(),
+    label: text("label"),
+    plan: text("plan"),
+    /** Null until a machine signed in to the account reports a figure. */
+    usedPct: real("used_pct"),
+    resetsAt: timestamp("resets_at", { withTimezone: true }),
+    /** When the provider reported this figure (not when the server heard it). */
+    observedAt: timestamp("observed_at", { withTimezone: true }),
+    source: text("source").notNull(),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Last time any machine reported being signed in to it. */
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.provider, table.account] })],
+);
+
+/** Which account each machine is signed in to, per provider, as of its last snapshot. */
+export const machineAccounts = pgTable(
+  "machine_accounts",
+  {
+    machineId: uuid("machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull(),
+    account: text("account").notNull(),
+    seenAt: timestamp("seen_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.machineId, table.provider] })],
+);
+
+/** Quota history: per account per minute, the highest figure reported for that minute. */
+export const accountQuotaMinutes = pgTable(
+  "account_quota_minutes",
+  {
+    provider: text("provider").notNull(),
+    account: text("account").notNull(),
+    bucketAt: timestamp("bucket_at", { withTimezone: true }).notNull(),
+    usedPctMax: real("used_pct_max").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.provider, table.account, table.bucketAt] }),
+    index("idx_account_quota_minutes_bucket_at").on(table.bucketAt),
+  ],
+);

@@ -41,6 +41,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { copyOrShow } from "../lib/clipboard";
+import { RowQuota } from "./Quota";
 
 export type ConfKind = "confirmed" | "inferred" | "last_known";
 
@@ -253,10 +254,12 @@ function SessionBadges({
  */
 function RowTags({
   provider,
+  machineId,
   attended,
   hostApp,
 }: {
   provider: Provider;
+  machineId?: string;
   attended?: boolean;
   hostApp?: HostApp | null;
 }) {
@@ -268,22 +271,34 @@ function RowTags({
           headless
         </span>
       )}
-      {host && (
-        <span className="badge badge-host" title={`Host app: ${host}`}>
-          {host}
-        </span>
-      )}
+      <span className="g-chip-line">
+        {host && (
+          <span className="badge badge-host" title={`Host app: ${host}`}>
+            {host}
+          </span>
+        )}
+        <RowQuota provider={provider} machineId={machineId} />
+      </span>
       <span className="g-prov">{PROVIDER_LABEL[provider] ?? provider}</span>
     </span>
   );
 }
 
 /** The branch on the main line; the provider before it shows only on phone (see RowTags). */
-function BranchMeta({ provider, branch }: { provider: Provider; branch: string | null }) {
+function BranchMeta({
+  provider,
+  machineId,
+  branch,
+}: {
+  provider: Provider;
+  machineId?: string;
+  branch: string | null;
+}) {
   return (
     <span className={`meta${branch ? "" : " no-branch"}`}>
       <span className="meta-prov">
         {PROVIDER_LABEL[provider] ?? provider}
+        <RowQuota provider={provider} machineId={machineId} />
         {branch ? " · " : ""}
       </span>
       {branch}
@@ -539,7 +554,12 @@ export function YourMoveRow({
         <span className="g-ic">
           <TurnDoneIcon />
         </span>
-        <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
+        <RowTags
+          provider={item.provider}
+          machineId={item.machineId}
+          attended={session?.attended}
+          hostApp={session?.hostApp}
+        />
       </span>
       <div className="main">
         <span className="verb">{item.title}</span>
@@ -552,7 +572,7 @@ export function YourMoveRow({
             className="badges badges-inline"
           />
         )}
-        <BranchMeta provider={item.provider} branch={item.branch} />
+        <BranchMeta provider={item.provider} machineId={item.machineId} branch={item.branch} />
         {session?.activityLabel && <span className="fact bg-work">{session.activityLabel}</span>}
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
@@ -743,6 +763,7 @@ export function SessionRowView({
         </span>
         <RowTags
           provider={session.provider}
+          machineId={session.machineId}
           attended={session.attended}
           hostApp={session.hostApp}
         />
@@ -755,7 +776,7 @@ export function SessionRowView({
           hostApp={session.hostApp}
           className="badges badges-inline"
         />
-        <BranchMeta provider={session.provider} branch={session.branch} />
+        <BranchMeta provider={session.provider} machineId={session.machineId} branch={session.branch} />
         {session.facts.map((f, idx) => (
           <span key={`${f.code}-${idx}`} className={`fact conf ${f.confidence}`}>
             <ConfIcon kind={f.confidence} />

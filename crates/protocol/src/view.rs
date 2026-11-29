@@ -33,6 +33,30 @@ pub struct WallSnapshot {
     /// M1: attention raised without a resolvable agent session (`aoc signal` machine-scoped fallback).
     #[serde(default)]
     pub machine_attention: Vec<MachineAttentionItem>,
+    /// Weekly usage quota per agent account, newest reading of each.
+    #[serde(default)]
+    pub quotas: Vec<AccountQuota>,
+}
+
+/// One agent account's weekly usage quota on the wall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountQuota {
+    pub provider: Provider,
+    pub account: String,
+    pub label: Option<String>,
+    pub plan: Option<String>,
+    /// Share of the weekly quota used, whole percent (0-100); `None` until there is a figure.
+    pub used_pct: Option<u8>,
+    #[ts(type = "number | null")]
+    pub resets_at: Option<Ts>,
+    /// When the provider reported this figure.
+    #[ts(type = "number | null")]
+    pub observed_at: Option<Ts>,
+    pub source: String,
+    /// Machines whose latest reading is this account (signed in there now).
+    pub machine_ids: Vec<String>,
 }
 
 /// Payload for SSE `heartbeat` events (emitted every ~2 s).

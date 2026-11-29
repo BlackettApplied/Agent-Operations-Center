@@ -534,6 +534,7 @@ async fn send_snapshot(
             dropped_total: stats.dropped_total(),
         },
         rustdesk_id: crate::core::rustdesk::local_id(),
+        quotas: crate::core::quota::readings(),
     };
 
     let body = match serde_json::to_vec(&snapshot) {

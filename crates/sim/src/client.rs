@@ -374,6 +374,7 @@ impl MachineRuntime {
                 dropped_total: 0,
             },
         rustdesk_id: None,
+        quotas: Vec::new(),
         };
 
         let body = match serde_json::to_vec(&snapshot) {
