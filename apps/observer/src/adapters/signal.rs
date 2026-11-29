@@ -58,14 +58,17 @@ pub fn run_signal(args: SignalArgs) -> Result<(), String> {
 
     let data_dir = store::resolve_data_dir(args.data_dir);
     let db_path = data_dir.join("aoc.db");
-    let resolved = resolve_calling_session();
+    let ancestry = agent_ancestry();
+    let resolved = resolve_with_ancestry(&ancestry);
 
     if !args.clear {
-        if let Some(parent) = resolved
-            .provider
-            .as_deref()
-            .and_then(|p| parent_agent(p, resolved.session_id.as_deref(), &EnvLookup))
-        {
+        let parent = ancestry.launcher.map(provider_label).or_else(|| {
+            resolved
+                .provider
+                .as_deref()
+                .and_then(|p| parent_agent(p, resolved.session_id.as_deref(), &EnvLookup))
+        });
+        if let Some(parent) = parent {
             // Exit 0 so the agent doesn't retry; the message tells it what to do instead.
             println!(
                 "signal not sent: this run was started by {parent}, which reads your results. Report this in your reply to it instead of signaling the human."
@@ -182,11 +185,15 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
 /// 3. If no ancestor matches, only accept env vars when unambiguous (never pick when both are present).
 /// 4. Otherwise fall back to machine-scoped (`session: null`).
 pub fn resolve_calling_session() -> ResolvedSession {
+    resolve_with_ancestry(&agent_ancestry())
+}
+
+fn resolve_with_ancestry(ancestry: &AgentAncestry) -> ResolvedSession {
     let claude_env = read_nonempty_env("CLAUDE_CODE_SESSION_ID");
     let codex_env =
         read_nonempty_env("CODEX_THREAD_ID").or_else(|| read_nonempty_env("CODEX_SESSION_ID"));
 
-    if let Some(nearest) = find_nearest_agent_ancestor() {
+    if let Some(nearest) = ancestry.nearest {
         return match nearest {
             "claude_code" => match claude_env {
                 Some(id) => ResolvedSession {
@@ -220,34 +227,103 @@ pub fn resolve_calling_session() -> ResolvedSession {
     }
 }
 
-fn find_nearest_agent_ancestor() -> Option<&'static str> {
+/// What the process tree says about who is running this command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AgentAncestry {
+    /// Nearest agent process above us (`claude_code`, `codex`, `antigravity`).
+    pub nearest: Option<&'static str>,
+    /// An agent further up that started the nearest one from its shell (`claude -p` run by
+    /// agy run by Claude, `codex exec` from Claude, ...). Its run reports to that agent.
+    pub launcher: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AncestorKind {
+    /// `gui`: the main executable of a desktop app bundle, never a launcher.
+    Agent { provider: &'static str, gui: bool },
+    Shell,
+    Other,
+}
+
+/// Nearest agent, then the first agent above it with a shell in between. Agents nest through
+/// their shell tool; a wrapper (`node codex` -> native `codex`, an app-server daemon pair) or an
+/// app spawning its CLI sits directly above, so it is never mistaken for a launcher.
+fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>) -> AgentAncestry {
+    let mut out = AgentAncestry::default();
+    let mut shell_since_nearest = false;
+    for kind in chain {
+        match (out.nearest, kind) {
+            (None, AncestorKind::Agent { provider, .. }) => out.nearest = Some(provider),
+            (Some(_), AncestorKind::Shell) => shell_since_nearest = true,
+            (Some(_), AncestorKind::Agent { provider, gui: false }) if shell_since_nearest => {
+                out.launcher = Some(provider);
+                break;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn agent_ancestry() -> AgentAncestry {
     let mut sys = System::new();
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
+        ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::OnlyIfNotSet)
+            .with_exe(UpdateKind::OnlyIfNotSet),
     );
 
+    let mut chain = Vec::new();
     let mut cur_pid = Pid::from_u32(std::process::id());
     let mut visited = HashSet::new();
-
     for _ in 0..64 {
-        let proc_info = sys.process(cur_pid)?;
-        let parent_pid = proc_info.parent()?;
+        let Some(parent_pid) = sys.process(cur_pid).and_then(|p| p.parent()) else {
+            break;
+        };
         if !visited.insert(parent_pid) {
             break;
         }
         let Some(parent) = sys.process(parent_pid) else {
             break;
         };
-
-        if let Some(provider) = classify_process(parent) {
-            return Some(provider);
-        }
+        chain.push(ancestor_kind(parent));
         cur_pid = parent_pid;
     }
+    scan_ancestry(chain)
+}
 
-    None
+fn ancestor_kind(proc_info: &sysinfo::Process) -> AncestorKind {
+    if let Some(provider) = classify_process(proc_info) {
+        let gui = proc_info
+            .exe()
+            .map(|e| e.to_string_lossy().contains(".app/Contents/MacOS/"))
+            .unwrap_or(false);
+        return AncestorKind::Agent { provider, gui };
+    }
+    let name_raw = proc_info.name().to_string_lossy().to_ascii_lowercase();
+    let name = name_raw.strip_suffix(".exe").unwrap_or(&name_raw);
+    let name = name.strip_prefix('-').unwrap_or(name); // login shells: `-zsh`
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if matches!(
+        base,
+        "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "tcsh" | "csh" | "nu" | "pwsh"
+            | "powershell" | "cmd"
+    ) {
+        AncestorKind::Shell
+    } else {
+        AncestorKind::Other
+    }
+}
+
+fn provider_label(provider: &str) -> &'static str {
+    match provider {
+        "claude_code" => "Claude Code",
+        "codex" => "Codex",
+        "antigravity" => "Antigravity",
+        _ => "another agent",
+    }
 }
 
 fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
@@ -256,6 +332,9 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
 
     if name == "claude" || name == "claude-code" || name.starts_with("claude-") {
         return Some("claude_code");
+    }
+    if name == "agy" {
+        return Some("antigravity");
     }
     if name == "codex"
         || name == "codex-cli"
@@ -588,7 +667,8 @@ fn hook_fallback_record_with_env(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     if matches!(intent, SignalIntent::Raise { .. })
-        && parent_agent(provider, session_id.as_deref(), env).is_some()
+        && (parent_agent(provider, session_id.as_deref(), env).is_some()
+            || env.launcher_agent().is_some())
     {
         return None; // a sub-run's findings belong to the agent that started it
     }
@@ -640,6 +720,10 @@ fn hook_fallback_record_with_env(
 /// Environment access, abstracted so the nested-run rule is testable.
 trait Env {
     fn get(&self, name: &str) -> Option<String>;
+    /// An agent that started this run from its shell, per the process tree.
+    fn launcher_agent(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 struct EnvLookup;
@@ -647,6 +731,9 @@ struct EnvLookup;
 impl Env for EnvLookup {
     fn get(&self, name: &str) -> Option<String> {
         read_nonempty_env(name)
+    }
+    fn launcher_agent(&self) -> Option<&'static str> {
+        agent_ancestry().launcher
     }
 }
 
@@ -998,6 +1085,56 @@ mod hook_fallback_tests {
         at: i64,
     ) -> Option<InboxRecord> {
         hook_fallback_record_with_env(provider, event, obj, at, &FakeEnv(vec![]))
+    }
+
+    #[test]
+    fn launcher_needs_a_shell_between_agents() {
+        use AncestorKind::*;
+        let agent = |provider| Agent { provider, gui: false };
+        // The incident: aoc <- zsh <- claude -p <- bash (agy's script) <- agy <- zsh <- claude.
+        let incident = [Shell, agent("claude_code"), Shell, agent("antigravity"), Shell, agent("claude_code")];
+        assert_eq!(
+            scan_ancestry(incident),
+            AgentAncestry { nearest: Some("claude_code"), launcher: Some("antigravity") }
+        );
+        // A human's session in an editor terminal: no agent above.
+        assert_eq!(
+            scan_ancestry([Shell, agent("claude_code"), Other, Other]),
+            AgentAncestry { nearest: Some("claude_code"), launcher: None }
+        );
+        // Wrapper / app-server pair: agent directly above agent is not a launcher.
+        assert_eq!(scan_ancestry([Shell, agent("codex"), agent("codex"), Other]).launcher, None);
+        // A desktop app's main executable never launches, even via a login shell.
+        let app = Agent { provider: "claude_code", gui: true };
+        assert_eq!(scan_ancestry([Shell, agent("claude_code"), Shell, app]).launcher, None);
+        // An Antigravity run started by Claude.
+        assert_eq!(
+            scan_ancestry([Shell, agent("antigravity"), Shell, agent("claude_code")]).launcher,
+            Some("claude_code")
+        );
+        assert_eq!(scan_ancestry([Shell, Other]), AgentAncestry::default());
+    }
+
+    #[test]
+    fn hook_fallback_skips_raises_with_a_launcher() {
+        struct Launched;
+        impl Env for Launched {
+            fn get(&self, _: &str) -> Option<String> {
+                None
+            }
+            fn launcher_agent(&self) -> Option<&'static str> {
+                Some("antigravity")
+            }
+        }
+        let obj = json!({
+            "tool_name": "Bash",
+            "session_id": "c1",
+            "tool_input": {"command": "aoc signal --needs input 'which region?'"},
+            "tool_response": "signal not sent: this run was started by Antigravity"
+        });
+        let obj = obj.as_object().unwrap();
+        assert!(hook_fallback_record_with_env("claude_code", "PostToolUse", obj, 1, &Launched).is_none());
+        assert!(fallback_no_env("claude_code", "PostToolUse", obj, 1).is_some());
     }
 
     #[test]
