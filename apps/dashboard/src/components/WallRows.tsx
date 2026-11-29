@@ -5,6 +5,7 @@ import type {
   HostApp,
   Machine,
   MachineAttentionItem,
+  Provider,
   SessionRow,
 } from "@aoc/protocol";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
@@ -18,6 +19,7 @@ import {
   formatMetaLine,
   isValidRustdeskId,
   OS_LABEL,
+  PROVIDER_LABEL,
   renderInlineCode,
 } from "../lib/format";
 import {
@@ -218,16 +220,18 @@ export function CopyRustdeskButton({
 function SessionBadges({
   attended,
   hostApp,
+  className = "badges",
 }: {
   attended?: boolean;
   hostApp?: HostApp | null;
+  className?: string;
 }) {
   const hostLabel = formatHostApp(hostApp);
   const isHeadless = attended === false;
   if (!isHeadless && !hostLabel) return null;
 
   return (
-    <span className="badges">
+    <span className={className}>
       {isHeadless && (
         <span className="badge badge-headless" title="Headless (unattended) run">
           headless
@@ -238,6 +242,51 @@ function SessionBadges({
           {hostLabel}
         </span>
       )}
+    </span>
+  );
+}
+
+/**
+ * Under the row's state icon: headless / host app badges, then the provider. On a Working-style
+ * or Your move row they live in the left column so the main line keeps its room. On phone that
+ * column is narrow, so they hide there and the inline copies in the main line show instead.
+ */
+function RowTags({
+  provider,
+  attended,
+  hostApp,
+}: {
+  provider: Provider;
+  attended?: boolean;
+  hostApp?: HostApp | null;
+}) {
+  const host = formatHostApp(hostApp);
+  return (
+    <span className="g-tags">
+      {attended === false && (
+        <span className="badge badge-headless" title="Headless (unattended) run">
+          headless
+        </span>
+      )}
+      {host && (
+        <span className="badge badge-host" title={`Host app: ${host}`}>
+          {host}
+        </span>
+      )}
+      <span className="g-prov">{PROVIDER_LABEL[provider] ?? provider}</span>
+    </span>
+  );
+}
+
+/** The branch on the main line; the provider before it shows only on phone (see RowTags). */
+function BranchMeta({ provider, branch }: { provider: Provider; branch: string | null }) {
+  return (
+    <span className={`meta${branch ? "" : " no-branch"}`}>
+      <span className="meta-prov">
+        {PROVIDER_LABEL[provider] ?? provider}
+        {branch ? " · " : ""}
+      </span>
+      {branch}
     </span>
   );
 }
@@ -427,16 +476,33 @@ function contextTip(session?: SessionRow): string | undefined {
 }
 
 /**
- * The agent's latest message (mid-turn text included) and how long ago it wrote it.
+ * The agent's latest message (mid-turn text included) and, inline, how long ago it wrote it.
  * `at` is null from observers that predate `lastMessageAt`; then the message stands alone.
+ * `prev` dims a message written before the current turn began: old news, not the plan now.
  */
-function Said({ text, at, boardNow }: { text: string; at?: number | null; boardNow: number }) {
+function Said({
+  text,
+  at,
+  boardNow,
+  prev = false,
+}: {
+  text: string;
+  at?: number | null;
+  boardNow: number;
+  prev?: boolean;
+}) {
   return (
-    <span className="said" title={text}>
+    <span className={`said${prev ? " prev" : ""}`} title={text}>
       <q>{text}</q>
-      {at !== null && at !== undefined && (
-        <span className="said-age">{`${fmtAge((boardNow - at) / 1000)} ago`}</span>
-      )}
+      {at !== null && at !== undefined && <SaidAge at={at} boardNow={boardNow} />}
+    </span>
+  );
+}
+
+function SaidAge({ at, boardNow }: { at: number; boardNow: number }) {
+  return (
+    <span className="said-age" title="When the agent wrote this message">
+      {`${fmtAge((boardNow - at) / 1000)} ago`}
     </span>
   );
 }
@@ -470,14 +536,23 @@ export function YourMoveRow({
   return (
     <article className={`row ym${isLastKnown ? " lk" : ""}`}>
       <span className="g">
-        <TurnDoneIcon />
+        <span className="g-ic">
+          <TurnDoneIcon />
+        </span>
+        <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
       </span>
       <div className="main">
         <span className="verb">{item.title}</span>
         <span className="proj">{item.project}</span>
         <Topic session={session} />
-        {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
-        <span className="meta">{formatMetaLine(item.provider, item.branch)}</span>
+        {session && (
+          <SessionBadges
+            attended={session.attended}
+            hostApp={session.hostApp}
+            className="badges badges-inline"
+          />
+        )}
+        <BranchMeta provider={item.provider} branch={item.branch} />
         {session?.activityLabel && <span className="fact bg-work">{session.activityLabel}</span>}
         {item.alsoOpen > 0 && (
           <span className="also-open" title={`${item.alsoOpen} other open item(s) on this session`}>
@@ -578,14 +653,25 @@ export function SessionRowView({
   const saidAt = session.lastMessageAt;
   const saidAgeRepeatsRow =
     (idle || fin) && saidAt !== null && Math.abs(saidAt - ageTs) < 60_000;
+  // Written before the turn now running began: still shown, but dimmed as old news.
+  const saidPrev =
+    !lk &&
+    session.state === "working" &&
+    session.turnStartedAt !== null &&
+    saidAt !== null &&
+    saidAt < session.turnStartedAt;
   const said = session.lastMessage ? (
-    <Said
-      key="said"
-      text={session.lastMessage}
-      at={saidAgeRepeatsRow ? null : saidAt}
-      boardNow={boardNow}
-    />
+    <Said key="said" text={session.lastMessage} boardNow={boardNow} prev={saidPrev} />
   ) : null;
+  // The message's age has its own place at the right end, beside the state label.
+  const saidAge =
+    session.lastMessage && saidAt !== null && !saidAgeRepeatsRow ? (
+      <SaidAge at={saidAt} boardNow={boardNow} />
+    ) : null;
+  // "Last agent event 33s ago" reads as just "33s ago" behind the Confirmed tick.
+  const shortEvidence = evidence.map((e) =>
+    e.code === "last_agent_event" ? { ...e, text: "" } : e,
+  );
   const cap = lk
     ? "unseen"
     : fin
@@ -612,26 +698,64 @@ export function SessionRowView({
     .filter(Boolean)
     .join(" ");
 
+  // How we know (Confirmed and its evidence, Last known, a coverage gap, Inferred) sits at the end
+  // of the main line, so the second line belongs to the message.
+  const state = fin ? (
+    <span className="state">
+      <ConfBadge kind="confirmed" iconOnly />
+      <span className="fin-ago">{fmtFinishedAgo((boardNow - endedTs) / 1000)}</span>
+      <EvidenceList list={evidence} boardNow={boardNow} sep />
+    </span>
+  ) : plain ? (
+    <span className="state">
+      {shortEvidence.length > 0 ? (
+        <EvidenceList
+          list={shortEvidence}
+          boardNow={boardNow}
+          lead={<ConfBadge kind="confirmed" iconOnly />}
+        />
+      ) : (
+        <ConfBadge kind="confirmed" iconOnly />
+      )}
+    </span>
+  ) : (
+    <span className="state">
+      {lead}
+      <EvidenceList list={evidence} boardNow={boardNow} sep />
+    </span>
+  );
+
   return (
     <article className={classes}>
       <span className="g">
-        {lk ? (
-          <LastKnownIcon />
-        ) : fin ? (
-          <FinishedIcon />
-        ) : unk ? (
-          <EyeOffIcon />
-        ) : idle ? (
-          <IdleIcon />
-        ) : (
-          <WorkingIcon />
-        )}
+        <span className="g-ic">
+          {lk ? (
+            <LastKnownIcon />
+          ) : fin ? (
+            <FinishedIcon />
+          ) : unk ? (
+            <EyeOffIcon />
+          ) : idle ? (
+            <IdleIcon />
+          ) : (
+            <WorkingIcon />
+          )}
+        </span>
+        <RowTags
+          provider={session.provider}
+          attended={session.attended}
+          hostApp={session.hostApp}
+        />
       </span>
       <div className="main">
         <span className="proj">{session.project}</span>
         <Topic session={session} />
-        <SessionBadges attended={session.attended} hostApp={session.hostApp} />
-        <span className="meta">{formatMetaLine(session.provider, session.branch)}</span>
+        <SessionBadges
+          attended={session.attended}
+          hostApp={session.hostApp}
+          className="badges badges-inline"
+        />
+        <BranchMeta provider={session.provider} branch={session.branch} />
         {session.facts.map((f, idx) => (
           <span key={`${f.code}-${idx}`} className={`fact conf ${f.confidence}`}>
             <ConfIcon kind={f.confidence} />
@@ -641,6 +765,7 @@ export function SessionRowView({
         {!fin && session.activityLabel && (
           <span className="fact bg-work">{session.activityLabel}</span>
         )}
+        {state}
       </div>
       <div className="tr">{!fin && <ActivityTrace activity={session.activity} />}</div>
       <div className="where">
@@ -658,41 +783,9 @@ export function SessionRowView({
       <div className="age">
         <span>{fmtAge((boardNow - ageTs) / 1000)}</span>
       </div>
-      {/* The message leads the line; the evidence follows and gives way to it. */}
-      <div className="ev">
-        {fin ? (
-          <>
-            {joinSegments([
-              said,
-              <Fragment key="fin">
-                <ConfBadge kind="confirmed" iconOnly />
-                <span className="fin-ago">{fmtFinishedAgo((boardNow - endedTs) / 1000)}</span>
-              </Fragment>,
-            ])}
-            <EvidenceList list={evidence} boardNow={boardNow} sep />
-          </>
-        ) : plain ? (
-          <>
-            {said}
-            {evidence.length > 0 ? (
-              <EvidenceList
-                list={evidence}
-                boardNow={boardNow}
-                sep={said !== null}
-                lead={<ConfBadge kind="confirmed" iconOnly />}
-              />
-            ) : (
-              !said && <ConfBadge kind="confirmed" iconOnly />
-            )}
-          </>
-        ) : (
-          <>
-            {joinSegments([said, lead])}
-            <EvidenceList list={evidence} boardNow={boardNow} sep />
-          </>
-        )}
-      </div>
-      <div className="act" />
+      {/* Two lines for what the agent last said; it clips rather than grows. */}
+      <div className="ev">{said}</div>
+      <div className="act">{saidAge}</div>
       <div className="cap">{cap}</div>
     </article>
   );

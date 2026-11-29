@@ -14,7 +14,7 @@
   --coral: #ff7566;
   --sans: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, Menlo, monospace;
-  --c-g: 4.6rem;
+  --c-g: 7.9rem;
   /* density 0 = comfortable. fit() steps to .d1 (tighter spacing) only when the board would
      overflow; past that the board scrolls. */
   --tier-gap: 2rem;
@@ -1247,6 +1247,117 @@
 
 .wk.idle .trace {
   opacity: 0.65;
+}
+
+/* Left column: the state icon, then the host app / headless badges and the provider under it. */
+.row > .g {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+}
+
+.g-ic {
+  display: flex;
+  line-height: 1;
+}
+
+.g-tags {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+}
+
+.g-prov {
+  padding-left: 0.1rem;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  line-height: 1.35;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+/* Inline copies of those tags are for phone only. */
+.row .badges.badges-inline,
+.row .meta-prov,
+.row > .main > .meta.no-branch {
+  display: none;
+}
+
+/* How we know (Confirmed + evidence, Last known, a gap, Inferred) closes the main line and
+   gives way first, except on rows where it is the explanation. */
+.row > .main > .state {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 1.2rem;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  color: var(--ink-3);
+}
+
+.row > .main > .state .why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row > .main > .state .conf,
+.row > .main > .state .gap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex: none;
+}
+
+.row > .main > .state svg {
+  align-self: center;
+}
+
+.wk.keep-why > .main > .state {
+  flex-shrink: 0;
+  max-width: 55%;
+}
+
+/* The second line is the message alone, two lines at most. */
+.wk > .ev > .said {
+  min-width: 0;
+}
+
+/* Its age sits at the right end, beside the state label. */
+.wk > .act {
+  justify-content: flex-end;
+  align-self: baseline;
+}
+
+.wk > .act > .said-age {
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+/* Said before the running turn began: old news, so it steps back. */
+.wk .said.prev q {
+  color: var(--ink-3);
+}
+
+/* Needs you stays pinned at the top of the board; everything else scrolls under it. */
+@media (min-width: 601px) {
+  .board > .t-ny {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    max-height: 60vh;
+    overflow-y: auto;
+    background: var(--bg);
+    box-shadow: 0 1.4rem 1.6rem -1.4rem rgba(0, 0, 0, 0.95);
+  }
 }
 
 /* Machine-scoped Needs-you row */
@@ -4934,5 +5045,38 @@
     justify-content: flex-start;
     padding: 1rem 0.2rem 0;
     font-size: 1.05rem;
+  }
+}
+
+/* Phone: the left column is narrow, so the tags go back inline. */
+@media (max-width: 600px) {
+  .g-tags {
+    display: none;
+  }
+
+  .row .badges.badges-inline {
+    display: inline-flex;
+  }
+
+  .row .meta-prov {
+    display: inline;
+  }
+
+  .row > .main > .meta.no-branch {
+    display: inline;
+  }
+
+  .row > .main > .state {
+    flex-basis: 100%;
+    margin-left: 0;
+    white-space: normal;
+  }
+
+  .wk.keep-why > .main > .state {
+    max-width: none;
+  }
+
+  .wk > .act {
+    justify-content: flex-start;
   }
 }
