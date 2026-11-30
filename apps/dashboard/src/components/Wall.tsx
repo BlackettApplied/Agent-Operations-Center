@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
 import type { MachineLocalPatch, StreamStatus } from "../hooks/useWallStream";
+import { useYourMoveDismiss } from "../hooks/useYourMoveDismiss";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import {
   BeaconIcon,
@@ -143,7 +144,12 @@ export interface WallProps {
   activeFixture: FixtureName | null;
   onSelectFixture?: (name: FixtureName) => void;
   onPatchMachine: (machineId: string, patch: MachineLocalPatch) => void;
+  /** Fixture mode: dismiss a Your move in the local snapshot (no request). */
+  onLocalDismiss?: (attentionId: string) => void;
   onUnauthorized: () => void;
+  /** Receipt order of `snapshot` (see `WallStreamState.snapshotReceipt`). */
+  snapshotReceipt: number;
+  latestSnapshotReceipt: () => number;
 }
 
 export function Wall({
@@ -161,7 +167,10 @@ export function Wall({
   activeFixture,
   onSelectFixture,
   onPatchMachine,
+  onLocalDismiss,
   onUnauthorized,
+  snapshotReceipt,
+  latestSnapshotReceipt,
 }: WallProps) {
   const boardRef = useRef<HTMLElement | null>(null);
   const [selectedMachineId, setSelectedMachineId] = useState<string | null>(() => {
@@ -199,9 +208,21 @@ export function Wall({
     return Object.fromEntries(snapshot.sessions.map((s) => [s.sessionId, s]));
   }, [snapshot]);
 
-  const { ny, ym } = snapshot
+  const { ny, ym: ymAll } = snapshot
     ? selectRepresentativeAttention(snapshot.attention)
     : { ny: [], ym: [] };
+
+  // Dismissed Your move rows leave at once; the server's next wall shows the session in Idle.
+  const ymDismiss = useYourMoveDismiss({
+    snapshot,
+    snapshotReceipt,
+    latestSnapshotReceipt,
+    fixtureMode: Boolean(activeFixture),
+    onLocalDismiss,
+    onUnauthorized,
+  });
+  const ym = ymAll.filter((a) => !ymDismiss.hidden.has(a.id));
+  const ymHiddenCount = ymAll.length - ym.length;
 
   const machineAttention = snapshot?.machineAttention ?? [];
   const liveMachineAttention = machineAttention.filter((m) => m.freshness === "live");
@@ -558,7 +579,7 @@ export function Wall({
               className="t-ym"
               icon={<TurnDoneIcon />}
               label="Your move"
-              count={h.yourMoveCount}
+              count={Math.max(0, h.yourMoveCount - ymHiddenCount)}
               hint="turn done, waiting for your prompt"
             >
               {ym.map((item) => (
@@ -569,6 +590,9 @@ export function Wall({
                   session={sessionById[item.sessionId]}
                   boardNow={boardNow}
                   onSelectMachine={openMachinePanel}
+                  dismissing={ymDismiss.leaving.has(item.id)}
+                  dismissFailed={ymDismiss.failed.has(item.id)}
+                  onDismiss={ymDismiss.dismiss}
                 />
               ))}
             </TierSection>

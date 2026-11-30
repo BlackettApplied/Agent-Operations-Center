@@ -235,6 +235,8 @@ export function App() {
   return (
     <Wall
       snapshot={stream.snapshot}
+      snapshotReceipt={stream.snapshotReceipt}
+      latestSnapshotReceipt={stream.latestSnapshotReceipt}
       status={stream.status}
       lastMessageAt={stream.lastMessageAt}
       droppedAt={stream.droppedAt}
@@ -254,6 +256,7 @@ export function App() {
       activeFixture={fixture}
       onSelectFixture={fixture ? selectFixture : undefined}
       onPatchMachine={stream.patchMachine}
+      onLocalDismiss={stream.dismissAttentionLocal}
       onUnauthorized={handleUnauthorized}
     />
   );

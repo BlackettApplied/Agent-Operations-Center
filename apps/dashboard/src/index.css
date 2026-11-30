@@ -1297,6 +1297,137 @@
   display: none;
 }
 
+/* Your move: the whole left cell is the dismiss button. It keeps the cell's place and width
+   (the column is --c-g on desktop) and stretches over both lines of the card, so the target is
+   the card's full left edge. Hover (mouse) or a first tap (touch, .armed) fades the contents
+   and shows the action in the tier's blue; .failed shows a brief error instead. */
+.row > .g.g-dismiss {
+  position: relative;
+  align-self: stretch;
+  min-width: 0;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 0.6rem;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Children never take the pointer, so the button's own tooltip is the one that shows. */
+.g-dismiss > * {
+  pointer-events: none;
+}
+
+.g-dismiss > .g-head,
+.g-dismiss > .g-tags {
+  transition: opacity 0.14s;
+}
+
+.g-dismiss > .g-act {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  font-family: var(--sans);
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--blue);
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+
+.g-dismiss > .g-act svg {
+  font-size: 1.15rem;
+  stroke-width: 2.4;
+}
+
+/* Armed by a tap, or the error: the label stacks under its icon so it fits any cell width. */
+.g-dismiss.armed > .g-act,
+.g-dismiss.failed > .g-act {
+  flex-direction: column;
+  gap: 0.2rem;
+  white-space: normal;
+}
+
+.g-dismiss.failed > .g-act {
+  color: var(--coral);
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.g-dismiss.armed,
+.g-dismiss.failed {
+  background: rgba(140, 200, 255, 0.07);
+}
+
+.g-dismiss.failed {
+  background: rgba(255, 117, 102, 0.07);
+}
+
+.g-dismiss.armed > .g-head,
+.g-dismiss.armed > .g-tags,
+.g-dismiss.failed > .g-head,
+.g-dismiss.failed > .g-tags,
+.g-dismiss:focus-visible > .g-head,
+.g-dismiss:focus-visible > .g-tags {
+  opacity: 0;
+}
+
+.g-dismiss.armed > .g-act,
+.g-dismiss.failed > .g-act,
+.g-dismiss:focus-visible > .g-act {
+  opacity: 1;
+}
+
+.g-dismiss:focus-visible {
+  outline: 1px solid rgba(140, 200, 255, 0.55);
+  outline-offset: 0.25rem;
+}
+
+/* Desktop: the column is --c-g less the card's padding, a bit narrow for "× Dismiss". The
+   button reaches 0.6rem into the card padding and the column gap on each side (padding puts the
+   icon back where it was), so the label and its highlight fit without moving any column. */
+@media (min-width: 601px) {
+  .row > .g.g-dismiss {
+    margin-inline: -0.6rem;
+    padding-inline: 0.6rem;
+  }
+}
+
+@media (hover: hover) {
+  .g-dismiss:hover {
+    background: rgba(140, 200, 255, 0.07);
+  }
+
+  .g-dismiss:hover > .g-head,
+  .g-dismiss:hover > .g-tags {
+    opacity: 0;
+  }
+
+  .g-dismiss:hover > .g-act {
+    opacity: 1;
+  }
+
+  .g-dismiss.failed:hover {
+    background: rgba(255, 117, 102, 0.07);
+  }
+}
+
+/* Dismissed: the card fades out, then leaves the list. */
+.row.ym {
+  transition: opacity 0.2s ease;
+}
+
+.row.ym.dismissing {
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* How we know (Confirmed + evidence, Last known, a gap, Inferred) closes the main line and
    gives way first, except on rows where it is the explanation. */
 .row > .main > .state {
@@ -5255,6 +5386,25 @@
 @media (max-width: 600px) {
   .g-tags {
     display: none;
+  }
+
+  /* With only the icon left, the dismiss cell keeps a 44px+ touch target and room for its
+     stacked "Dismiss?". It reaches over the column gap (negative margin), so its column stays
+     as wide as a Working row's icon + ring and the main lines still line up. */
+  .row > .g.g-dismiss {
+    min-width: 4.8rem;
+    min-height: 4.4rem;
+    margin-right: -0.9rem;
+  }
+
+  .g-dismiss > .g-act {
+    flex-direction: column;
+    gap: 0.15rem;
+    font-size: 1rem;
+  }
+
+  .g-dismiss.failed > .g-act {
+    font-size: 0.9rem;
   }
 
   .row .badges.badges-inline {

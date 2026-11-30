@@ -57,6 +57,7 @@ import {
   applySnapshotInTx,
   commitBatchRuntimeScratch,
   createBatchRuntimeScratch,
+  dismissYourMove,
   runConnectivityAndAgingSweep,
 } from "./projection/engine";
 import { runtime } from "./state/runtime";
@@ -533,6 +534,66 @@ app.post("/api/v1/push/test", adminAuth, async (c) => {
   if (!endpoint) return c.json({ error: "BAD_REQUEST", message: "Missing endpoint" }, 400);
   const ok = await sendPushTest(endpoint);
   return c.json({ ok }, ok ? 200 : 502);
+});
+
+// ---------------------------------------------------------------------------
+// Wall actions (owner-only)
+// ---------------------------------------------------------------------------
+
+// Dismiss a Your move: the turn is done with as far as the owner is concerned (e.g. an archived
+// Codex chat nobody can prompt again). The session counts as Idle right away instead of aging
+// out after AOC_YOUR_MOVE_IDLE_MS. `:id` is the wall's AttentionItem id (the condition id).
+
+/**
+ * Postgres lock not available (55P03, from dismissal's NOWAIT), deadlock (40P01) or
+ * serialization failure (40001), possibly wrapped by Drizzle.
+ */
+function isRetryableTxError(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e && depth < 5; depth++) {
+    const code = (e as { code?: unknown }).code;
+    if (code === "55P03" || code === "40P01" || code === "40001") return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+const DISMISS_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
+
+app.post("/api/v1/attention/:id/dismiss", adminAuth, async (c) => {
+  const id = c.req.param("id");
+  if (!UUID_RE.test(id)) {
+    return c.json({ error: "NOT_FOUND", message: "No open attention item with that id" }, 404);
+  }
+  let result: Awaited<ReturnType<typeof dismissYourMove>> | undefined;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      result = await dismissYourMove(db, id, new Date());
+      break;
+    } catch (err) {
+      if (!isRetryableTxError(err)) throw err;
+      const delay = DISMISS_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined) {
+        return c.json({ error: "BUSY", message: "Couldn't dismiss right now; try again" }, 503);
+      }
+      await new Promise((r) => setTimeout(r, delay));
+    }
+  }
+  if (result.outcome === "not_found") {
+    return c.json({ error: "NOT_FOUND", message: "No open attention item with that id" }, 404);
+  }
+  if (result.outcome === "wrong_tier") {
+    return c.json(
+      { error: "CONFLICT", message: `Only Your move items can be dismissed (this one is ${result.tier})` },
+      409,
+    );
+  }
+  wallBroadcaster.notifyChange();
+  return c.json({
+    ok: true,
+    dismissed: result.conditionIds,
+    sessionId: result.sessionId,
+    sessionState: result.sessionState,
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import type {
   Provider,
   SessionRow,
 } from "@aoc/protocol";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
   fmtAge,
   fmtClock,
@@ -541,35 +541,159 @@ function Topic({ session }: { session?: SessionRow }) {
   );
 }
 
+/** How long a tap-armed dismiss waits for the confirming tap. */
+const DISMISS_ARM_MS = 4_000;
+
+/**
+ * Pointer types whose activation arms first: a finger or stylus tap has no hover preview of what
+ * the cell does (the media query only describes the primary input, not this activation).
+ */
+const ARM_FIRST_POINTERS = new Set(["touch", "pen"]);
+
+/**
+ * The Your move row's left cell (state icon, quota ring, host app, provider) doubles as its
+ * dismiss control. The activation's own modality decides: a mouse click (hover showed
+ * "Dismiss") or Enter/Space dismisses at once; a touch or pen tap arms it ("Dismiss?") and a
+ * second tap within 4 s confirms. It disarms after that or on a tap anywhere else.
+ */
+function DismissCell({
+  project,
+  title,
+  failed,
+  onDismiss,
+  children,
+}: {
+  project: string;
+  title: string;
+  failed: boolean;
+  onDismiss: () => void;
+  children: ReactNode;
+}) {
+  const [armed, setArmed] = useState(false);
+  const ref = useRef<HTMLButtonElement | null>(null);
+  /** pointerType of the pointerdown that leads to the next click ("" = none). */
+  const downType = useRef("");
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), DISMISS_ARM_MS);
+    const away = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setArmed(false);
+    };
+    document.addEventListener("pointerdown", away, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("pointerdown", away, true);
+    };
+  }, [armed]);
+
+  const handleClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    const recorded = downType.current;
+    downType.current = "";
+    // Enter/Space (and other synthetic clicks) report detail 0 and have no pointerdown.
+    const keyboard = e.detail === 0;
+    const native = (e.nativeEvent as Partial<PointerEvent>).pointerType;
+    const type = keyboard ? "" : recorded || native || "";
+    if (ARM_FIRST_POINTERS.has(type) && !armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    onDismiss();
+  };
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className={`g g-dismiss${armed ? " armed" : ""}${failed ? " failed" : ""}`}
+      onPointerDown={(e) => {
+        downType.current = e.pointerType;
+      }}
+      onPointerCancel={() => {
+        downType.current = "";
+      }}
+      onClick={handleClick}
+      aria-label={`Dismiss: ${project}`}
+      title={title}
+    >
+      {children}
+      <span className="g-act" aria-hidden="true">
+        {failed ? (
+          <>
+            <WarnIcon />
+            <span>Couldn't dismiss</span>
+          </>
+        ) : (
+          <>
+            <CrossIcon />
+            <span>{armed ? "Dismiss?" : "Dismiss"}</span>
+          </>
+        )}
+      </span>
+      <span className="sr-only" role="status">
+        {failed ? `Couldn't dismiss ${project}` : armed ? "Tap again to dismiss" : ""}
+      </span>
+    </button>
+  );
+}
+
 export function YourMoveRow({
   item,
   machine,
   session,
   boardNow,
   onSelectMachine,
+  dismissing = false,
+  dismissFailed = false,
+  onDismiss,
 }: {
   item: AttentionItem;
   machine: Machine;
   session?: SessionRow;
   boardNow: number;
   onSelectMachine?: (machineId: string) => void;
+  /** Dismissed: fading out until it leaves the list. */
+  dismissing?: boolean;
+  /** The dismiss request just failed: the row is back, with a brief error in its cell. */
+  dismissFailed?: boolean;
+  onDismiss?: (attentionId: string) => void;
 }) {
   const isLastKnown = item.freshness === "last_known";
   const confKind: ConfKind = isLastKnown ? "last_known" : item.confidence;
+  const how = `${CONF_LABEL[confKind]}: ${item.sourceLabel}`;
+  const head = (
+    <>
+      {/* The cell is the dismiss button, so "how we know" moves into its tooltip. */}
+      <RowHead
+        icon={<TurnDoneIcon />}
+        provider={item.provider}
+        machineId={item.machineId}
+        how={onDismiss ? undefined : how}
+      />
+      <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
+    </>
+  );
 
   return (
     // Every Your move item is a finished turn, so the row has no "Turn finished" verb (the
     // tier header says it); screen readers still hear it.
-    <article className={`row ym${isLastKnown ? " lk" : ""}`} aria-label={`${item.title}: ${item.project}`}>
-      <span className="g">
-        <RowHead
-          icon={<TurnDoneIcon />}
-          provider={item.provider}
-          machineId={item.machineId}
-          how={`${CONF_LABEL[confKind]}: ${item.sourceLabel}`}
-        />
-        <RowTags provider={item.provider} attended={session?.attended} hostApp={session?.hostApp} />
-      </span>
+    <article
+      className={`row ym${isLastKnown ? " lk" : ""}${dismissing ? " dismissing" : ""}`}
+      aria-label={`${item.title}: ${item.project}`}
+    >
+      {onDismiss ? (
+        <DismissCell
+          project={item.project}
+          title={`Dismiss: ${item.project} moves to Idle\n${how}`}
+          failed={dismissFailed}
+          onDismiss={() => onDismiss(item.id)}
+        >
+          {head}
+        </DismissCell>
+      ) : (
+        <span className="g">{head}</span>
+      )}
       <div className="main">
         <span className="proj">{item.project}</span>
         <Topic session={session} />

@@ -529,7 +529,9 @@ async function resolveConditionIfNewer(
     return false;
   }
 
-  await tx
+  // Guarded on the target row: never overwrites a resolution (e.g. a dismissal) that committed
+  // after `cond` was read.
+  const updated = await tx
     .update(conditions)
     .set({
       status: "resolved",
@@ -540,8 +542,17 @@ async function resolveConditionIfNewer(
       highWaterSeq: ev.seq,
       updatedAt: serverNow,
     })
-    .where(eq(conditions.id, cond.id));
-  return true;
+    .where(and(eq(conditions.id, cond.id), inArray(conditions.status, ["open", "stale"])))
+    .returning({ id: conditions.id });
+  return updated.length > 0;
+}
+
+/** `resolution_outcome` of a Your move the owner dismissed from the wall (`dismissYourMove`). */
+const DISMISSED_OUTCOME = "dismissed";
+
+/** WHERE guard for any UPDATE that reopens or re-arms a condition: never a dismissed row. */
+function notDismissed() {
+  return drizzleSql`${conditions.resolutionOutcome} IS DISTINCT FROM ${DISMISSED_OUTCOME}`;
 }
 
 async function upsertConditionNonRegressing(
@@ -611,6 +622,12 @@ async function upsertConditionNonRegressing(
     return true;
   }
 
+  // Dismissed by the owner (`dismissYourMove`): final for this dedupe key (this turn), whatever
+  // the seq, stream or occurrence time of later envelopes. A new turn has a new key.
+  if (existing.resolutionOutcome === DISMISSED_OUTCOME) {
+    return false;
+  }
+
   // Non-regression: never reopen or mutate if event is older than high-water
   if (
     !isNewerStreamSeq(
@@ -628,7 +645,10 @@ async function upsertConditionNonRegressing(
   // Already open: keep original `since` so wait age doesn't reset
   const nextSince = existing.status === "open" ? existing.since : params.since;
 
-  await tx
+  // The dismissal guard sits in this UPDATE's own WHERE, on the target row: if a dismissal
+  // commits after `existing` was read (we then wait on its row lock), Postgres re-checks the
+  // qual against the committed row (READ COMMITTED EvalPlanQual) and updates nothing.
+  const updated = await tx
     .update(conditions)
     .set({
       sessionId: params.sessionId,
@@ -650,8 +670,10 @@ async function upsertConditionNonRegressing(
       highWaterSeq: params.seq,
       updatedAt: params.serverNow,
     })
-    .where(eq(conditions.id, existing.id));
-  return true;
+    .where(and(eq(conditions.id, existing.id), notDismissed()))
+    .returning({ id: conditions.id });
+  // 0 rows: dismissed meanwhile, so not (re)opened: no state change, no push.
+  return updated.length > 0;
 }
 
 /** Claude tools that block on the human: a question dialog or a plan to approve. */
@@ -2274,7 +2296,7 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
     await db.transaction(async (tx) => {
       const affectedSessionIds = new Set<string>();
       for (const row of expiredYourMove) {
-        await tx
+        const updated = await tx
           .update(conditions)
           .set({
             status: "resolved",
@@ -2282,8 +2304,10 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
             resolutionOutcome: "aged_to_idle",
             updatedAt: now,
           })
-          .where(eq(conditions.id, row.conditionId));
-        if (row.sessionId) {
+          // Still open/stale: never overwrites a dismissal committed since the candidate read.
+          .where(and(eq(conditions.id, row.conditionId), inArray(conditions.status, ["open", "stale"])))
+          .returning({ id: conditions.id });
+        if (row.sessionId && updated.length > 0) {
           affectedSessionIds.add(row.sessionId);
         }
       }
@@ -2356,4 +2380,151 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
   }
 
   return changed;
+}
+
+export type DismissYourMoveResult =
+  | {
+      outcome: "dismissed";
+      sessionId: string | null;
+      /** The requested condition first, then any other open Your move on the same session. */
+      conditionIds: string[];
+      /** The session's projected state afterwards (`idle` unless something else holds it). */
+      sessionState: string | null;
+    }
+  | { outcome: "not_found" }
+  | { outcome: "wrong_tier"; tier: string };
+
+/** Thrown inside the dismissal transaction to roll it back and report `not_found`. */
+class DismissTargetGone extends Error {}
+
+/**
+ * The owner dismissed a Your move from the wall (`POST /api/v1/attention/:id/dismiss`).
+ *
+ * Resolves it like the 8 h aging in `runConnectivityAndAgingSweep` (status `resolved`,
+ * `resolvedAt` now, outcome `dismissed`), then recomputes the session in the same transaction
+ * so it counts as Idle at once. The wall shows one row per session, so any other open Your move
+ * on that session goes with it; otherwise the session would stay in Your move.
+ *
+ * Dismissed is final for that condition row (that turn's dedupe key
+ * `your_move:<session>:<turn>`): `upsertConditionNonRegressing` never reopens or re-arms a row
+ * whose outcome is `dismissed`, and its reopening UPDATE carries that guard in its own WHERE, so
+ * an ingestion that read the row before the dismissal committed waits on the row lock and then
+ * updates nothing. A new turn has a new key, so it still raises a new Your move.
+ *
+ * Locking: the session row, then the session's open Your move rows, both NOWAIT, under a 200 ms
+ * `lock_timeout`. Dismissal never waits on a lock for long, so it can't deadlock with ingestion
+ * or aging; a busy lock raises 55P03 and the route retries with a short backoff. The session is
+ * read under its lock, so the recompute never writes over a newer committed update, and the
+ * Your move scan after it sees every sibling ingestion committed.
+ *
+ * Unlike aging, the recompute keeps the session's actual turn marker: a session with a newer
+ * turn running (a late completion of an older turn opened this Your move) stays Working.
+ *
+ * Returns `not_found` for unknown or already resolved conditions (including one a sibling
+ * dismissal just resolved) and `wrong_tier` for Needs you / machine items. The caller
+ * broadcasts the change to wall clients.
+ */
+export async function dismissYourMove(
+  database: typeof db | DbTx,
+  conditionId: string,
+  now: Date = new Date(),
+): Promise<DismissYourMoveResult> {
+  const scratch = createBatchRuntimeScratch();
+  let result: DismissYourMoveResult;
+  try {
+    result = await database.transaction(async (tx): Promise<DismissYourMoveResult> => {
+      // Unlocked read: which session, and is it a Your move at all.
+      const [target] = await tx
+        .select({ sessionId: conditions.sessionId, tier: conditions.tier, status: conditions.status })
+        .from(conditions)
+        .where(eq(conditions.id, conditionId))
+        .limit(1);
+      if (!target || (target.status !== "open" && target.status !== "stale")) {
+        return { outcome: "not_found" };
+      }
+      if (target.tier !== "your_move") {
+        return { outcome: "wrong_tier", tier: target.tier };
+      }
+
+      // Never wait on a lock: rows are taken NOWAIT, and `lock_timeout` bounds anything else
+      // (a table lock, the recompute's own UPDATE). Both raise 55P03 and the route retries. A
+      // transaction that never waits cannot be part of a deadlock cycle, and it gives up well
+      // before `deadlock_timeout` (1 s), so a concurrent ingestion batch is never aborted.
+      await tx.execute(drizzleSql`SET LOCAL lock_timeout = '200ms'`);
+
+      // The session first, locked and read fresh. Ingestion updates the session row in the
+      // same transaction as any condition it opens, so once we hold it every Your move that
+      // ingestion committed is visible to the scan below, and none can commit until we do. The
+      // recompute writes the whole row, so it starts from this latest version (a permission
+      // request that landed after our first read keeps the session in Needs you).
+      let session: AgentSessionRow | undefined;
+      if (target.sessionId) {
+        [session] = await tx
+          .select()
+          .from(agentSessions)
+          .where(eq(agentSessions.id, target.sessionId))
+          .limit(1)
+          .for("update", { noWait: true });
+      }
+
+      // Then the session's open Your moves (or just this row).
+      const locked = await tx
+        .select({ id: conditions.id })
+        .from(conditions)
+        .where(
+          and(
+            target.sessionId
+              ? eq(conditions.sessionId, target.sessionId)
+              : eq(conditions.id, conditionId),
+            eq(conditions.tier, "your_move"),
+            inArray(conditions.status, ["open", "stale"]),
+          ),
+        )
+        .for("update", { noWait: true });
+      // Resolved (or re-homed) since the read.
+      if (!locked.some((c) => c.id === conditionId)) throw new DismissTargetGone();
+
+      const lockedIds = locked.map((c) => c.id);
+      const updated = await tx
+        .update(conditions)
+        .set({
+          status: "resolved",
+          resolvedAt: now,
+          resolutionOutcome: DISMISSED_OUTCOME,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            inArray(conditions.id, lockedIds),
+            eq(conditions.tier, "your_move"),
+            inArray(conditions.status, ["open", "stale"]),
+          ),
+        )
+        .returning({ id: conditions.id });
+      if (!updated.some((c) => c.id === conditionId)) throw new DismissTargetGone();
+      const conditionIds = [conditionId, ...updated.map((c) => c.id).filter((id) => id !== conditionId)];
+
+      let sessionState: string | null = session?.state ?? null;
+      if (session && !session.endedAt) {
+        // From the session's actual state: no `turnStartedAt: null` (that is aging's), so a
+        // newer turn that is running keeps the session Working.
+        await recomputeSessionState(tx, session, scratch, now, { eventTime: now });
+        const [after] = await tx
+          .select({ state: agentSessions.state })
+          .from(agentSessions)
+          .where(eq(agentSessions.id, session.id))
+          .limit(1);
+        sessionState = after?.state ?? null;
+      }
+
+      return { outcome: "dismissed", sessionId: target.sessionId, conditionIds, sessionState };
+    });
+  } catch (err) {
+    if (err instanceof DismissTargetGone) return { outcome: "not_found" };
+    throw err;
+  }
+  if (result.outcome === "dismissed") {
+    commitBatchRuntimeScratch(scratch);
+  }
+  return result;
 }

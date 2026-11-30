@@ -34,10 +34,61 @@ export interface WallStreamState {
   serverOffsetMs: number;
   /** Applies an immediate local update to a machine (fixture edits + live optimistic PATCH). */
   patchMachine: (machineId: string, patch: MachineLocalPatch) => void;
+  /** Fixture mode only: dismiss a Your move locally (the session moves to Idle), no request. */
+  dismissAttentionLocal: (attentionId: string) => void;
+  /**
+   * Receipt number of `snapshot`: from a counter that goes up for every snapshot this tab
+   * receives (in arrival order, across reconnects). Local patches keep the number. 0: none yet.
+   */
+  snapshotReceipt: number;
+  /** The counter's current value: the receipt number of the latest snapshot received so far. */
+  latestSnapshotReceipt: () => number;
+}
+
+/**
+ * What the server does on dismiss, for fixtures: the session's open Your move items go, and with
+ * nothing else open it counts as Idle. Header counts follow the server's rules.
+ */
+function dismissInSnapshot(snap: WallSnapshot, attentionId: string, now: number): WallSnapshot {
+  const item = snap.attention.find((a) => a.id === attentionId);
+  if (!item || item.tier !== "your_move") return snap;
+  const attention = snap.attention.filter(
+    (a) => !(a.sessionId === item.sessionId && a.tier === "your_move"),
+  );
+  const stillOpen = attention.filter((a) => a.sessionId === item.sessionId).length;
+  const sessions = snap.sessions.map((s) =>
+    s.sessionId === item.sessionId && stillOpen === 0 && s.state === "your_move"
+      ? { ...s, state: "idle" as const, stateSince: now, turnStartedAt: null }
+      : s,
+  );
+  const firstTier = new Map<string, string>();
+  for (const a of attention) {
+    if (a.freshness === "live" && !firstTier.has(a.sessionId)) firstTier.set(a.sessionId, a.tier);
+  }
+  const needsYouCount = [...firstTier.values()].filter((t) => t === "needs_you").length;
+  const yourMoveCount = firstTier.size - needsYouCount;
+  const idleCount = sessions.filter((s) => s.state === "idle" && s.freshness === "live").length;
+  return {
+    ...snap,
+    attention: attention.map((a) =>
+      a.sessionId === item.sessionId
+        ? { ...a, alsoOpen: Math.max(0, stillOpen - 1) }
+        : a,
+    ),
+    sessions,
+    header: {
+      ...snap.header,
+      needsYouCount,
+      yourMoveCount,
+      waitingCount: needsYouCount + yourMoveCount,
+      idleCount,
+    },
+  };
 }
 
 interface InternalLiveState {
   snapshot: WallSnapshot | null;
+  snapshotReceipt: number;
   status: StreamStatus;
   lastMessageAt: number | null;
   lastServerTime: number | null;
@@ -76,6 +127,7 @@ export function useWallStream(
     const now = Date.now();
     return {
       snapshot: null,
+      snapshotReceipt: 0,
       status: "connecting",
       lastMessageAt: null,
       lastServerTime: null,
@@ -88,6 +140,10 @@ export function useWallStream(
 
   const liveRef = useRef(live);
   liveRef.current = live;
+
+  // Bumped synchronously as each snapshot arrives, before React renders it.
+  const receiptCounter = useRef(0);
+  const latestSnapshotReceipt = useCallback(() => receiptCounter.current, []);
 
   // 1s wall clock ticker (drives live ages, clock, and 5s drop detection)
   useEffect(() => {
@@ -185,6 +241,8 @@ export function useWallStream(
           return;
         }
         gotSnapshot = true;
+        receiptCounter.current += 1;
+        const receipt = receiptCounter.current;
         const now = Date.now();
         setClientNow(now);
         setLive((prev) => {
@@ -203,6 +261,7 @@ export function useWallStream(
           }
           return {
             snapshot: next,
+            snapshotReceipt: receipt,
             status: "live",
             lastMessageAt: now,
             lastServerTime: next.serverTime,
@@ -312,6 +371,24 @@ export function useWallStream(
     [fixture],
   );
 
+  const dismissAttentionLocal = useCallback(
+    (attentionId: string) => {
+      if (!fixture) return;
+      setFixtureState((prev) =>
+        prev
+          ? {
+              ...prev,
+              bundle: {
+                ...prev.bundle,
+                snapshot: dismissInSnapshot(prev.bundle.snapshot, attentionId, Date.now()),
+              },
+            }
+          : prev,
+      );
+    },
+    [fixture],
+  );
+
   if (fixture) {
     const active =
       fixtureState && fixtureState.name === fixture
@@ -331,6 +408,9 @@ export function useWallStream(
       boardNow,
       serverOffsetMs: 0,
       patchMachine,
+      dismissAttentionLocal,
+      snapshotReceipt: 0,
+      latestSnapshotReceipt,
     };
   }
 
@@ -352,5 +432,8 @@ export function useWallStream(
     boardNow,
     serverOffsetMs: live.serverOffsetMs,
     patchMachine,
+    dismissAttentionLocal,
+    snapshotReceipt: live.snapshotReceipt,
+    latestSnapshotReceipt,
   };
 }
