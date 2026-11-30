@@ -10,6 +10,7 @@
 //!    and counts agent CLIs, background shells (servers and watchers apart), and open
 //!    subagents.
 //! 3. Sends `session.background` only when the counts change.
+//! 4. Ends a headless session when its recorded process is gone on consecutive scans.
 //!
 //! Only kinds and counts leave the machine: never command lines, paths, or prompts.
 
@@ -17,10 +18,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use aoc_protocol::wire::{BackgroundItem, SessionBackgroundPayload, SessionContextPayload, WireEvent};
-use rusqlite::{params, Connection};
+use aoc_protocol::wire::{
+    BackgroundItem, EmptyPayload, SessionBackgroundPayload, SessionContextPayload,
+    SessionEndedPayload, WireEvent,
+};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 use super::emit::{now_epoch_ms, AllowlistedHookFields};
 use super::store::{self, EnqueueMeta, InboxRow};
@@ -136,8 +140,10 @@ pub fn wants_agent_pid(event: &str) -> bool {
     matches!(
         event,
         "SessionStart"
+            | "SessionEnd"
             | "UserPromptSubmit"
             | "Stop"
+            | "Interrupt"
             | "StopFailure"
             | "SubagentStart"
             | "SubagentStop"
@@ -382,13 +388,12 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     let mut changed = existing.is_none() && fields.agent_pid.is_some();
 
     let mut new_process = false;
-    if let (Some(pid), Some(start)) = (fields.agent_pid, fields.agent_pid_start) {
-        if st.root_pid != Some(pid) || st.root_start != Some(start) {
-            new_process = st.root_pid.is_some();
-            st.root_pid = Some(pid);
-            st.root_start = Some(start);
-            changed = true;
-        }
+    let process = fields.agent_pid.zip(fields.agent_pid_start);
+    if (process.is_some() || event == "SessionStart") && st.root_pid.zip(st.root_start) != process {
+        new_process = st.root_pid.is_some();
+        st.root_pid = process.map(|(pid, _)| pid);
+        st.root_start = process.map(|(_, start)| start);
+        changed = true;
     }
 
     match event {
@@ -580,6 +585,8 @@ pub struct BackgroundScanner {
     last_adopt: Option<Instant>,
     /// When each session's title was last looked up.
     title_checked: HashMap<(String, String), Instant>,
+    /// Processes absent on the previous scan, keyed by provider and session.
+    missing_roots: HashMap<(String, String), (u32, u64)>,
 }
 
 /// How often a session's title is looked up (Claude retitles as the work changes).
@@ -662,9 +669,56 @@ fn is_print_mode(p: &Process) -> bool {
     })
 }
 
-/// Queue a synthetic `SessionEnd` for a Claude session whose process exited without one
-/// (killed, crashed, or a run with hooks turned off that the registry announced).
-fn end_exited_claude_session(conn: &Connection, session_id: &str) -> Result<(), String> {
+/// Finish a confirmed process exit and retire its background entry atomically. Pending hooks
+/// for this session go first: a Stop can already have ended it, or a SessionStart changed its root.
+fn finish_process_exit(
+    conn: &Connection,
+    entry: &Entry,
+    process: (u32, u64),
+    now_ms: i64,
+) -> Result<(), String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| format!("begin process exit: {e}"))?;
+    let pending: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM hook_inbox
+              WHERE (provider = ?1 OR (?1 = 'claude_code' AND provider = 'claude'))
+                AND CASE WHEN json_valid(fields_json) THEN json_extract(fields_json, '$.session_id') END = ?2)",
+            params![entry.provider, entry.session_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("check pending hooks for process exit: {e}"))?;
+    if pending {
+        return Ok(());
+    }
+    let meta = EnqueueMeta {
+        source_kind: "observer".into(),
+        provider: Some(entry.provider.clone()),
+        provider_version: None,
+        session_id: Some(entry.session_id.clone()),
+        turn_id: None,
+        occurred_at_ms: now_ms,
+    };
+    match entry.provider.as_str() {
+        "codex" => {
+            super::codex::end_if_headless(&tx, &entry.session_id, process, meta)?;
+        }
+        "claude_code" => {
+            // Headless runs end with `process_gone`. Any other Claude session whose process is
+            // gone never ended either (killed, crashed, terminal closed): it gets the synthetic
+            // SessionEnd it always has, so it doesn't stay Working on the wall.
+            if !super::claude::end_if_headless(&tx, &entry.session_id, process, meta)? {
+                end_exited_claude_session(&tx, &entry.session_id, now_ms)?;
+            }
+        }
+        _ => {}
+    }
+    delete_state(&tx, &entry.provider, &entry.session_id)?;
+    tx.commit().map_err(|e| format!("commit process exit: {e}"))
+}
+
+/// Queue a synthetic `SessionEnd` for a Claude session whose process exited without one.
+fn end_exited_claude_session(conn: &Connection, session_id: &str, now_ms: i64) -> Result<(), String> {
     if !claude_announced(conn, session_id) {
         return Ok(());
     }
@@ -674,8 +728,32 @@ fn end_exited_claude_session(conn: &Connection, session_id: &str) -> Result<(), 
         reason: Some("process_exited".into()),
         ..Default::default()
     };
-    insert_inbox(conn, "SessionEnd", &fields, now_epoch_ms())?;
+    insert_inbox(conn, "SessionEnd", &fields, now_ms)?;
     tracing::info!(session_id, "Claude process exited without SessionEnd; ending the session");
+    Ok(())
+}
+
+/// The same process: same pid, and start times within 2 s. sysinfo derives a start time from
+/// the boot time, which it re-reads on each refresh, so the same process can read a second off.
+pub(super) fn same_process(a: (u32, u64), b: (u32, u64)) -> bool {
+    a.0 == b.0 && a.1.abs_diff(b.1) <= 2
+}
+
+pub(super) fn enqueue_process_end(
+    conn: &Connection,
+    mut meta: EnqueueMeta,
+    turn_id: Option<String>,
+) -> Result<(), String> {
+    if turn_id.is_some() {
+        meta.turn_id = turn_id;
+        store::outbox_enqueue(conn, WireEvent::TurnInterrupted(EmptyPayload {}), meta.clone())?;
+        meta.turn_id = None;
+    }
+    store::outbox_enqueue(
+        conn,
+        WireEvent::SessionEnded(SessionEndedPayload { reason: "process_gone".into() }),
+        meta,
+    )?;
     Ok(())
 }
 
@@ -713,7 +791,11 @@ fn announce_registry_session(
     } else {
         "unknown"
     };
-    let attended = v.get("kind").and_then(|k| k.as_str()).map(|k| k == "interactive");
+    let attended = match v.get("kind").and_then(|k| k.as_str()) {
+        Some("interactive") => Some(true),
+        Some("headless") => Some(false),
+        _ => None,
+    };
     let busy = v.get("status").and_then(|s| s.as_str()) == Some("busy");
     let now = now_epoch_ms();
 
@@ -768,6 +850,7 @@ impl BackgroundScanner {
             last_scan: None,
             last_adopt: None,
             title_checked: HashMap::new(),
+            missing_roots: HashMap::new(),
         }
     }
 
@@ -820,6 +903,7 @@ impl BackgroundScanner {
     fn scan_inner(&mut self, conn: &Connection) -> Result<(), String> {
         let adopt = self.last_adopt.is_none_or(|t| t.elapsed() >= ADOPT_INTERVAL);
         if !adopt && Self::load_entries(conn)?.is_empty() {
+            self.missing_roots.clear();
             return Ok(());
         }
         self.sys
@@ -832,6 +916,7 @@ impl BackgroundScanner {
         }
         let mut entries = Self::load_entries(conn)?;
         if entries.is_empty() {
+            self.missing_roots.clear();
             return Ok(());
         }
         let now_ms = now_epoch_ms();
@@ -848,7 +933,8 @@ impl BackgroundScanner {
             let pid = Pid::from_u32(st.root_pid?);
             let p = sys.process(pid)?;
             let start = st.root_start?;
-            (p.start_time().abs_diff(start) <= 2).then_some(pid)
+            (p.start_time().abs_diff(start) <= 2 && !matches!(p.status(), ProcessStatus::Zombie))
+                .then_some(pid)
         };
 
         // Collect every live root's descendants so we fetch command lines once, only for them.
@@ -982,10 +1068,21 @@ impl BackgroundScanner {
             self.title_checked.insert(key, Instant::now());
         }
 
+        let previous_missing = std::mem::take(&mut self.missing_roots);
         for (i, e) in entries.iter_mut().enumerate() {
             let root = roots[i];
-            let had_root = e.state.root_pid.is_some();
-            let root_dead = had_root && root.is_none();
+            let missing = e.state.root_pid.zip(e.state.root_start).filter(|_| root.is_none());
+            if let Some(process) = missing {
+                let key = (e.provider.clone(), e.session_id.clone());
+                let confirmed =
+                    previous_missing.get(&key).is_some_and(|&prev| same_process(prev, process));
+                self.missing_roots.insert(key, process);
+                if !confirmed {
+                    // Keep the identity through the second scan even if the entry is old.
+                    continue;
+                }
+            }
+            let root_dead = missing.is_some();
 
             e.state
                 .subagents
@@ -1045,9 +1142,7 @@ impl BackgroundScanner {
                     meta,
                 )?;
                 e.state.reported = report;
-                if !root_dead {
-                    save_state(conn, &e.provider, &e.session_id, &e.state)?;
-                }
+                save_state(conn, &e.provider, &e.session_id, &e.state)?;
             }
 
             // What the session is about and what it last said (the agent's own records).
@@ -1063,13 +1158,10 @@ impl BackgroundScanner {
             let idle_expired = e.state.subagents.is_empty()
                 && e.state.reported.is_empty()
                 && now_ms - e.state.last_event_ms > IDLE_ENTRY_EXPIRY_MS;
-            if root_dead || idle_expired {
+            if let Some(process) = missing {
+                finish_process_exit(conn, e, process, now_ms)?;
+            } else if idle_expired {
                 delete_state(conn, &e.provider, &e.session_id)?;
-            }
-            // A SessionEnd hook deletes this state, so a live entry whose process is gone
-            // never ended: close it rather than leave it working on the wall.
-            if root_dead && e.provider == "claude_code" {
-                end_exited_claude_session(conn, &e.session_id)?;
             }
         }
         let live: HashSet<(String, String)> =
@@ -1351,6 +1443,201 @@ fn is_bash_tool_shell(p: &Process) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aoc_protocol::wire::EventEnvelope;
+
+    const SESSION: &str = "11111111-2222-4333-8444-555555555555";
+    const GONE_PROCESS: (u32, u64) = (u32::MAX, 1);
+
+    fn scanner() -> BackgroundScanner {
+        // Keep these tests independent of the user's Claude registry.
+        BackgroundScanner { last_adopt: Some(Instant::now()), ..BackgroundScanner::new() }
+    }
+
+    fn queue_hook(conn: &Connection, provider: &str, event: &str, fields: &AllowlistedHookFields) {
+        let received_at = now_epoch_ms() - 20 * 60 * 60 * 1000;
+        conn.execute(
+            "INSERT INTO hook_inbox (received_at, provider, event, fields_json) VALUES (?1, ?2, ?3, ?4)",
+            params![received_at.to_string(), provider, event, serde_json::to_string(fields).unwrap()],
+        )
+        .unwrap();
+    }
+
+    fn hook_fields(attended: Option<bool>, process: Option<(u32, u64)>) -> AllowlistedHookFields {
+        AllowlistedHookFields {
+            session_id: Some(SESSION.into()),
+            turn_id: Some("turn-1".into()),
+            prompt_id: Some("turn-1".into()),
+            attended,
+            agent_pid: process.map(|(pid, _)| pid),
+            agent_pid_start: process.map(|(_, start)| start),
+            ..Default::default()
+        }
+    }
+
+    fn start_turn(provider: &str, fields: &AllowlistedHookFields) -> Connection {
+        let conn = crate::outbox::schema::open_db(":memory:").unwrap();
+        queue_hook(&conn, provider, "SessionStart", fields);
+        queue_hook(&conn, provider, "UserPromptSubmit", fields);
+        super::super::process_inbox(&conn).unwrap();
+        conn
+    }
+
+    fn terminal_events(conn: &Connection) -> Vec<EventEnvelope> {
+        let mut stmt = conn
+            .prepare("SELECT body FROM outbox WHERE type IN ('turn.interrupted', 'session.ended') ORDER BY seq")
+            .unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn dead_headless_process_ends_once_and_can_resume() {
+        for provider in ["codex", "claude_code"] {
+            let fields = hook_fields(Some(false), Some(GONE_PROCESS));
+            let conn = start_turn(provider, &fields);
+            let mut tool = fields.clone();
+            tool.tool_name = Some("Bash".into());
+            tool.tool_use_id = Some("tool-1".into());
+            queue_hook(&conn, provider, "PreToolUse", &tool);
+            queue_hook(&conn, provider, "PermissionRequest", &tool);
+            super::super::process_inbox(&conn).unwrap();
+
+            let mut first = scanner();
+            first.scan_inner(&conn).unwrap();
+            assert!(terminal_events(&conn).is_empty());
+            assert!(load_state(&conn, provider, SESSION).is_some());
+            first.scan_inner(&conn).unwrap();
+            assert!(load_state(&conn, provider, SESSION).is_none());
+
+            // Late hooks from the same process must not reopen or end the session again.
+            queue_hook(&conn, provider, "SessionStart", &fields);
+            queue_hook(&conn, provider, if provider == "codex" { "Stop" } else { "SessionEnd" }, &fields);
+            super::super::process_inbox(&conn).unwrap();
+            let mut restarted = scanner();
+            restarted.scan_inner(&conn).unwrap();
+            restarted.scan_inner(&conn).unwrap();
+
+            let events = terminal_events(&conn);
+            assert_eq!(events.len(), 2, "{provider}");
+            assert!(matches!(events[0].event, WireEvent::TurnInterrupted(_)));
+            assert_eq!(events[0].turn_id.as_deref(), Some("turn-1"));
+            assert!(matches!(&events[1].event, WireEvent::SessionEnded(p) if p.reason == "process_gone"));
+            assert!(events[1].turn_id.is_none());
+
+            let state: serde_json::Value = serde_json::from_str(
+                &store::adapter_state_get(&conn, provider, SESSION).unwrap().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(state["announced"], false);
+            assert!(state["current_turn_id"].is_null());
+            for field in ["pending_tools", "open_permissions"] {
+                assert!(state[field].as_array().unwrap().is_empty());
+            }
+
+            let resume = hook_fields(Some(false), Some((GONE_PROCESS.0, GONE_PROCESS.1 + 100)));
+            queue_hook(&conn, provider, "SessionStart", &resume);
+            super::super::process_inbox(&conn).unwrap();
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM outbox WHERE type = 'session.started'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 2, "{provider}");
+        }
+    }
+
+    #[test]
+    fn reused_pid_counts_as_gone() {
+        let mut scanner = scanner();
+        let pid = Pid::from_u32(std::process::id());
+        scanner.sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let start = scanner.sys.process(pid).unwrap().start_time();
+        let conn = start_turn("codex", &hook_fields(Some(false), Some((pid.as_u32(), start + 100))));
+        scanner.scan_inner(&conn).unwrap();
+        assert!(terminal_events(&conn).is_empty());
+        scanner.scan_inner(&conn).unwrap();
+        assert!(matches!(&terminal_events(&conn)[1].event, WireEvent::SessionEnded(p) if p.reason == "process_gone"));
+    }
+
+    #[test]
+    fn attended_unknown_and_untracked_sessions_are_left_open() {
+        // Codex only: an attended Claude session whose process is gone gets a synthetic
+        // SessionEnd (`dead_attended_claude_session_still_ends`).
+        for provider in ["codex"] {
+            for (attended, process) in [
+                (Some(true), Some(GONE_PROCESS)),
+                (None, Some(GONE_PROCESS)),
+                (Some(false), None),
+            ] {
+                let conn = start_turn(provider, &hook_fields(attended, process));
+                let mut scanner = scanner();
+                scanner.title_checked.insert((provider.into(), SESSION.into()), Instant::now());
+                scanner.scan_inner(&conn).unwrap();
+                scanner.scan_inner(&conn).unwrap();
+                assert!(terminal_events(&conn).is_empty(), "{provider}, {attended:?}, {process:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dead_attended_claude_session_still_ends() {
+        let conn = start_turn("claude_code", &hook_fields(Some(true), Some(GONE_PROCESS)));
+        let mut scanner = scanner();
+        scanner.title_checked.insert(("claude_code".into(), SESSION.into()), Instant::now());
+        scanner.scan_inner(&conn).unwrap();
+        scanner.scan_inner(&conn).unwrap();
+        super::super::process_inbox(&conn).unwrap();
+        let events = terminal_events(&conn);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(matches!(&events[0].event, WireEvent::SessionEnded(p) if p.reason == "process_exited"));
+    }
+
+    #[test]
+    fn pid_with_start_time_within_tolerance_is_the_same_process() {
+        assert!(same_process((10, 1000), (10, 1002)));
+        assert!(!same_process((10, 1000), (10, 1003)));
+        assert!(!same_process((10, 1000), (11, 1000)));
+    }
+
+    #[test]
+    fn pending_stop_takes_precedence_over_process_exit() {
+        let fields = hook_fields(Some(false), Some(GONE_PROCESS));
+        let conn = start_turn("codex", &fields);
+        let mut scanner = scanner();
+        scanner.scan_inner(&conn).unwrap();
+        queue_hook(&conn, "codex", "Stop", &fields);
+        scanner.scan_inner(&conn).unwrap();
+        assert!(terminal_events(&conn).is_empty());
+        super::super::process_inbox(&conn).unwrap();
+        scanner.scan_inner(&conn).unwrap();
+        assert!(load_state(&conn, "codex", SESSION).is_none());
+        let events = terminal_events(&conn);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0].event, WireEvent::SessionEnded(p) if p.reason == "headless_exit"));
+    }
+
+    #[test]
+    fn failed_process_end_keeps_the_turn_and_retries() {
+        let conn = start_turn("codex", &hook_fields(Some(false), Some(GONE_PROCESS)));
+        conn.execute_batch(
+            "CREATE TRIGGER fail_end BEFORE INSERT ON outbox WHEN NEW.type = 'session.ended'
+             BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+        )
+        .unwrap();
+        let mut scanner = scanner();
+        scanner.scan_inner(&conn).unwrap();
+        assert!(scanner.scan_inner(&conn).is_err());
+        assert!(terminal_events(&conn).is_empty());
+        assert!(load_state(&conn, "codex", SESSION).is_some());
+
+        conn.execute_batch("DROP TRIGGER fail_end").unwrap();
+        scanner.scan_inner(&conn).unwrap();
+        assert_eq!(terminal_events(&conn).len(), 2);
+    }
 
     #[test]
     fn message_merge_never_regresses() {

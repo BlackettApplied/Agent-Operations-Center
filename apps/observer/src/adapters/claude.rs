@@ -47,6 +47,54 @@ struct ClaudeSessionState {
     /// Whether a `session.started` (real or synthesized) has been emitted for this session.
     #[serde(default)]
     announced: bool,
+    /// Explicit headless classification from the hook environment, when available.
+    #[serde(default)]
+    attended: Option<bool>,
+    #[serde(default)]
+    ended_process: Option<(u32, u64)>,
+}
+
+impl ClaudeSessionState {
+    fn load(conn: &Connection, session_id: &str) -> Result<Self, String> {
+        Ok(store::adapter_state_get(conn, PROVIDER_CLAUDE, session_id)?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default())
+    }
+
+    fn save(&self, conn: &Connection, session_id: &str) -> Result<(), String> {
+        let json = serde_json::to_string(self)
+            .map_err(|e| format!("serialize ClaudeSessionState: {e}"))?;
+        store::adapter_state_put(conn, PROVIDER_CLAUDE, session_id, &json)
+    }
+
+    fn clear_turn(&mut self) -> Option<String> {
+        self.pending_tools.clear();
+        self.open_permissions.clear();
+        self.current_turn_id.take()
+    }
+}
+
+/// Called inside the transaction that retires the tracked process.
+pub(super) fn end_if_headless(
+    conn: &Connection,
+    session_id: &str,
+    process: (u32, u64),
+    meta: EnqueueMeta,
+) -> Result<bool, String> {
+    let mut state = ClaudeSessionState::load(conn, session_id)?;
+    if !state.announced
+        || state.attended != Some(false)
+        || state.ended_process.is_some_and(|ended| super::background::same_process(ended, process))
+    {
+        return Ok(false);
+    }
+    let turn_id = state.clear_turn();
+    state.active_subagents.clear();
+    state.announced = false;
+    state.ended_process = Some(process);
+    super::background::enqueue_process_end(conn, meta, turn_id)?;
+    state.save(conn, session_id)?;
+    Ok(true)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,15 +133,27 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         return Ok(0);
     };
 
-    let mut state: ClaudeSessionState =
-        match store::adapter_state_get(conn, PROVIDER_CLAUDE, &session_id)? {
-            Some(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            None => ClaudeSessionState::default(),
-        };
+    let mut state = ClaudeSessionState::load(conn, &session_id)?;
 
     let mut state_dirty = false;
     let event_name = row.record.event.as_str();
     let mut emitted: Vec<(WireEvent, Option<String>)> = Vec::new();
+
+    let process = fields.agent_pid.zip(fields.agent_pid_start);
+    if process
+        .zip(state.ended_process)
+        .is_some_and(|(now, ended)| super::background::same_process(now, ended))
+        || (!state.announced && state.attended == Some(false) && event_name != "SessionStart"
+            && (state.ended_process.is_none() || process.is_none()))
+    {
+        return Ok(0);
+    }
+    if (event_name == "SessionStart" || !state.announced || fields.attended.is_some())
+        && fields.attended != state.attended
+    {
+        state.attended = fields.attended;
+        state_dirty = true;
+    }
 
     // First sighting of a session that started before AOC was watching (hooks installed
     // or observer started mid-session): announce it with locally derived project, branch,
@@ -138,10 +198,12 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         }
 
         "SessionEnd" => {
-            state.current_turn_id = None;
-            state.pending_tools.clear();
-            state.open_permissions.clear();
+            state.clear_turn();
             state.active_subagents.clear();
+            if state.attended == Some(false) {
+                state.announced = false;
+                state.ended_process = process;
+            }
             state_dirty = true;
 
             let payload = SessionEndedPayload {
@@ -390,10 +452,12 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         }
     }
 
+    if !state_dirty && emitted.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| format!("begin Claude hook: {e}"))?;
     if state_dirty {
-        let json = serde_json::to_string(&state)
-            .map_err(|e| format!("serialize ClaudeSessionState: {e}"))?;
-        store::adapter_state_put(conn, PROVIDER_CLAUDE, &session_id, &json)?;
+        state.save(&tx, &session_id)?;
     }
 
     let mut count = 0;
@@ -406,9 +470,10 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             turn_id,
             occurred_at_ms: row.record.received_at_ms,
         };
-        store::outbox_enqueue(conn, wire_event, meta)?;
+        store::outbox_enqueue(&tx, wire_event, meta)?;
         count += 1;
     }
+    tx.commit().map_err(|e| format!("commit Claude hook: {e}"))?;
 
     Ok(count)
 }
