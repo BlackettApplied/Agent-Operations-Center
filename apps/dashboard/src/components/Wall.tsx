@@ -8,6 +8,7 @@ import type {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
+import { useSaidFit } from "../hooks/useSaidFit";
 import type { MachineLocalPatch, StreamStatus } from "../hooks/useWallStream";
 import { useYourMoveDismiss } from "../hooks/useYourMoveDismiss";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
@@ -306,6 +307,8 @@ export function Wall({
       window.removeEventListener("resize", schedule);
     };
   }, [layoutKey]);
+
+  useSaidFit(boardRef);
 
   const openMachinePanel = (machineId?: string) => {
     if (!snapshot || snapshot.machines.length === 0) return;

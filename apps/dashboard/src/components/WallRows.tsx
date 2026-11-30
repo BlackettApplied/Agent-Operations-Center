@@ -921,7 +921,7 @@ export function SessionRowView({
       <div className="age">
         <span>{fmtAge((boardNow - ageTs) / 1000)}</span>
       </div>
-      {/* Two lines for what the agent last said; it clips rather than grows. */}
+      {/* The message and its age share the second grid row. */}
       <div className="ev">{said}</div>
       <div className="act">{saidAge}</div>
       <div className="cap">{cap}</div>

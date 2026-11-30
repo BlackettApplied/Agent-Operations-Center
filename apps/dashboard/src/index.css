@@ -1526,6 +1526,28 @@
       "g ev ev ev ev cap";
   }
 
+  /* Let the message use the machine and button tracks while reserving room for the age. */
+  .wk > .ev {
+    grid-column: 2 / 6;
+  }
+
+  .row:is(.wk, .ym) > .ev {
+    margin-inline-end: var(--said-act-space, 0px);
+  }
+
+  .wk > .act {
+    justify-self: end;
+    z-index: 1;
+  }
+
+  .row:is(.wk, .ym) > .ev > .said {
+    max-width: var(--said-max-width, 100%);
+  }
+
+  .row:is(.wk, .ym) > .ev > .said > q {
+    overflow-wrap: anywhere;
+  }
+
   .t-ym > h2,
   .t-wk > h2,
   .t-idle > h2,
