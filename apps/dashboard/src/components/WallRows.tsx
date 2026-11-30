@@ -284,7 +284,9 @@ function RowTags({
   attended?: boolean;
   hostApp?: HostApp | null;
 }) {
-  const host = formatHostApp(hostApp);
+  // A headless run has no app window to switch to, so the app it was launched from (a subagent
+  // spawned by a VS Code session, say) is noise next to "headless".
+  const host = attended === false ? null : formatHostApp(hostApp);
   return (
     <span className="g-tags">
       {attended === false && (
