@@ -621,13 +621,13 @@ function DismissCell({
       <span className="g-act" aria-hidden="true">
         {failed ? (
           <>
-            <WarnIcon />
             <span>Couldn't dismiss</span>
+            <WarnIcon />
           </>
         ) : (
           <>
-            <CrossIcon />
             <span>{armed ? "Dismiss?" : "Dismiss"}</span>
+            <CrossIcon />
           </>
         )}
       </span>

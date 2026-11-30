@@ -1322,41 +1322,36 @@
   transition: opacity 0.14s;
 }
 
+/* The label on top, its icon centred under it: narrower than "× Dismiss" side by side, so it
+   sits clear of the cell's edges. */
 .g-dismiss > .g-act {
   position: absolute;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0.35rem;
+  gap: 0.2rem;
   font-family: var(--sans);
-  font-size: 1.1rem;
+  font-size: 0.92rem;
   font-weight: 600;
   line-height: 1.15;
   letter-spacing: 0.01em;
   text-align: center;
-  white-space: nowrap;
+  white-space: normal;
   color: var(--blue);
   opacity: 0;
   transition: opacity 0.14s;
 }
 
 .g-dismiss > .g-act svg {
-  font-size: 1.15rem;
+  font-size: 1rem;
   stroke-width: 2.4;
-}
-
-/* Armed by a tap, or the error: the label stacks under its icon so it fits any cell width. */
-.g-dismiss.armed > .g-act,
-.g-dismiss.failed > .g-act {
-  flex-direction: column;
-  gap: 0.2rem;
-  white-space: normal;
 }
 
 .g-dismiss.failed > .g-act {
   color: var(--coral);
-  font-size: 0.95rem;
+  font-size: 0.85rem;
   font-weight: 500;
 }
 
@@ -2915,8 +2910,8 @@
   color: #5fbf8a;
 }
 
-/* Busy or idle at a glance: green "N working" on busy cards; idle cards go hollow (dashed)
-   so a machine with nothing to do stands out in the row. */
+/* Busy or idle at a glance: green "N working" on busy cards; idle cards go hollow, dashed in
+   amber, so a machine with nothing to do pulls the eye (free capacity to put to work). */
 .ms-work {
   margin-left: auto;
   font-family: var(--mono);
@@ -2941,9 +2936,9 @@
 
 .ms-work.idle {
   padding: 0.05rem 0.5rem;
-  border: 1px dashed var(--ink-4);
+  border: 1px dashed rgba(255, 182, 46, 0.6);
   border-radius: 0.4rem;
-  color: var(--ink-2);
+  color: var(--amber);
   letter-spacing: 0.04em;
 }
 
@@ -2958,12 +2953,12 @@
 
 .ms-card.idle {
   border-style: dashed;
-  border-color: #313b46;
-  background: transparent;
+  border-color: rgba(255, 182, 46, 0.55);
+  background: rgba(255, 182, 46, 0.04);
 }
 
 .ms-card.idle .ms-dot.online {
-  background: var(--ink-3);
+  background: var(--amber);
 }
 
 .ms-count-idle,
@@ -5398,13 +5393,12 @@
   }
 
   .g-dismiss > .g-act {
-    flex-direction: column;
     gap: 0.15rem;
-    font-size: 1rem;
+    font-size: 0.88rem;
   }
 
   .g-dismiss.failed > .g-act {
-    font-size: 0.9rem;
+    font-size: 0.82rem;
   }
 
   .row .badges.badges-inline {
