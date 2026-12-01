@@ -1,4 +1,4 @@
-import type { HostApp, Os, Provider, QuotaProvider } from "@aoc/protocol";
+import type { HostApp, Machine, Os, Provider, QuotaProvider } from "@aoc/protocol";
 import { Fragment, type ReactNode } from "react";
 
 /** Keyed by quota provider, which covers every session provider too. */
@@ -47,6 +47,10 @@ export const OS_SHORT_LABEL: Record<Os, string> = {
   macos: "macOS",
   linux: "Linux",
 };
+
+export function machineConnectivityLabel(machine: Machine): Machine["connectivity"] | "asleep" {
+  return machine.offlineSilenced && machine.connectivity !== "online" ? "asleep" : machine.connectivity;
+}
 
 export const HOST_APP_LABEL: Record<Exclude<HostApp, "unknown">, string> = {
   cli: "CLI",

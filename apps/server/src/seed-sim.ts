@@ -92,6 +92,7 @@ async function main() {
           os: entry.os,
           rustdeskId,
           connectivity: "unreachable",
+          offlineSilenced: false,
           updatedAt: now,
         })
         .onConflictDoUpdate({

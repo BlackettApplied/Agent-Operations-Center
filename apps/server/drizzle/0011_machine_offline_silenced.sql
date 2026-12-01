@@ -1,0 +1,1 @@
+ALTER TABLE "machines" ADD COLUMN "offline_silenced" boolean DEFAULT false NOT NULL;

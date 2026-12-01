@@ -9,7 +9,7 @@ import type {
 import { SATURATED_PCT } from "@aoc/protocol";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { setStaticTabStatus } from "../hooks/useTabStatus";
-import { fmtClock, quotaProviderLabel } from "../lib/format";
+import { fmtClock, machineConnectivityLabel, quotaProviderLabel } from "../lib/format";
 import { parseMetricsRange, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
 import { ArrowLeftIcon, BeaconIcon, WarnIcon } from "./Icons";
 import {
@@ -237,7 +237,7 @@ function MachineRow({
     <div className={`mxp-row tone-${tone}${open ? " open" : ""}`} id={`mxp-${row.machineId}`}>
       <button type="button" className="mxp-row-btn" aria-expanded={open} onClick={onToggle}>
         <span className="mxp-name">
-          {machine && <span className={`ms-dot ${machine.connectivity}`} aria-hidden="true" />}
+          {machine && <span className={`ms-dot ${machineConnectivityLabel(machine)}`} aria-hidden="true" />}
           <span>{row.name}</span>
         </span>
         <span className="mxp-verdict">

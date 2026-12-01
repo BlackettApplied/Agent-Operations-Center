@@ -1,5 +1,5 @@
 import type { SseHeartbeat, WallSnapshot } from "@aoc/protocol";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureBundle, type WallFixtureName } from "../fixtures/wallFixtures";
 
 const STREAM_DROP_MS = 5_000;
@@ -9,10 +9,17 @@ const AUTH_ME_URL = "/api/v1/auth/me";
 
 export type StreamStatus = "connecting" | "live" | "reconnecting";
 
-export interface MachineLocalPatch {
+export interface MachinePatch {
   name?: string;
   rustdeskId?: string | null;
+  offlineSilenced?: boolean;
 }
+
+export type PatchMachine = (
+  machineId: string,
+  patch: MachinePatch,
+  phase?: "optimistic" | "rollback",
+) => void;
 
 export interface WallStreamState {
   snapshot: WallSnapshot | null;
@@ -33,7 +40,8 @@ export interface WallStreamState {
   /** Server clock offset (serverTime - clientNow). */
   serverOffsetMs: number;
   /** Applies an immediate local update to a machine (fixture edits + live optimistic PATCH). */
-  patchMachine: (machineId: string, patch: MachineLocalPatch) => void;
+  patchMachine: PatchMachine;
+  offlineAlertsSaving: boolean;
   /** Fixture mode only: dismiss a Your move locally (the session moves to Idle), no request. */
   dismissAttentionLocal: (attentionId: string) => void;
   /**
@@ -43,6 +51,29 @@ export interface WallStreamState {
   snapshotReceipt: number;
   /** The counter's current value: the receipt number of the latest snapshot received so far. */
   latestSnapshotReceipt: () => number;
+}
+
+function patchMachineInSnapshot(snap: WallSnapshot, machineId: string, patch: MachinePatch): WallSnapshot {
+  const { name, rustdeskId, offlineSilenced } = patch;
+  const machines = snap.machines.map((m) =>
+    m.machineId === machineId
+      ? {
+          ...m,
+          ...(name !== undefined ? { name } : {}),
+          ...(rustdeskId !== undefined ? { rustdeskId } : {}),
+          ...(offlineSilenced !== undefined ? { offlineSilenced } : {}),
+        }
+      : m,
+  );
+  if (offlineSilenced === undefined) return { ...snap, machines };
+  const missingMachineIds = machines
+    .filter((m) => m.connectivity !== "online" && !m.offlineSilenced)
+    .map((m) => m.machineId);
+  return {
+    ...snap,
+    machines,
+    header: { ...snap.header, missingMachineIds, machinesMissing: missingMachineIds.length },
+  };
 }
 
 /**
@@ -107,6 +138,10 @@ export function useWallStream(
   onUnauthorizedRef.current = options?.onUnauthorized;
 
   const [clientNow, setClientNow] = useState<number>(() => Date.now());
+  const [pendingOfflineAlerts, setPendingOfflineAlerts] = useState<{
+    machineId: string;
+    offlineSilenced: boolean;
+  } | null>(null);
 
   const [fixtureState, setFixtureState] = useState<{
     name: WallFixtureName;
@@ -334,21 +369,8 @@ export function useWallStream(
     };
   }, [fixture, enabled]);
 
-  const patchMachine = useCallback(
-    (machineId: string, patch: MachineLocalPatch) => {
-      const applyPatch = (snap: WallSnapshot): WallSnapshot => ({
-        ...snap,
-        machines: snap.machines.map((m) =>
-          m.machineId === machineId
-            ? {
-                ...m,
-                ...(patch.name !== undefined ? { name: patch.name } : {}),
-                ...(patch.rustdeskId !== undefined ? { rustdeskId: patch.rustdeskId } : {}),
-              }
-            : m,
-        ),
-      });
-
+  const patchMachine = useCallback<PatchMachine>(
+    (machineId, patch, phase) => {
       if (fixture) {
         setFixtureState((prev) =>
           prev
@@ -356,7 +378,7 @@ export function useWallStream(
                 ...prev,
                 bundle: {
                   ...prev.bundle,
-                  snapshot: applyPatch(prev.bundle.snapshot),
+                  snapshot: patchMachineInSnapshot(prev.bundle.snapshot, machineId, patch),
                 },
               }
             : prev,
@@ -364,12 +386,28 @@ export function useWallStream(
         return;
       }
 
+      if (phase === "optimistic" && patch.offlineSilenced !== undefined) {
+        setPendingOfflineAlerts({ machineId, offlineSilenced: patch.offlineSilenced });
+        return;
+      }
+      if (patch.offlineSilenced !== undefined || phase === "rollback") {
+        setPendingOfflineAlerts((pending) => pending?.machineId === machineId ? null : pending);
+      }
+      if (phase === "rollback") return;
       setLive((prev) =>
-        prev.snapshot ? { ...prev, snapshot: applyPatch(prev.snapshot) } : prev,
+        prev.snapshot
+          ? { ...prev, snapshot: patchMachineInSnapshot(prev.snapshot, machineId, patch) }
+          : prev,
       );
     },
     [fixture],
   );
+
+  // Keep the pending switch visible on top of incoming snapshots until the PATCH settles.
+  const liveSnapshot = useMemo(() => {
+    if (!live.snapshot || !pendingOfflineAlerts) return live.snapshot;
+    return patchMachineInSnapshot(live.snapshot, pendingOfflineAlerts.machineId, pendingOfflineAlerts);
+  }, [live.snapshot, pendingOfflineAlerts]);
 
   const dismissAttentionLocal = useCallback(
     (attentionId: string) => {
@@ -408,6 +446,7 @@ export function useWallStream(
       boardNow,
       serverOffsetMs: 0,
       patchMachine,
+      offlineAlertsSaving: false,
       dismissAttentionLocal,
       snapshotReceipt: 0,
       latestSnapshotReceipt,
@@ -423,7 +462,7 @@ export function useWallStream(
       : clientNow + live.serverOffsetMs;
 
   return {
-    snapshot: live.snapshot,
+    snapshot: liveSnapshot,
     status: live.status,
     lastMessageAt: live.lastMessageAt,
     droppedAt: live.droppedAt,
@@ -432,6 +471,7 @@ export function useWallStream(
     boardNow,
     serverOffsetMs: live.serverOffsetMs,
     patchMachine,
+    offlineAlertsSaving: pendingOfflineAlerts !== null,
     dismissAttentionLocal,
     snapshotReceipt: live.snapshotReceipt,
     latestSnapshotReceipt,

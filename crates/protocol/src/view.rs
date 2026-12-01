@@ -290,6 +290,9 @@ pub struct Machine {
     pub name: String,
     pub os: Os,
     pub connectivity: MachineConnectivity,
+    /// Whether to suppress missing-machine alerts while this machine is offline.
+    #[serde(default)]
+    pub offline_silenced: bool,
     #[ts(type = "number")]
     pub last_heartbeat_at: Ts,
     pub rustdesk_id: Option<String>,

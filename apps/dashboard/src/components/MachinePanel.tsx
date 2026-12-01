@@ -1,5 +1,6 @@
 import type { Machine, MachineCoverage, MetricsRange } from "@aoc/protocol";
 import { type FormEvent, useEffect, useState } from "react";
+import type { MachinePatch, PatchMachine } from "../hooks/useWallStream";
 import {
   fmtAge,
   fmtClock,
@@ -7,6 +8,7 @@ import {
   fmtMemoryCompactPair,
   fmtRustdeskId,
   isValidRustdeskId,
+  machineConnectivityLabel,
   normalizeRustdeskInput,
   OS_LABEL,
   OS_SHORT_LABEL,
@@ -14,6 +16,7 @@ import {
   PROVIDER_SHORT_LABEL,
 } from "../lib/format";
 import {
+  BellOffIcon,
   CrossIcon,
   MachineIcon,
   MachineOffIcon,
@@ -25,9 +28,14 @@ import {
 import { MachineUtilization } from "./metrics/MachineUtilization";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
-export interface MachinePatch {
-  name?: string;
-  rustdeskId?: string | null;
+async function machinePatchError(response: Response): Promise<string> {
+  const fallback = `Could not save machine settings (${response.status}).`;
+  try {
+    const body = (await response.json()) as { message?: string; error?: string };
+    return body.message || body.error || fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function metricSeverity(pct: number): "ok" | "warn" | "high" {
@@ -111,7 +119,8 @@ export function MachineStrip({
   const online = machines.filter((m) => m.connectivity === "online");
   const busyCount = online.filter((m) => (work[m.machineId]?.working ?? 0) > 0).length;
   const idleCount = online.length - busyCount;
-  const offCount = machines.length - online.length;
+  const asleepCount = machines.filter((m) => machineConnectivityLabel(m) === "asleep").length;
+  const offCount = machines.length - online.length - asleepCount;
 
   return (
     <section className="machine-strip" aria-label="Fleet machines">
@@ -123,14 +132,18 @@ export function MachineStrip({
             {`${busyCount} busy`}
             {idleCount > 0 && <b className="ms-count-idle">{` · ${idleCount} idle`}</b>}
             {offCount > 0 && <b className="ms-count-off">{` · ${offCount} off`}</b>}
+            {asleepCount > 0 && <b className="ms-count-asleep">{` · ${asleepCount} asleep`}</b>}
           </span>
         </span>
       </div>
       <div className="ms-list">
         {machines.map((m) => {
-          const isOnline = m.connectivity === "online";
+          const connectivity = machineConnectivityLabel(m);
+          const isOnline = connectivity === "online";
+          const isAsleep = connectivity === "asleep";
           const isBusy = (work[m.machineId]?.working ?? 0) > 0;
           const isSelected = selectedMachineId === m.machineId;
+          const tone = isOnline ? (isBusy ? "busy" : "idle") : isAsleep ? "silenced" : "bad";
           const mtr = m.metrics;
           const memPct =
             mtr && mtr.memTotalMb > 0 ? Math.round((mtr.memUsedMb / mtr.memTotalMb) * 100) : null;
@@ -138,7 +151,7 @@ export function MachineStrip({
           return (
             <div
               key={m.machineId}
-              className={`ms-card${!isOnline ? " bad" : isBusy ? " busy" : " idle"}${isSelected ? " selected" : ""}`}
+              className={`ms-card ${tone}${isSelected ? " selected" : ""}`}
             >
               <button
                 type="button"
@@ -148,8 +161,9 @@ export function MachineStrip({
                 title={m.observerVersion ? `${m.name} · observer v${m.observerVersion}` : m.name}
               >
                 <div className="ms-top">
-                  <span className={`ms-dot ${m.connectivity}`} aria-hidden="true" />
+                  <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
                   <span className="ms-name">{m.name}</span>
+                  {isAsleep && <span className="ms-bell-off"><BellOffIcon /></span>}
                   <span className="ms-os">{OS_SHORT_LABEL[m.os] ?? m.os}</span>
                   {isOnline ? (
                     <WorkChip work={work[m.machineId]} />
@@ -159,7 +173,11 @@ export function MachineStrip({
                 </div>
 
                 <div className="ms-stats">
-                  {mtr ? (
+                  {isAsleep ? (
+                    <span className="ms-stat muted">
+                      {`asleep · ${fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}`}
+                    </span>
+                  ) : mtr ? (
                     <>
                       <span className={`ms-stat ${metricSeverity(mtr.cpuPct)}`}>
                         CPU <b>{mtr.cpuPct}%</b>
@@ -237,7 +255,8 @@ export interface MachinePanelProps {
   /** Go to the fleet metrics page, optionally with one machine expanded. */
   onOpenMetrics: (machineId?: string, range?: MetricsRange) => void;
   onClose: () => void;
-  onMachinePatched: (machineId: string, patch: MachinePatch) => void;
+  onMachinePatched: PatchMachine;
+  offlineAlertsSaving: boolean;
   onUnauthorized: () => void;
 }
 
@@ -251,6 +270,7 @@ export function MachinePanel({
   onOpenMetrics,
   onClose,
   onMachinePatched,
+  offlineAlertsSaving,
   onUnauthorized,
 }: MachinePanelProps) {
   const machine = machines.find((m) => m.machineId === selectedMachineId) ?? machines[0] ?? null;
@@ -264,6 +284,10 @@ export function MachinePanel({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [offlineAlertsError, setOfflineAlertsError] = useState<{
+    machineId: string;
+    message: string;
+  } | null>(null);
 
   // Sync form fields when switching selected machine or when server updates values
   useEffect(() => {
@@ -289,10 +313,48 @@ export function MachinePanel({
 
   if (!machine) return null;
 
+  const connectivity = machineConnectivityLabel(machine);
+  const offlineSilenced = machine.offlineSilenced ?? false;
   const trimmedName = nameInput.trim();
   const normalizedRd = normalizeRustdeskInput(rustdeskInput);
   const nextRdValue = normalizedRd === "" ? null : normalizedRd;
   const isDirty = trimmedName !== machine.name || nextRdValue !== machine.rustdeskId;
+
+  const toggleOfflineAlerts = async () => {
+    const { machineId } = machine;
+    const next = !offlineSilenced;
+    setOfflineAlertsError(null);
+    if (fixtureMode) {
+      onMachinePatched(machineId, { offlineSilenced: next });
+      return;
+    }
+
+    onMachinePatched(machineId, { offlineSilenced: next }, "optimistic");
+    let saved = false;
+    try {
+      const res = await fetch(`/api/v1/admin/machines/${encodeURIComponent(machineId)}`, {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ offlineSilenced: next }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      if (!res.ok) {
+        setOfflineAlertsError({ machineId, message: await machinePatchError(res) });
+        return;
+      }
+      const updated = (await res.json()) as MachinePatch;
+      onMachinePatched(machineId, { offlineSilenced: updated.offlineSilenced ?? next });
+      saved = true;
+    } catch {
+      setOfflineAlertsError({ machineId, message: "Network error communicating with the server." });
+    } finally {
+      if (!saved) onMachinePatched(machineId, {}, "rollback");
+    }
+  };
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -338,15 +400,7 @@ export function MachinePanel({
       }
 
       if (!res.ok) {
-        let msg = `Could not save machine settings (${res.status}).`;
-        try {
-          const body = (await res.json()) as { message?: string; error?: string };
-          if (body.message) msg = body.message;
-          else if (body.error) msg = body.error;
-        } catch {
-          // non-JSON response
-        }
-        setError(msg);
+        setError(await machinePatchError(res));
         return;
       }
 
@@ -404,18 +458,23 @@ export function MachinePanel({
         </header>
 
         <nav className="mp-tabs" aria-label="Select machine">
-          {machines.map((m) => (
-            <button
-              key={m.machineId}
-              type="button"
-              className={`mp-tab${m.machineId === machine.machineId ? " active" : ""}${m.connectivity !== "online" ? " bad" : ""}`}
-              onClick={() => onSelectMachine(m.machineId)}
-              aria-pressed={m.machineId === machine.machineId}
-            >
-              <span className={`ms-dot ${m.connectivity}`} aria-hidden="true" />
-              <span>{m.name}</span>
-            </button>
-          ))}
+          {machines.map((m) => {
+            const status = machineConnectivityLabel(m);
+            const active = m.machineId === machine.machineId;
+            const tone = status === "asleep" ? " asleep" : status === "online" ? "" : " bad";
+            return (
+              <button
+                key={m.machineId}
+                type="button"
+                className={`mp-tab${active ? " active" : ""}${tone}`}
+                onClick={() => onSelectMachine(m.machineId)}
+                aria-pressed={active}
+              >
+                <span className={`ms-dot ${status}`} aria-hidden="true" />
+                <span>{m.name}</span>
+              </button>
+            );
+          })}
         </nav>
 
         <div className="mp-body">
@@ -423,9 +482,9 @@ export function MachinePanel({
           <section className="mp-section mp-identity">
             <div className="mp-id-row">
               <h3>{machine.name}</h3>
-              <span className={`mp-conn ${machine.connectivity}`}>
-                {machine.connectivity === "online" ? <OkIcon /> : <MachineOffIcon />}
-                {machine.connectivity}
+              <span className={`mp-conn ${connectivity}`}>
+                {connectivity === "online" ? <OkIcon /> : <MachineOffIcon />}
+                {connectivity}
               </span>
             </div>
             <div className="mp-meta-line">
@@ -448,6 +507,30 @@ export function MachinePanel({
                 id {machine.machineId}
               </span>
             </div>
+          </section>
+
+          <section className="mp-section">
+            <h4 className="mp-sec-title">Offline alerts</h4>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={offlineSilenced}
+              aria-describedby="mp-offline-alerts-help"
+              className="mp-switch"
+              disabled={offlineAlertsSaving}
+              onClick={toggleOfflineAlerts}
+            >
+              <span>Silence when offline</span>
+              <span className="mp-switch-track" aria-hidden="true" />
+            </button>
+            <p className="mp-switch-help" id="mp-offline-alerts-help">
+              {offlineSilenced
+                ? "Going offline won't send a phone alert or show under Machine missing. Its agents still show as Last known."
+                : "Alerts when this machine stops reporting."}
+            </p>
+            {offlineAlertsError?.machineId === machine.machineId && (
+              <p className="mp-form-err" role="alert">{offlineAlertsError.message}</p>
+            )}
           </section>
 
           {/* Utilization: verdict, history strips, live readouts */}

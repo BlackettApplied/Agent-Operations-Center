@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
 import { useSaidFit } from "../hooks/useSaidFit";
-import type { MachineLocalPatch, StreamStatus } from "../hooks/useWallStream";
+import type { PatchMachine, StreamStatus } from "../hooks/useWallStream";
 import { useYourMoveDismiss } from "../hooks/useYourMoveDismiss";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import {
@@ -83,6 +83,7 @@ const FALLBACK_MACHINE = (machineId: string, now: number): Machine => ({
   name: machineId,
   os: "linux",
   connectivity: "online",
+  offlineSilenced: false,
   lastHeartbeatAt: now,
   rustdeskId: null,
   sessionCount: 0,
@@ -144,7 +145,8 @@ export interface WallProps {
   onOpenMetrics: (machineId?: string, range?: MetricsRange) => void;
   activeFixture: FixtureName | null;
   onSelectFixture?: (name: FixtureName) => void;
-  onPatchMachine: (machineId: string, patch: MachineLocalPatch) => void;
+  onPatchMachine: PatchMachine;
+  offlineAlertsSaving: boolean;
   /** Fixture mode: dismiss a Your move in the local snapshot (no request). */
   onLocalDismiss?: (attentionId: string) => void;
   onUnauthorized: () => void;
@@ -168,6 +170,7 @@ export function Wall({
   activeFixture,
   onSelectFixture,
   onPatchMachine,
+  offlineAlertsSaving,
   onLocalDismiss,
   onUnauthorized,
   snapshotReceipt,
@@ -186,16 +189,17 @@ export function Wall({
   });
 
   // Sync panel default when switching between demo fixtures
+  const firstMachineId = snapshot?.machines[0]?.machineId;
   useEffect(() => {
     if (activeFixture === "machines" || activeFixture === "metrics") {
-      setSelectedMachineId((prev) => prev ?? snapshot?.machines[0]?.machineId ?? "m-desk");
+      setSelectedMachineId((prev) => prev ?? firstMachineId ?? "m-desk");
     } else if (activeFixture) {
       const params = new URLSearchParams(window.location.search);
       if (params.get("panel") !== "machines" && !params.get("machine")) {
         setSelectedMachineId(null);
       }
     }
-  }, [activeFixture, snapshot?.machines]);
+  }, [activeFixture, firstMachineId]);
 
   const [collapsed, setCollapsed] = useState(readStoredCollapsed);
   const toggleTier = (tier: CollapsibleTier) => {
@@ -229,7 +233,9 @@ export function Wall({
   const liveMachineAttention = machineAttention.filter((m) => m.freshness === "live");
   const lastKnownMachineAttention = machineAttention.filter((m) => m.freshness === "last_known");
 
-  const missing = snapshot ? snapshot.machines.filter((m) => m.connectivity !== "online") : [];
+  const missing = snapshot
+    ? snapshot.machines.filter((m) => snapshot.header.missingMachineIds.includes(m.machineId))
+    : [];
   const working = snapshot
     ? snapshot.sessions.filter((s) => s.state === "working" && s.freshness === "live")
     : [];
@@ -772,6 +778,7 @@ export function Wall({
           onOpenMetrics={onOpenMetrics}
           onClose={() => setSelectedMachineId(null)}
           onMachinePatched={onPatchMachine}
+          offlineAlertsSaving={offlineAlertsSaving}
           onUnauthorized={onUnauthorized}
         />
       )}

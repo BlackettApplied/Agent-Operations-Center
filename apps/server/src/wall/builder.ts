@@ -367,6 +367,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       name: m.alias,
       os: m.os as Os,
       connectivity: m.connectivity as MachineConnectivity,
+      offlineSilenced: m.offlineSilenced,
       lastHeartbeatAt,
       // The owner's entry wins; else the ID the machine's own RustDesk reported.
       rustdeskId: m.rustdeskId ?? reportedRustdeskId(snap),
@@ -664,7 +665,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   }
 
   const missingMachineIds = machineDtos
-    .filter((m) => m.connectivity !== "online")
+    .filter((m) => m.connectivity !== "online" && !m.offlineSilenced)
     .map((m) => m.machineId);
 
   const header: Header = {

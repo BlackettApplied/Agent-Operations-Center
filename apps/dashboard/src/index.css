@@ -1766,6 +1766,10 @@
   color: var(--coral);
 }
 
+.rail .m.asleep b {
+  color: inherit;
+}
+
 .rail .lbl {
   color: var(--ink-4);
   letter-spacing: 0.16em;
@@ -2803,6 +2807,27 @@
   background: rgba(255, 117, 102, 0.05);
 }
 
+.ms-card.silenced {
+  border-style: dashed;
+  border-color: var(--ink-4);
+}
+
+.ms-card.silenced:is(:hover, .selected) {
+  border-color: var(--ink-3);
+}
+
+.ms-card.silenced .ms-name {
+  color: var(--ink-2);
+  flex-shrink: 1;
+}
+
+.ms-bell-off {
+  display: inline-flex;
+  color: var(--ink-3);
+  font-size: 1.1rem;
+  flex: none;
+}
+
 .ms-open {
   display: flex;
   flex-direction: column;
@@ -2984,7 +3009,8 @@
 }
 
 .ms-count-idle,
-.ms-count-off {
+.ms-count-off,
+.ms-count-asleep {
   font-weight: 400;
 }
 
@@ -2994,6 +3020,10 @@
 
 .ms-count-off {
   color: var(--coral);
+}
+
+.ms-count-asleep {
+  color: var(--ink-3);
 }
 
 .pill-idle {
@@ -3230,6 +3260,11 @@
   color: var(--coral);
 }
 
+.mp-tab.asleep {
+  border-style: dashed;
+  color: var(--ink-3);
+}
+
 .mp-body {
   flex: 1;
   overflow-y: auto;
@@ -3298,6 +3333,11 @@
   color: var(--coral);
 }
 
+.mp-conn.asleep {
+  border: 1px solid var(--ink-4);
+  color: var(--ink-3);
+}
+
 .mp-meta-line {
   display: flex;
   align-items: center;
@@ -3346,6 +3386,63 @@
   font-family: var(--mono);
   font-size: 1rem;
   color: var(--ink-4);
+}
+
+.mp-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 4.4rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.55rem;
+  color: var(--ink-1);
+  font-size: 1.25rem;
+  text-align: left;
+}
+
+.mp-switch:hover:not(:disabled) {
+  border-color: var(--ink-4);
+}
+
+.mp-switch:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.mp-switch-track {
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: 3rem;
+  height: 1.65rem;
+  padding: 0 0.25rem;
+  border-radius: 1rem;
+  background: var(--ink-4);
+}
+
+.mp-switch-track::before {
+  content: "";
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  background: var(--ink-1);
+}
+
+.mp-switch[aria-checked="true"] .mp-switch-track {
+  justify-content: flex-end;
+  background: var(--amber);
+}
+
+.mp-switch[aria-checked="true"] .mp-switch-track::before {
+  background: var(--amber-ink);
+}
+
+.mp-switch-help {
+  color: var(--ink-3);
+  font-size: 1.15rem;
+  line-height: 1.5;
 }
 
 .mp-rd-actions {

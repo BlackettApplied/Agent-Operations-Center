@@ -18,12 +18,14 @@ import {
   formatHostApp,
   formatMetaLine,
   isValidRustdeskId,
+  machineConnectivityLabel,
   OS_LABEL,
   PROVIDER_LABEL,
   renderInlineCode,
 } from "../lib/format";
 import {
   AttentionKindIcon,
+  BellOffIcon,
   ChevronIcon,
   ConfirmedIcon,
   ConnectIcon,
@@ -457,7 +459,7 @@ export function MachineNeedsYouRow({
       </div>
       <div className="where">
         {isLastKnown && (
-          <span className="off" title={`${machine.name} is ${machine.connectivity}`}>
+          <span className="off" title={`${machine.name} is ${machineConnectivityLabel(machine)}`}>
             <MachineOffIcon />
           </span>
         )}
@@ -823,7 +825,7 @@ export function SessionRowView({
   const lastEvent = evidence.find((e) => e.code === "last_agent_event");
   const doing = evidence.filter((e) => e.code !== "last_agent_event");
   const how = lk
-    ? `${CONF_LABEL.last_known}: ${machine.name} is ${machine.connectivity}`
+    ? `${CONF_LABEL.last_known}: ${machine.name} is ${machineConnectivityLabel(machine)}`
     : [
         CONF_LABEL[session.confidence === "inferred" ? "inferred" : "confirmed"],
         lastEvent?.at != null ? `last agent event ${fmtAge((boardNow - lastEvent.at) / 1000)} ago` : null,
@@ -910,7 +912,7 @@ export function SessionRowView({
       <div className="tr">{!fin && <ActivityTrace activity={session.activity} />}</div>
       <div className="where">
         {lk && (
-          <span className="off" title={`${machine.name} is ${machine.connectivity}`}>
+          <span className="off" title={`${machine.name} is ${machineConnectivityLabel(machine)}`}>
             <MachineOffIcon />
           </span>
         )}
@@ -1007,13 +1009,13 @@ export function HeartbeatRail({
           <button
             key={m.machineId}
             type="button"
-            className="m bad"
+            className={`m ${m.offlineSilenced ? "asleep" : "bad"}`}
             onClick={() => onSelectMachine?.(m.machineId)}
             title={`Inspect ${m.name}`}
           >
-            <CrossIcon />
+            {m.offlineSilenced ? <BellOffIcon /> : <CrossIcon />}
             <b>{m.name}</b>
-            {`${m.connectivity} ${fmtPrecise((boardNow - m.lastHeartbeatAt) / 1000)}`}
+            {`${machineConnectivityLabel(m)} ${fmtPrecise((boardNow - m.lastHeartbeatAt) / 1000)}`}
           </button>
         ),
       )}

@@ -788,6 +788,7 @@ export function createMetricsFixtureMachines(now = Date.now()): Machine[] {
       name: p.name,
       os: p.os,
       connectivity: on ? "online" : "unreachable",
+      offlineSilenced: false,
       lastHeartbeatAt: on ? now - 2_000 - idx * 1_000 : now - 5 * 3_600_000,
       rustdeskId: idx === 3 ? null : String(412_880_137 + idx * 36_612_911),
       sessionCount: on ? sim.working[i] + sim.waiting[i] : 0,

@@ -180,7 +180,7 @@ export function alertsFrom(snapshot: WallSnapshot): Alert[] {
     });
   }
   for (const m of snapshot.machines) {
-    if (m.connectivity !== "unreachable") continue;
+    if (m.connectivity !== "unreachable" || m.offlineSilenced) continue;
     out.push({
       // Keyed by the last heartbeat, so the next drop after it comes back alerts again.
       key: `mm:${m.machineId}:${m.lastHeartbeatAt}`,

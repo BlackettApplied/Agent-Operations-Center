@@ -119,6 +119,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       name: "workstation",
       os: "windows",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200301",
       sessionCount: 2,
@@ -159,6 +160,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       name: "buildbox",
       os: "windows",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(4),
       rustdeskId: "100200302",
       sessionCount: 2,
@@ -199,6 +201,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       name: "MacBook Pro",
       os: "macos",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(1),
       rustdeskId: "100200303",
       sessionCount: 1,
@@ -239,6 +242,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       name: "mini",
       os: "macos",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(3),
       rustdeskId: "100200304",
       sessionCount: 1,
@@ -279,6 +283,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       name: "air",
       os: "macos",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200305",
       sessionCount: 2,
@@ -887,24 +892,30 @@ function buildMissing(now: number): WallSnapshot {
   const ago = (s: number) => now - s * 1000;
   const lost = ago(3 * 60 + 12);
   const calm = buildCalm(now);
+  // air is missing; the MacBook Pro is offline too, but silenced (lid closed), so it shows as
+  // asleep and stays out of Machine missing.
+  const asleep = ago(2 * 3600 + 14 * 60);
+  const offline: Record<string, number> = { "m-air": lost, "m-mbp": asleep };
   const machines = calm.machines.map((m) =>
     m.machineId === "m-air"
       ? { ...m, connectivity: "unreachable" as const, lastHeartbeatAt: lost }
-      : m,
+      : m.machineId === "m-mbp"
+        ? { ...m, connectivity: "unreachable" as const, offlineSilenced: true, lastHeartbeatAt: asleep, metrics: null }
+        : m,
   );
   const sessions = calm.sessions.map((s) =>
-    s.machineId === "m-air"
+    offline[s.machineId] !== undefined
       ? {
           ...s,
           freshness: "last_known" as const,
-          lastReportedAt: lost,
+          lastReportedAt: offline[s.machineId]!,
           activity: null,
           evidence: [
             ev(
               "last_known",
               s.state === "idle" ? "was Idle at last report" : "was Working at last report",
             ),
-            ev("last_report", "last report", lost),
+            ev("last_report", "last report", offline[s.machineId]!),
             ev("caveat", "the agent may still be running"),
           ],
         }
@@ -944,9 +955,9 @@ function buildMissing(now: number): WallSnapshot {
     machineAttention,
     header: {
       ...calm.header,
-      workingCount: 4,
+      workingCount: 3,
       idleCount: 1,
-      lastKnownCount: 2,
+      lastKnownCount: 3,
       machinesMissing: 1,
       missingMachineIds: ["m-air"],
       longestTurnSince: ago(41 * 60),
@@ -1317,6 +1328,7 @@ function buildMachines(now: number): WallSnapshot {
       name: "workstation",
       os: "windows",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(2),
       rustdeskId: "100200301",
       sessionCount: 2,
@@ -1345,6 +1357,7 @@ function buildMachines(now: number): WallSnapshot {
       name: "buildbox",
       os: "windows",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(5),
       rustdeskId: "100200302",
       sessionCount: 2,
@@ -1373,6 +1386,7 @@ function buildMachines(now: number): WallSnapshot {
       name: "mini",
       os: "macos",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(3),
       rustdeskId: "100200304",
       sessionCount: 1,
@@ -1401,6 +1415,7 @@ function buildMachines(now: number): WallSnapshot {
       name: "air",
       os: "macos",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(4),
       rustdeskId: null, // Intentionally unset to exercise empty RustDesk state + edit form
       sessionCount: 2,
@@ -1429,6 +1444,7 @@ function buildMachines(now: number): WallSnapshot {
       name: "MacBook Pro",
       os: "macos",
       connectivity: "online",
+      offlineSilenced: false,
       lastHeartbeatAt: ago(1),
       rustdeskId: "100200303",
       sessionCount: 1,

@@ -67,6 +67,7 @@ export const machines = pgTable(
     observerVersion: text("observer_version"),
     rustdeskId: text("rustdesk_id"),
     connectivity: text("connectivity").notNull().default("unreachable"),
+    offlineSilenced: boolean("offline_silenced").notNull().default(false),
     lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
     lastSnapshotAt: timestamp("last_snapshot_at", { withTimezone: true }),
     lastStreamId: text("last_stream_id"),

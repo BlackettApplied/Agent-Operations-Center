@@ -256,6 +256,7 @@ export function App() {
       activeFixture={fixture}
       onSelectFixture={fixture ? selectFixture : undefined}
       onPatchMachine={stream.patchMachine}
+      offlineAlertsSaving={stream.offlineAlertsSaving}
       onLocalDismiss={stream.dismissAttentionLocal}
       onUnauthorized={handleUnauthorized}
     />

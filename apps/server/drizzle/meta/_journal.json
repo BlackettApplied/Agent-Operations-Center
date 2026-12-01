@@ -78,6 +78,13 @@
       "when": 1795991760193,
       "tag": "0010_account_quota_pools",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796140691936,
+      "tag": "0011_machine_offline_silenced",
+      "breakpoints": true
     }
   ]
 }

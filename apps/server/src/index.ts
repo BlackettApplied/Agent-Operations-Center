@@ -779,12 +779,13 @@ app.patch("/api/v1/admin/machines/:id", async (c) => {
   const body = rawBody as Record<string, unknown>;
   const hasName = Object.prototype.hasOwnProperty.call(body, "name");
   const hasRustdesk = Object.prototype.hasOwnProperty.call(body, "rustdeskId");
+  const hasOfflineSilenced = Object.prototype.hasOwnProperty.call(body, "offlineSilenced");
 
-  if (!hasName && !hasRustdesk) {
+  if (!hasName && !hasRustdesk && !hasOfflineSilenced) {
     return c.json(
       {
         error: "BAD_REQUEST",
-        message: "Provide at least one of name or rustdeskId",
+        message: "Provide at least one of name, rustdeskId or offlineSilenced",
       },
       400,
     );
@@ -793,6 +794,7 @@ app.patch("/api/v1/admin/machines/:id", async (c) => {
   const updates: {
     alias?: string;
     rustdeskId?: string | null;
+    offlineSilenced?: boolean;
     updatedAt: Date;
   } = { updatedAt: new Date() };
 
@@ -824,6 +826,16 @@ app.patch("/api/v1/admin/machines/:id", async (c) => {
     updates.rustdeskId = rdCheck.value;
   }
 
+  if (hasOfflineSilenced) {
+    if (typeof body.offlineSilenced !== "boolean") {
+      return c.json(
+        { error: "BAD_REQUEST", message: "offlineSilenced must be a boolean" },
+        400,
+      );
+    }
+    updates.offlineSilenced = body.offlineSilenced;
+  }
+
   const updatedRows = await db
     .update(machines)
     .set(updates)
@@ -842,6 +854,7 @@ app.patch("/api/v1/admin/machines/:id", async (c) => {
     name: updated.alias,
     os: updated.os as Os,
     connectivity: updated.connectivity as MachineConnectivity,
+    offlineSilenced: updated.offlineSilenced,
     lastHeartbeatAt: (
       updated.lastHeartbeatAt ??
       updated.lastSnapshotAt ??
