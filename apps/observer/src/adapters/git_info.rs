@@ -26,7 +26,11 @@ pub fn derive_git_info(cwd: Option<&str>) -> GitInfo {
     let path = Path::new(raw_cwd);
     if path.exists() {
         if let Some((repo_root, git_dir)) = find_git_dir(path) {
-            let project = repo_root
+            // A linked worktree (e.g. `.claude/worktrees/agent-…`) belongs to its main
+            // repository: name the project after that, not the worktree folder. The branch
+            // still comes from the worktree's own HEAD.
+            let project_root = main_repo_root(&git_dir).unwrap_or(repo_root);
+            let project = project_root
                 .file_name()
                 .and_then(|n| n.to_str())
                 .filter(|s| !s.is_empty())
@@ -89,6 +93,22 @@ fn parse_gitdir_file(repo_root: &Path, dot_git_file: &Path) -> Option<PathBuf> {
     None
 }
 
+/// For a linked worktree's git dir (`<repo>/.git/worktrees/<name>`), the main working tree:
+/// `commondir` points at the shared `.git`, whose parent is the repository. None for a normal
+/// repository or a submodule (no `commondir`), and for a bare main repository (no working tree).
+fn main_repo_root(git_dir: &Path) -> Option<PathBuf> {
+    let rel = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    let rel = rel.lines().next()?.trim();
+    if rel.is_empty() {
+        return None;
+    }
+    let common = fs::canonicalize(git_dir.join(rel)).ok()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    common.parent().map(Path::to_path_buf)
+}
+
 fn read_head_branch(git_dir: &Path) -> Option<String> {
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let line = head.lines().next()?.trim();
@@ -125,5 +145,56 @@ pub fn basename_cross_os(raw: &str) -> String {
         "unknown".to_string()
     } else {
         last.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aoc-git-info-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::canonicalize(dir).unwrap()
+    }
+
+    #[test]
+    fn worktree_is_named_after_its_main_repository() {
+        let root = scratch("wt");
+        let repo = root.join("backplane-server");
+        let wt_git = repo.join(".git/worktrees/agent-ac36");
+        fs::create_dir_all(&wt_git).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/dev\n").unwrap();
+        fs::write(wt_git.join("HEAD"), "ref: refs/heads/worktree-agent-ac36\n").unwrap();
+        fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+        let wt = repo.join(".claude/worktrees/agent-ac36");
+        fs::create_dir_all(wt.join("src")).unwrap();
+        fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+
+        let info = derive_git_info(Some(wt.join("src").to_str().unwrap()));
+        assert_eq!(info.project, "backplane-server");
+        assert_eq!(info.branch.as_deref(), Some("worktree-agent-ac36"));
+
+        let main = derive_git_info(Some(repo.to_str().unwrap()));
+        assert_eq!(main.project, "backplane-server");
+        assert_eq!(main.branch.as_deref(), Some("dev"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn submodule_keeps_its_own_name() {
+        let root = scratch("sub");
+        let modules = root.join("outer/.git/modules/inner");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let inner = root.join("outer/inner");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join(".git"), "gitdir: ../.git/modules/inner\n").unwrap();
+
+        let info = derive_git_info(Some(inner.to_str().unwrap()));
+        assert_eq!(info.project, "inner");
+        assert_eq!(info.branch.as_deref(), Some("main"));
+        let _ = fs::remove_dir_all(root);
     }
 }
