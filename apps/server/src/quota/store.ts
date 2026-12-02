@@ -49,16 +49,21 @@ type Row = Record<string, unknown>;
 const LATER_WEEK = sql`(EXCLUDED.resets_at > q.resets_at + ${SAME_WEEK})`;
 const EARLIER_WEEK = sql`(EXCLUDED.resets_at < q.resets_at - ${SAME_WEEK})`;
 /** The incoming figure replaces the held one: none held, the held week is over, a later week,
- *  a figure that knows its week replacing one that does not, or higher in the same week. A
- *  figure for a week already over never replaces one held. (An incoming figure without a reset
- *  time counts as the held week.) */
+ *  a figure that knows its week replacing one that does not, or observed later in the same
+ *  week. A figure for a week already over never replaces one held. (An incoming figure without
+ *  a reset time counts as the held week.)
+ *
+ *  Within a week the latest observation wins, not the highest: usage can drop mid-week (the
+ *  owner reset an account's limit, and its reset time stayed the same), and machines report
+ *  the same account from sources of different ages (a live answer, an hours-old cache), so an
+ *  older figure must never replace a newer one in either direction. */
 const WINS = sql`EXCLUDED.used_pct IS NOT NULL AND (
   q.used_pct IS NULL
   OR ((EXCLUDED.resets_at IS NULL OR EXCLUDED.resets_at > now()) AND (
     q.resets_at <= now()
     OR (q.resets_at IS NULL AND EXCLUDED.resets_at IS NOT NULL)
     OR ${LATER_WEEK} IS TRUE
-    OR (${EARLIER_WEEK} IS NOT TRUE AND EXCLUDED.used_pct > q.used_pct)
+    OR (${EARLIER_WEEK} IS NOT TRUE AND (q.observed_at IS NULL OR EXCLUDED.observed_at > q.observed_at))
   ))
 )`;
 /** The same figure again: only the "as of" time moves on. */
