@@ -8,7 +8,7 @@
  * cannot read them. The server only needs outbound internet; the phone does not need to reach
  * the server to receive an alert.
  */
-import type { WallSnapshot } from "@aoc/protocol";
+import type { ConsultationItem, WallSnapshot } from "@aoc/protocol";
 import { eq, sql as dsql } from "drizzle-orm";
 import webpush from "web-push";
 import { db } from "../db";
@@ -41,10 +41,6 @@ export interface Alert {
   category: Category;
   title: string;
   body: string;
-  /** Tracked as seen but never sent (a stale Exchange card during an outage). */
-  silent?: boolean;
-  /** Sent even on the first pass after a restart, which otherwise only seeds (consultations). */
-  seedExempt?: boolean;
 }
 
 interface Vapid {
@@ -183,19 +179,9 @@ export function alertsFrom(snapshot: WallSnapshot): Alert[] {
       body: clip(item.detail ? `${machine} — ${item.detail}` : machine),
     });
   }
-  // M6.5 Exchange consultations, keyed by id and revision (a re-ask is a new id). The push carries
-  // the question only, never request content (Exchange spec 02 §6). Stale cards (Exchange
-  // unreachable) stay tracked but silent, so an outage never turns them into "new" pushes.
-  for (const c of snapshot.consultations ?? []) {
-    out.push({
-      key: `c:${c.id}:${c.revision}`,
-      category: "needs_you",
-      title: "Needs you · Exchange question",
-      body: clip(c.question),
-      silent: c.stale,
-      seedExempt: true,
-    });
-  }
+  // M6.5 Exchange consultations are not sampled here: the Exchange poller pushes them the moment
+  // it first sees them open (`pushConsultations`), so a card that opens and closes between two
+  // passes of this timer is still pushed, and none is folded into a summary.
   for (const m of snapshot.machines) {
     if (m.connectivity !== "unreachable" || m.offlineSilenced) continue;
     out.push({
@@ -211,16 +197,55 @@ export function alertsFrom(snapshot: WallSnapshot): Alert[] {
 
 /**
  * Which alerts to send this pass, and the new seen set. The first pass (`seen` null, after a
- * restart or a first subscriber) only seeds, except for consultations: the AOC keeps no record
- * of what it pushed before a restart, so a consultation still open then is pushed again rather
- * than risk never pushing it (spec 02 §4).
+ * restart or a first subscriber) only seeds.
  */
 export function selectFresh(
   seen: ReadonlySet<string> | null,
   current: Alert[],
 ): { fresh: Alert[]; seen: Set<string> } {
-  const fresh = current.filter((a) => !a.silent && (seen ? !seen.has(a.key) : a.seedExempt === true));
+  const fresh = seen ? current.filter((a) => !seen.has(a.key)) : [];
   return { fresh, seen: new Set(current.map((a) => a.key)) };
+}
+
+/** One consultation's alert: the question only, never request content (spec 02 §6). */
+export function consultationAlert(c: Pick<ConsultationItem, "id" | "revision" | "question">): Alert {
+  return {
+    key: `c:${c.id}:${c.revision}`,
+    category: "needs_you",
+    title: "Needs you · Exchange question",
+    body: clip(c.question),
+  };
+}
+
+export interface ConsultationPushDeps {
+  listSubscriptions: () => Promise<SubRow[]>;
+  sendOne: (sub: SubRow, alert: Alert) => Promise<boolean>;
+}
+
+const defaultPushDeps: ConsultationPushDeps = {
+  listSubscriptions: () => db.select().from(pushSubscriptions),
+  sendOne: (sub, alert) => send(sub, alert),
+};
+
+/**
+ * M6.5: push consultations the Exchange poller just saw open, each as its own notification to
+ * every subscriber (consultations are Needs you), never batched into a summary. Throws only when
+ * the subscriber list cannot be read, so the poller retries; a refused send is the push
+ * service's verdict on that subscription and is handled like every other alert.
+ */
+export async function pushConsultations(
+  cards: ConsultationItem[],
+  deps: ConsultationPushDeps = defaultPushDeps,
+): Promise<void> {
+  if (cards.length === 0) return;
+  const subs = await deps.listSubscriptions();
+  if (subs.length === 0) return;
+  const alerts = cards.map(consultationAlert);
+  await Promise.all(
+    subs.map(async (sub) => {
+      for (const alert of alerts) await deps.sendOne(sub, alert);
+    }),
+  );
 }
 
 async function poll(): Promise<void> {
@@ -273,14 +298,14 @@ async function poll(): Promise<void> {
 
 type SubRow = typeof pushSubscriptions.$inferSelect;
 
+/** The encrypted payload a phone receives for one alert. */
+export function payloadFor(alert: Alert): string {
+  return JSON.stringify({ title: alert.title, body: alert.body, tag: alert.key, url: "/" });
+}
+
 async function send(sub: SubRow, alert: Alert): Promise<boolean> {
   const keys = await getVapid();
-  const payload = JSON.stringify({
-    title: alert.title,
-    body: alert.body,
-    tag: alert.key,
-    url: "/",
-  });
+  const payload = payloadFor(alert);
   try {
     await webpush.sendNotification(
       { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },

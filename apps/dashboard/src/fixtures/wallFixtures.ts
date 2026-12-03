@@ -2070,12 +2070,10 @@ export function fixtureConsultations(now: number, stale = false): ConsultationIt
       requestId: "r-84",
       displayId: "BP-84",
       kind: "resource_selection",
-      question: "No machine has the asset pipeline checkout. Wait for one, or skip this request?",
+      question: "No machine has the asset pipeline checkout. What should the router do with this request?",
       reason: "The request needs the asset-pipeline repository and no workspace offers it.",
-      options: [
-        { key: "wait", label: "Wait for a machine", summary: null },
-        { key: "skip", label: "Skip it", summary: null },
-      ],
+      // A guidance-only question: no options, answered with guidance or a deferral.
+      options: [],
       recommendation: null,
       recommendationReason: null,
       requestTitle: "Compare texture compression settings",

@@ -7,9 +7,12 @@ import {
   LIMITS,
   normalizeConsultation,
   normalizeConsultationList,
+  scrubSecret,
 } from "../src/exchange/client";
 import { parseExchangeBaseUrl, readExchangeConfig } from "../src/exchange/config";
 import { startFakeBackplane, wireConsultation } from "./helpers";
+
+const CID = "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f";
 
 describe("normalization", () => {
   test("a full Backplane card", () => {
@@ -62,7 +65,7 @@ describe("normalization", () => {
     ["no revision", { revision: undefined }],
     ["a fractional revision", { revision: 1.5 }],
     ["no expiry", { expires_at: undefined }],
-    ["no options", { options: [] }],
+    ["a non-UUID id", { id: "consult-0001" }],
     ["state answered", { state: "answered" }],
     ["state deferred", { state: "deferred" }],
     ["state expired", { state: "expired" }],
@@ -101,23 +104,74 @@ describe("normalization", () => {
   });
 });
 
-describe("decision outcomes", () => {
+describe("guidance-only cards", () => {
+  test("an empty option list is still a card, with no recommendation", () => {
+    const c = normalizeConsultation(
+      wireConsultation({ options: [], recommendation: "a", question: "No Windows machine has the checkout. What now?" }),
+    )!;
+    expect(c).not.toBeNull();
+    expect(c.options).toEqual([]);
+    expect(c.recommendation).toBeNull();
+    expect(c.candidates.every((x) => x.optionKey === null)).toBe(true);
+  });
+
+  test("a missing option list reads as empty", () => {
+    expect(normalizeConsultation(wireConsultation({ options: undefined }))!.options).toEqual([]);
+  });
+});
+
+describe("decision outcomes (by status code only, AOC-owned text)", () => {
   test.each([
-    [200, {}, "stored"],
-    [201, {}, "stored"],
-    [409, { error: "a different answer is already stored" }, "conflict"],
-    [409, { error: "revision mismatch" }, "conflict"],
-    [409, { error: "consultation expired" }, "gone"],
-    [409, { error: "consultation was superseded" }, "gone"],
-    [410, { error: "expired" }, "gone"],
-    [400, { error: "bad option_key" }, "rejected"],
-    [401, {}, "error"],
-    [403, {}, "error"],
-    [404, {}, "error"],
-    [500, {}, "error"],
-    [503, null, "error"],
-  ])("%i %j -> %s", (status, body, kind) => {
-    expect(classifyDecision(status, body).kind).toBe(kind as never);
+    [200, "stored"],
+    [201, "stored"],
+    [409, "conflict"],
+    [410, "gone"],
+    [400, "rejected"],
+    [422, "rejected"],
+    [401, "error"],
+    [403, "error"],
+    [404, "error"],
+    [500, "error"],
+    [503, "error"],
+    [302, "error"],
+  ])("%i -> %s", (status, kind) => {
+    expect(classifyDecision(status).kind).toBe(kind as never);
+  });
+
+  test("the reason never depends on Exchange's body", async () => {
+    const secret = "SENTINEL-consult-cred-0123456789abcdef";
+    const fake = startFakeBackplane();
+    for (const status of [400, 404, 409, 410, 500]) {
+      fake.decision = () => ({ status, body: { error: `bad token ${secret}`, message: secret } });
+      const c = createExchangeClient({ baseUrl: fake.url, token: secret, pollMs: 5_000 });
+      const out = await c.postDecision(CID, { choice: "a", guidance: null, defer: false, revision: 1 });
+      expect(JSON.stringify(out)).not.toContain(secret);
+      expect(JSON.stringify(out)).not.toContain("bad token");
+    }
+    fake.stop();
+  });
+});
+
+describe("credential scrubbing", () => {
+  test("every string, at any depth, loses the secret; the result is still clipped", () => {
+    const secret = "tok-SENTINEL-9f8e7d6c5b4a";
+    const scrubbed = scrubSecret(
+      { a: `x${secret}y`, b: [{ c: secret }], [secret]: 1, n: 3, d: { e: { f: `${secret}${secret}` } } },
+      secret,
+    );
+    expect(JSON.stringify(scrubbed)).not.toContain(secret);
+    expect(scrubbed).toMatchObject({ a: "x[redacted]y", b: [{ c: "[redacted]" }], n: 3 });
+    const list = normalizeConsultationList(
+      { consultations: [wireConsultation({ question: `${"q".repeat(600)}${secret}` })] },
+      secret,
+    );
+    expect(list[0]!.question.length).toBeLessThanOrEqual(LIMITS.question);
+    expect(JSON.stringify(list)).not.toContain(secret);
+  });
+
+  test("a card whose id carried the secret is dropped, not shown", () => {
+    const secret = "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f";
+    expect(normalizeConsultationList({ consultations: [wireConsultation()] }, secret)).toHaveLength(0);
   });
 });
 
@@ -143,8 +197,8 @@ describe("decision shape (spec 02 §5.2)", () => {
       calls += 1;
       return new Response("{}");
     });
-    expect((await c.postDecision("abc", base)).kind).toBe("rejected");
-    expect((await c.postDecision("abc", { ...base, defer: true, choice: "a" })).kind).toBe("rejected");
+    expect((await c.postDecision(CID, base)).kind).toBe("rejected");
+    expect((await c.postDecision(CID, { ...base, defer: true, choice: "a" })).kind).toBe("rejected");
     expect(calls).toBe(0);
   });
 });
@@ -208,7 +262,7 @@ describe("HTTP", () => {
     fake.requests.length = 0;
     const c = createExchangeClient({ baseUrl: `http://127.0.0.1:${redirecting.port}`, token: "tok", pollMs: 5_000 });
     await expect(c.listOpenConsultations()).rejects.toThrow("HTTP 302");
-    expect((await c.postDecision("abc", { choice: "a", guidance: null, defer: false, revision: 1 })).kind).toBe("error");
+    expect((await c.postDecision(CID, { choice: "a", guidance: null, defer: false, revision: 1 })).kind).toBe("error");
     expect(fake.requests).toHaveLength(0);
     redirecting.stop(true);
   });
@@ -227,7 +281,7 @@ describe("HTTP", () => {
   test("an unreachable Exchange is an error outcome, not a throw", async () => {
     const c = createExchangeClient({ baseUrl: "http://127.0.0.1:9", token: "tok", pollMs: 5_000 });
     await expect(c.listOpenConsultations()).rejects.toThrow("unreachable");
-    expect(await c.postDecision("abc", { choice: "a", guidance: null, defer: false, revision: 1 })).toEqual({
+    expect(await c.postDecision(CID, { choice: "a", guidance: null, defer: false, revision: 1 })).toEqual({
       kind: "error",
       reason: "Exchange unreachable",
     });

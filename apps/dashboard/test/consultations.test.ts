@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { WallSnapshot } from "@aoc/protocol";
 import { createFixtureBundle, fixtureConsultations } from "../src/fixtures/wallFixtures";
 import { newChimeIds, rememberConsultations } from "../src/hooks/useNeedsYouChime";
+import { tabNeedsYouCount } from "../src/hooks/useTabStatus";
 import {
   answerUrl,
   candidateSummary,
@@ -61,6 +62,38 @@ describe("answer responses", () => {
   test("a stored deferral reads as deferred", () => {
     expect(classifyAnswerResponse(200, { ok: true, outcome: "deferred" })).toEqual({ kind: "answered", deferred: true });
     expect(classifyAnswerResponse(200, { ok: true, outcome: "answered" })).toEqual({ kind: "answered", deferred: false });
+  });
+
+  test("a second answer says when this AOC already answered it", () => {
+    const at = new Date(2026, 11, 3, 14, 32).getTime();
+    expect(
+      classifyAnswerResponse(409, {
+        error: "CONFLICT",
+        reason: "already_answered",
+        message: "Already answered from this AOC",
+        closedAt: at,
+      }),
+    ).toEqual({ kind: "conflict", message: "Already answered from this AOC at 14:32." });
+    expect(
+      classifyAnswerResponse(409, { reason: "closed", message: "This question already closed in Exchange" }),
+    ).toEqual({ kind: "conflict", message: "This question already closed in Exchange." });
+  });
+
+  test("a stale revision asks for a review of the updated card", () => {
+    expect(
+      classifyAnswerResponse(409, { reason: "revision_changed", message: "The question changed; review the updated card" }),
+    ).toEqual({ kind: "conflict", message: "The question changed; review the updated card." });
+  });
+
+  test("a lost answer is never silent: gone carries a message", () => {
+    expect(classifyAnswerResponse(404, {})).toEqual({
+      kind: "gone",
+      message: "Not sent: this question is no longer open.",
+    });
+    expect(classifyAnswerResponse(410, { message: "This question is closed in Exchange (expired or cancelled)" })).toEqual({
+      kind: "gone",
+      message: "Not sent: This question is closed in Exchange (expired or cancelled).",
+    });
   });
 
   test("a conflict says so and that the card refreshed", () => {
@@ -145,3 +178,23 @@ describe("chime", () => {
     expect(newChimeIds(new Set(), new Set(["a:x"]))).toEqual(["a:x"]);
   });
 });
+
+describe("tab title count", () => {
+  test("live machine attention still counts while a consultation is active", () => {
+    const base = createFixtureBundle("consult").snapshot!;
+    const now = base.serverTime;
+    const snap: WallSnapshot = {
+      ...base,
+      header: { ...base.header, needsYouCount: 0 },
+      machineAttention: [
+        { ...(base.machineAttention?.[0] ?? ({} as never)), id: "ma-1", freshness: "live" },
+      ],
+      consultations: fixtureConsultations(now, false),
+    };
+    expect(tabNeedsYouCount(snap)).toBe(1 + 2);
+    expect(tabNeedsYouCount({ ...snap, header: { ...snap.header, needsYouCount: 3 } })).toBe(3 + 1 + 2);
+    // Stale consultations don't count; machine attention still does.
+    expect(tabNeedsYouCount({ ...snap, consultations: fixtureConsultations(now, true) })).toBe(1);
+  });
+});
+

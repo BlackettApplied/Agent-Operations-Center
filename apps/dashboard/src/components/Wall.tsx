@@ -13,7 +13,7 @@ import type { PatchMachine, StreamStatus } from "../hooks/useWallStream";
 import { useYourMoveDismiss } from "../hooks/useYourMoveDismiss";
 import { useConsultationAnswer } from "../hooks/useConsultationAnswer";
 import { exchangeUnreachable, visibleConsultations } from "../lib/consultations";
-import { ConsultationCard } from "./ConsultationCard";
+import { ConsultationCard, ConsultationNotices } from "./ConsultationCard";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import {
   BeaconIcon,
@@ -301,7 +301,7 @@ export function Wall({
   // board would overflow, then it scrolls. Nothing is ever hidden or folded to make room; only
   // the owner collapses a tier. On phone (<=600px) the whole page scrolls in a single column.
   const layoutKey = snapshot
-    ? `${visualState}:${shownConsultations.length}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${collapsed.idle}:${collapsed.finished}`
+    ? `${visualState}:${shownConsultations.length}:${consultAnswers.notices.length}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${collapsed.idle}:${collapsed.finished}`
     : `empty:${status}`;
 
   useLayoutEffect(() => {
@@ -438,7 +438,10 @@ export function Wall({
   const h = snapshot?.header;
   const pendingCount = h?.pendingEnrollmentCount ?? 0;
   const hasNeedsYouRows =
-    ny.length > 0 || liveMachineAttention.length > 0 || shownConsultations.length > 0;
+    ny.length > 0 ||
+    liveMachineAttention.length > 0 ||
+    shownConsultations.length > 0 ||
+    consultAnswers.notices.length > 0;
   const hasLastKnownRows = lastKnown.length > 0 || lastKnownMachineAttention.length > 0;
 
   return (
@@ -601,6 +604,7 @@ export function Wall({
               count={ny.length + liveMachineAttention.length + liveConsultationCount}
               hint="blocked mid-turn"
             >
+              <ConsultationNotices notices={consultAnswers.notices} onDismiss={consultAnswers.dismissNotice} />
               {shownConsultations.map((card) => (
                 <ConsultationCard
                   key={card.id}

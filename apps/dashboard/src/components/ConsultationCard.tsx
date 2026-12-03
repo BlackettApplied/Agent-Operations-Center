@@ -1,9 +1,44 @@
 import type { ConsultationItem } from "@aoc/protocol";
 import { useState } from "react";
-import type { AnswerPhase } from "../hooks/useConsultationAnswer";
-import { type AnswerInput, candidateSummary, fmtCountdown, GUIDANCE_MAX } from "../lib/consultations";
+import type { AnswerPhase, ConsultationNotice } from "../hooks/useConsultationAnswer";
+import { type AnswerInput, candidateSummary, fmtCountdown, fmtHourMinute, GUIDANCE_MAX } from "../lib/consultations";
 import { fmtAge } from "../lib/format";
-import { InputIcon, StreamOffIcon } from "./Icons";
+import { CrossIcon, InputIcon, StreamOffIcon, WarnIcon } from "./Icons";
+
+/**
+ * Answers Exchange did not take (409 conflict, or the question closed first). Each stays until
+ * the owner dismisses it, even after the card itself refreshed or left the wall.
+ */
+export function ConsultationNotices({
+  notices,
+  onDismiss,
+}: {
+  notices: readonly ConsultationNotice[];
+  onDismiss: (key: string) => void;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <div className="consult-notices" role="alert">
+      {notices.map((n) => (
+        <div key={n.key} className="consult-notice">
+          <span className="cn-icon">
+            <WarnIcon />
+          </span>
+          <div className="cn-body">
+            <span className="cn-head">
+              {`${n.label} · your answer at ${fmtHourMinute(n.at)}`}
+            </span>
+            <span className="cn-msg">{n.message}</span>
+            <span className="cn-q">{n.question}</span>
+          </div>
+          <button type="button" className="cn-x" aria-label="Dismiss" onClick={() => onDismiss(n.key)}>
+            <CrossIcon />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /**
  * A Backplane Exchange consultation in Needs you (M6.5; Exchange spec 02 §4.1): the router's
@@ -97,6 +132,11 @@ export function ConsultationCard({
           </p>
         )}
 
+        {card.options.length === 0 && (
+          <p className="c-noopts">No options to pick: answer with guidance, or defer.</p>
+        )}
+
+        {card.options.length > 0 && (
         <div className="c-opts" role="radiogroup" aria-label="Options">
           {card.options.map((o) => (
             <button
@@ -115,6 +155,7 @@ export function ConsultationCard({
             </button>
           ))}
         </div>
+        )}
 
         <label className="c-guide">
           <span className="c-label">
@@ -150,7 +191,9 @@ export function ConsultationCard({
                   ? `Answer · ${chosen.label}`
                   : hasGuidance
                     ? "Send guidance"
-                    : "Pick an option or write guidance"}
+                    : card.options.length === 0
+                      ? "Write guidance to answer"
+                      : "Pick an option or write guidance"}
           </button>
           {!answered && (
             <button

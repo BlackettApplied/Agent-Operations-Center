@@ -159,6 +159,19 @@ describe("projection", () => {
     expect(out.machines[1]).toMatchObject({ connectivity: "unreachable", activity: "unknown", metrics: null });
   });
 
+  test("sessions and activity are aggregates only: integer counts and one fixed word", () => {
+    const out = projectObservations(personalWall());
+    for (const m of out.machines) {
+      expect(Object.keys(m.sessions).sort()).toEqual(["idle", "unknown", "waiting", "working"]);
+      for (const v of Object.values(m.sessions)) {
+        expect(Number.isInteger(v)).toBe(true);
+        expect(v).toBeGreaterThanOrEqual(0);
+      }
+      expect(Object.values(m.sessions).reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(m.sessionCount);
+      expect(["busy", "idle", "unknown"]).toContain(m.activity);
+    }
+  });
+
   test("the machine filter", () => {
     expect(projectObservations(personalWall(), M2).machines.map((m) => m.machineId)).toEqual([M2]);
     expect(projectObservations(personalWall(), "33333333-3333-4333-8333-333333333333").machines).toEqual([]);

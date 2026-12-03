@@ -62,7 +62,7 @@ Do not add these features through a generic remote command channel disguised as 
 
 **Owner exception (2026-12-02): Backplane Exchange consultation answers.** The AOC may forward the owner's answer to a Backplane Exchange consultation to Exchange, and nothing else. The exception is deliberately narrow:
 
-- **One fixed route.** `POST /api/v1/exchange/consultations/:id/answer`, owner session only, forwarded to Exchange's decision endpoint with the AOC's consult credential. Its method, path and body shape (`optionKey`, optional `guidance`, `revision`) are fixed and validated. It is not a proxy; no other Exchange endpoint is reachable through the AOC, and a test enumerates that.
+- **One fixed route.** `POST /api/v1/exchange/consultations/:id/answer`, owner session only, forwarded to Exchange's decision endpoint with the AOC's consult credential. Its method, path and body shape (`choice`, `guidance`, `defer` and `revision`, after Exchange spec 02 §5.2) are fixed and validated, and only a consultation id (a UUID) this server is showing can be forwarded. It is not a proxy; no other Exchange endpoint is reachable through the AOC, and a test enumerates that.
 - **No command channel to machines.** An answer goes to Exchange only. Nothing travels from the AOC to any machine, observer or agent.
 - **No request state.** The AOC holds open consultations in server memory to display and notify, and writes none of them, nor any request, to its database.
 - **Backplane stays optional.** With Exchange not configured the AOC behaves exactly as before; with Exchange unreachable the wall is unaffected.

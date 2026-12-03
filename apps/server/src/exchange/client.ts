@@ -9,6 +9,11 @@
  *
  * There is no generic request method: the AOC is not a proxy (Exchange spec 02 §4).
  * Every request has a timeout, follows no redirects and reads a bounded body.
+ *
+ * Output boundary: nothing Exchange sends reaches a browser, a push or a log unguarded. Every
+ * string in a list response is scrubbed of the consult credential before it is normalized (and
+ * so clipped), and Exchange's error text is never relayed: outcomes carry AOC-owned messages
+ * keyed by status code only.
  */
 import type { ConsultationCandidate, ConsultationItem, ConsultationOption } from "@aoc/protocol";
 import type { ExchangeConfig } from "./config";
@@ -38,14 +43,15 @@ export type ExchangeConsultation = Omit<ConsultationItem, "since" | "stale"> & {
   createdAt: number | null;
 };
 
+/** Outcomes carry AOC-owned text only, never Exchange's error body. */
 export type DecisionOutcome =
-  /** Stored, or the same answer repeated (Exchange returns 200 for both). */
+  /** 200/201: stored, or the same answer repeated (Exchange returns 200 for both). */
   | { kind: "stored" }
-  /** A different answer is already stored, or the revision moved on. */
+  /** 409: a different answer is already stored, or the revision moved on. */
   | { kind: "conflict"; reason: string }
-  /** Expired, cancelled or superseded: the card is no longer answerable. */
+  /** 410: expired, cancelled or superseded; the card is no longer answerable. */
   | { kind: "gone"; reason: string }
-  /** Exchange rejected the body (should not happen: the route validated it). */
+  /** 400/422: Exchange rejected the body (should not happen: the route validated it). */
   | { kind: "rejected"; reason: string }
   /** Not delivered: network, timeout, 5xx, credential refused, unexpected status. */
   | { kind: "error"; reason: string };
@@ -112,8 +118,9 @@ export function parseTime(v: unknown): number | null {
   return null;
 }
 
-/** Exchange ids are opaque; we accept what can sit safely in one URL path segment. */
-export const CONSULTATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+/** Exchange consultation ids are UUIDs (Backplane `exchange_consultations.id UUID`). Nothing else
+ * is ever put in the decision path. */
+export const CONSULTATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const OPTION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 
 function pct(v: number | null): number | null {
@@ -210,6 +217,25 @@ function originOf(o: Obj): string | null {
   return null;
 }
 
+/**
+ * Replace every occurrence of `secret` in every string of a JSON value with `[redacted]`.
+ * Runs on the raw response before normalization, so the clipping that follows caps the result.
+ */
+export function scrubSecret<T>(value: T, secret: string | null): T {
+  if (!secret) return value;
+  const walk = (v: unknown, depth: number): unknown => {
+    if (typeof v === "string") return v.includes(secret) ? v.split(secret).join(REDACTED) : v;
+    if (depth > 12 || v === null || typeof v !== "object") return v;
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
+    const out: Obj = {};
+    for (const [k, x] of Object.entries(v as Obj)) out[k.includes(secret) ? REDACTED : k] = walk(x, depth + 1);
+    return out;
+  };
+  return walk(value, 0) as T;
+}
+
+export const REDACTED = "[redacted]";
+
 /** One wire card -> view card, or null when it lacks what a card needs. */
 export function normalizeConsultation(raw: unknown): ExchangeConsultation | null {
   if (!isObj(raw)) return null;
@@ -231,7 +257,8 @@ export function normalizeConsultation(raw: unknown): ExchangeConsultation | null
     .map(normalizeOption)
     .filter((o): o is NonNullable<typeof o> => o !== null && !seen.has(o.key) && Boolean(seen.add(o.key)))
     .slice(0, LIMITS.options);
-  if (options.length === 0) return null;
+  // An empty option list is a guidance-only question (e.g. no resource found): still a card,
+  // answerable with guidance or a deferral (spec 02 §5.2).
 
   const req = isObj(raw.request) ? (raw.request as Obj) : {};
   const observations = [raw.observations_used, raw.observations]
@@ -271,8 +298,9 @@ export function normalizeConsultation(raw: unknown): ExchangeConsultation | null
   };
 }
 
-/** `{consultations: [...]}` (with an optional cursor) or a bare array. */
-export function normalizeConsultationList(body: unknown): ExchangeConsultation[] {
+/** `{consultations: [...]}` (with an optional cursor) or a bare array. Scrubs `secret` first. */
+export function normalizeConsultationList(raw: unknown, secret: string | null = null): ExchangeConsultation[] {
+  const body = scrubSecret(raw, secret);
   const list = Array.isArray(body)
     ? body
     : isObj(body) && Array.isArray(body.consultations)
@@ -293,19 +321,21 @@ export function normalizeConsultationList(body: unknown): ExchangeConsultation[]
   return out;
 }
 
-/** The decision response -> outcome. Exchange errors look like `{"error": "<message>"}`. */
-export function classifyDecision(status: number, body: unknown): DecisionOutcome {
-  const reason =
-    (isObj(body) && (clip(body.error, 200) ?? clip(body.reason, 200) ?? clip(body.message, 200))) ||
-    `HTTP ${status}`;
+/**
+ * The decision response -> outcome, by status code only. Exchange's body is never read for
+ * meaning or relayed (it could echo anything, including the credential).
+ */
+export function classifyDecision(status: number): DecisionOutcome {
   if (status === 200 || status === 201) return { kind: "stored" };
-  if (status === 410) return { kind: "gone", reason };
   if (status === 409) {
-    return /expired|cancel|supersed|closed/i.test(reason) ? { kind: "gone", reason } : { kind: "conflict", reason };
+    return { kind: "conflict", reason: "Exchange already has a different answer, or the question changed" };
   }
-  if (status === 400 || status === 422) return { kind: "rejected", reason };
+  if (status === 410) return { kind: "gone", reason: "This question is closed in Exchange (expired or cancelled)" };
+  if (status === 400 || status === 422) return { kind: "rejected", reason: "Exchange did not accept this answer" };
   if (status === 401 || status === 403) return { kind: "error", reason: "Exchange refused the AOC's consult credential" };
-  return { kind: "error", reason: `Exchange answered ${reason}` };
+  if (status === 404) return { kind: "error", reason: "Exchange does not know this question" };
+  if (status >= 500) return { kind: "error", reason: `Exchange failed (HTTP ${status})` };
+  return { kind: "error", reason: `Exchange answered HTTP ${status}` };
 }
 
 /**
@@ -391,7 +421,7 @@ export function createExchangeClient(config: ExchangeConfig, fetchFn: FetchFn = 
         );
       }
       const body = parseJson(await readBounded(res, MAX_LIST_BYTES));
-      return normalizeConsultationList(body);
+      return normalizeConsultationList(body, config.token);
     },
 
     async postDecision(consultationId, input) {
@@ -415,13 +445,9 @@ export function createExchangeClient(config: ExchangeConfig, fetchFn: FetchFn = 
       } catch (err) {
         return { kind: "error", reason: `Exchange ${(err as Error).message}` };
       }
-      let text = "";
-      try {
-        text = await readBounded(res, MAX_DECISION_BYTES);
-      } catch {
-        // Status alone decides; the body is only a reason string.
-      }
-      return classifyDecision(res.status, parseJson(text));
+      // Status alone decides. Drain (bounded) and discard the body: it is never relayed.
+      await readBounded(res, MAX_DECISION_BYTES).catch(() => "");
+      return classifyDecision(res.status);
     },
   };
 }

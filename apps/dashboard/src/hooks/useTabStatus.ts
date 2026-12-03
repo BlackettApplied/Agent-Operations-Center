@@ -16,6 +16,19 @@ function setFavicon(color: string, count: number): void {
   link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
+/**
+ * Everything that is Needs you right now, as the Needs you tier counts it: session attention,
+ * live machine attention, and answerable Exchange consultations (M6.5). Each adds; none hides
+ * another.
+ */
+export function tabNeedsYouCount(snapshot: WallSnapshot): number {
+  const liveMachineAttn = (snapshot.machineAttention ?? []).filter((item) => item.freshness === "live").length;
+  const liveConsults = (snapshot.consultations ?? []).filter(
+    (c) => !c.stale && c.expiresAt > snapshot.serverTime,
+  ).length;
+  return snapshot.header.needsYouCount + liveMachineAttn + liveConsults;
+}
+
 export function useTabStatus(
   snapshot: WallSnapshot | null,
   streamStatus: "connecting" | "live" | "reconnecting",
@@ -38,14 +51,7 @@ export function useTabStatus(
     }
 
     const h = snapshot.header;
-    const liveMachineAttn = (snapshot.machineAttention ?? []).filter(
-      (item) => item.freshness === "live",
-    );
-    // M6.5: answerable Exchange consultations are Needs you too.
-    const liveConsults = (snapshot.consultations ?? []).filter(
-      (c) => !c.stale && c.expiresAt > snapshot.serverTime,
-    ).length;
-    const needsYou = h.needsYouCount + liveConsults;
+    const needsYou = tabNeedsYouCount(snapshot);
 
     if (needsYou > 0) {
       document.title =
@@ -53,9 +59,6 @@ export function useTabStatus(
           ? `(${needsYou}) Needs you · ${h.yourMoveCount} your move · AOC`
           : `(${needsYou}) Needs you · AOC`;
       setFavicon("#ffb62e", needsYou);
-    } else if (liveMachineAttn.length > 0) {
-      document.title = `(${liveMachineAttn.length}) Needs you · AOC`;
-      setFavicon("#ffb62e", liveMachineAttn.length);
     } else if (h.yourMoveCount > 0) {
       document.title = `(${h.yourMoveCount}) Your move · AOC`;
       setFavicon("#8cc8ff", h.yourMoveCount);

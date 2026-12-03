@@ -5828,6 +5828,81 @@
   opacity: 0.75;
 }
 
+/* A guidance-only consultation (no options). */
+.consult .c-noopts {
+  margin: 0;
+  font-size: 1.3rem;
+  color: var(--ink-2);
+}
+
+/* Answers Exchange did not take: kept until dismissed, even after the card refreshed or left. */
+.consult-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-bottom: 0.8rem;
+}
+
+.consult-notice {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 0.9rem;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--coral);
+  border-radius: 0.8rem;
+  background: rgba(255, 117, 102, 0.08);
+}
+
+.consult-notice .cn-icon {
+  color: var(--coral);
+  display: inline-flex;
+  padding-top: 0.15rem;
+}
+
+.consult-notice .cn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.consult-notice .cn-head {
+  font-size: 1.05rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.consult-notice .cn-msg {
+  font-size: 1.45rem;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.consult-notice .cn-q {
+  font-size: 1.2rem;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.consult-notice .cn-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 3.6rem;
+  min-height: 3.6rem;
+  border-radius: 0.6rem;
+  color: var(--ink-2);
+}
+
+.consult-notice .cn-x:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
 /* Top bar: Exchange is configured but unreachable. */
 .exchange-pill {
   display: inline-flex;

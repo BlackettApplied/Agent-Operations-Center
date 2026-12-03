@@ -18,6 +18,22 @@ export interface ResolvedCard {
   deferred: boolean;
 }
 
+/**
+ * A conflict or a lost answer, kept until the owner dismisses it. It outlives the card (which a
+ * refresh may replace or remove), so a rejected answer is never silent.
+ */
+export interface ConsultationNotice {
+  key: string;
+  consultationId: string;
+  /** Which question: display id and the question text at the time. */
+  label: string;
+  question: string;
+  message: string;
+  at: number;
+}
+
+const MAX_NOTICES = 5;
+
 export interface ConsultationAnswers {
   /** Per card id: what happened to the owner's last answer. */
   state: ReadonlyMap<string, AnswerPhase>;
@@ -28,6 +44,8 @@ export interface ConsultationAnswers {
    * once; the dashboard keeps a copy for a few seconds, shown as resolved, so the owner sees it land.
    */
   resolved: ReadonlyMap<string, ResolvedCard>;
+  notices: readonly ConsultationNotice[];
+  dismissNotice: (key: string) => void;
   answer: (card: ConsultationItem, input: AnswerInput) => void;
 }
 
@@ -49,6 +67,7 @@ export function useConsultationAnswer({
   const [state, setState] = useState<ReadonlyMap<string, AnswerPhase>>(() => new Map());
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [resolved, setResolved] = useState<ReadonlyMap<string, ResolvedCard>>(() => new Map());
+  const [notices, setNotices] = useState<readonly ConsultationNotice[]>([]);
   const alive = useRef(true);
   const timers = useRef(new Set<number>());
 
@@ -109,6 +128,28 @@ export function useConsultationAnswer({
     [],
   );
 
+  const notify = useCallback((card: ConsultationItem, message: string) => {
+    if (!alive.current) return;
+    const at = Date.now();
+    setNotices((prev) =>
+      [
+        {
+          key: `${card.id}:${at}`,
+          consultationId: card.id,
+          label: card.displayId ?? "Exchange question",
+          question: card.question,
+          message,
+          at,
+        },
+        ...prev.filter((n) => !(n.consultationId === card.id && n.message === message)),
+      ].slice(0, MAX_NOTICES),
+    );
+  }, []);
+
+  const dismissNotice = useCallback((key: string) => {
+    setNotices((prev) => prev.filter((n) => n.key !== key));
+  }, []);
+
   const apply = useCallback(
     (card: ConsultationItem, result: AnswerResult) => {
       switch (result.kind) {
@@ -129,6 +170,7 @@ export function useConsultationAnswer({
         case "gone":
           setHidden((prev) => new Set(prev).add(card.id));
           setPhase(card.id, null);
+          notify(card, result.message);
           return;
         case "unauthorized":
           setPhase(card.id, null);
@@ -136,6 +178,7 @@ export function useConsultationAnswer({
           return;
         case "conflict":
           setPhase(card.id, { phase: "conflict", message: result.message, revision: card.revision });
+          notify(card, result.message);
           later(() => clearIf(card.id, "conflict"), NOTE_MS);
           return;
         case "error":
@@ -144,7 +187,7 @@ export function useConsultationAnswer({
           return;
       }
     },
-    [clearIf, later, onUnauthorized, setPhase],
+    [clearIf, later, notify, onUnauthorized, setPhase],
   );
 
   const answer = useCallback(
@@ -172,5 +215,5 @@ export function useConsultationAnswer({
     [apply, fixtureMode, later, setPhase, state],
   );
 
-  return { state, hidden, resolved, answer };
+  return { state, hidden, resolved, notices, dismissNotice, answer };
 }

@@ -4,8 +4,7 @@
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { WallSnapshot } from "@aoc/protocol";
-import { normalizeConsultation } from "../src/exchange/client";
-import { alertsFrom, selectFresh } from "../src/push/notifier";
+import { alertsFrom, type ConsultationPushDeps, payloadFor, pushConsultations } from "../src/push/notifier";
 import {
   createExchangeService,
   exchangeWallFields,
@@ -16,6 +15,7 @@ import {
 import { emptyWall, type FakeBackplane, loadApp, OWNER_COOKIE, startFakeBackplane, wireConsultation } from "./helpers";
 
 const app = await loadApp();
+const SECOND = "5d2f0a17-91c3-4b8e-a0e4-6c7b8d9e0f12";
 const fake: FakeBackplane = startFakeBackplane();
 let svc: ExchangeService;
 let changes = 0;
@@ -82,10 +82,10 @@ describe("poll -> snapshot", () => {
     await svc.poller.pollNow();
     await svc.poller.pollNow();
     expect(changes).toBe(1);
-    fake.consultations = [wireConsultation({ id: "second-ask", revision: 1 })];
+    fake.consultations = [wireConsultation({ id: SECOND, revision: 1 })];
     await svc.poller.pollNow();
     expect(changes).toBe(2);
-    expect(svc.store.items(clock).map((c) => c.id)).toEqual(["second-ask"]);
+    expect(svc.store.items(clock).map((c) => c.id)).toEqual([SECOND]);
   });
 
   test("an expired card is not shown even before Exchange drops it", async () => {
@@ -149,50 +149,130 @@ describe("outage", () => {
   });
 });
 
-describe("push", () => {
-  const snapWith = (stale: boolean, revision = 1): WallSnapshot => {
-    const s = createExchangeService({ baseUrl: "http://unused:1", token: "t", pollMs: 5_000 });
-    s.store.applyList([{ ...normalized(), revision }], clock);
-    if (stale) s.store.markFailure(clock);
-    return { ...emptyWall(clock), consultations: s.store.items(clock), exchange: s.store.status() };
+describe("push delivery (event-driven from the poller)", () => {
+  type Sent = { endpoint: string; payload: string };
+  const subs = [
+    { endpoint: "https://push.example/a", failures: 0 },
+    { endpoint: "https://push.example/b", failures: 0 },
+  ] as unknown as Parameters<ConsultationPushDeps["sendOne"]>[0][];
+  let sent: Sent[];
+  let listFails: boolean;
+  const deps: ConsultationPushDeps = {
+    listSubscriptions: async () => {
+      if (listFails) throw new Error("db down");
+      return subs;
+    },
+    sendOne: async (sub, alert) => {
+      sent.push({ endpoint: sub.endpoint, payload: payloadFor(alert) });
+      return true;
+    },
   };
-  const normalized = () => normalizeConsultation(wireConsultation())!;
+  const withPush = () => {
+    const s = createExchangeService(
+      { baseUrl: fake.url, token: "tok", pollMs: 5_000 },
+      { onChange: () => {}, now: () => clock, push: (cards) => pushConsultations(cards, deps) },
+    );
+    setExchangeForTests(s);
+    return s;
+  };
+  const sentKeys = () => sent.map((x) => `${x.endpoint} ${JSON.parse(x.payload).tag}`);
 
-  test("a consultation alert carries the question only", () => {
-    const alerts = alertsFrom(snapWith(false));
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]).toMatchObject({
-      key: `c:${wireConsultation().id}:1`,
-      category: "needs_you",
+  beforeEach(() => {
+    sent = [];
+    listFails = false;
+  });
+
+  test("the poll that first sees a card pushes it to every subscriber at once, question only", async () => {
+    const s = withPush();
+    await s.poller.pollNow();
+    const id = wireConsultation().id as string;
+    expect(sentKeys()).toEqual([`https://push.example/a c:${id}:1`, `https://push.example/b c:${id}:1`]);
+    const payload = JSON.parse(sent[0]!.payload);
+    expect(payload).toEqual({
       title: "Needs you · Exchange question",
       body: "Which Windows machine should handle this investigation?",
+      tag: `c:${id}:1`,
+      url: "/",
     });
-    expect(JSON.stringify(alerts[0])).not.toContain("Legacy rounding");
-    expect(JSON.stringify(alerts[0])).not.toContain("BP-81");
+    expect(sent[0]!.payload).not.toContain("Legacy rounding");
+    expect(sent[0]!.payload).not.toContain("BP-81");
+
+    // The next poll does not push it again.
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(2);
   });
 
-  test("first pass after a restart pushes open consultations (exempt from silent seeding)", () => {
-    const signal = { key: "a:x", category: "needs_you" as const, title: "Needs you · x", body: "" };
-    const { fresh } = selectFresh(null, [signal, ...alertsFrom(snapWith(false))]);
-    expect(fresh.map((a) => a.key)).toEqual([`c:${wireConsultation().id}:1`]);
+  test("a card that opens and is answered before any wall pass is still pushed", async () => {
+    const s = withPush();
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(2);
+    s.store.close(wireConsultation().id as string, "answered_here", clock);
+    expect(s.store.items(clock)).toHaveLength(0);
   });
 
-  test("an outage and recovery never re-push a card already pushed", () => {
-    let seen = selectFresh(null, alertsFrom(snapWith(false))).seen;
-    const during = selectFresh(seen, alertsFrom(snapWith(true)));
-    expect(during.fresh).toHaveLength(0);
-    seen = during.seen;
-    const after = selectFresh(seen, alertsFrom(snapWith(false)));
-    expect(after.fresh).toHaveLength(0);
+  test("many consultations at once: each its own notification, none folded into a summary", async () => {
+    const s = withPush();
+    fake.consultations = Array.from({ length: 6 }, (_, i) =>
+      wireConsultation({ id: `0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6${i}`, question: `Question ${i}?` }),
+    );
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(12);
+    const bodies = sent.filter((x) => x.endpoint.endsWith("/a")).map((x) => JSON.parse(x.payload).body);
+    expect(bodies).toEqual(Array.from({ length: 6 }, (_, i) => `Question ${i}?`));
   });
 
-  test("a stale card is never pushed, even if first seen stale", () => {
-    expect(selectFresh(null, alertsFrom(snapWith(true))).fresh).toHaveLength(0);
-    expect(selectFresh(new Set(), alertsFrom(snapWith(true))).fresh).toHaveLength(0);
+  test("an outage pushes nothing; a card that appeared during it is pushed on recovery", async () => {
+    const s = withPush();
+    fake.listStatus = 503;
+    fake.consultations = [];
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(0);
+    fake.listStatus = 200;
+    fake.consultations = [wireConsultation()];
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(2);
   });
 
-  test("a new revision is a new push", () => {
-    const seen = selectFresh(null, alertsFrom(snapWith(false, 1))).seen;
-    expect(selectFresh(seen, alertsFrom(snapWith(false, 2))).fresh).toHaveLength(1);
+  test("a card already pushed is not pushed again after an outage and recovery", async () => {
+    const s = withPush();
+    await s.poller.pollNow();
+    fake.listStatus = 503;
+    await s.poller.pollNow();
+    fake.listStatus = 200;
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(2);
+  });
+
+  test("a card is not marked pushed when delivery could not be attempted; the next poll retries", async () => {
+    const s = withPush();
+    listFails = true;
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(0);
+    listFails = false;
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(2);
+  });
+
+  test("a new revision pushes again; a restart (new service) may repeat once", async () => {
+    let s = withPush();
+    await s.poller.pollNow();
+    fake.consultations = [wireConsultation({ revision: 2 })];
+    await s.poller.pollNow();
+    expect(sent.map((x) => JSON.parse(x.payload).tag)).toContain(`c:${wireConsultation().id}:2`);
+    expect(sent).toHaveLength(4);
+    s = withPush();
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(6);
+  });
+
+  test("no push sink wired: nothing is marked, nothing sent", async () => {
+    const s = createExchangeService({ baseUrl: fake.url, token: "tok", pollMs: 5_000 }, { onChange: () => {} });
+    await s.poller.pollNow();
+    expect(sent).toHaveLength(0);
+  });
+
+  test("the wall-sampling notifier no longer carries consultations", () => {
+    const snap = { ...emptyWall(clock), consultations: svc.store.items(clock) };
+    expect(alertsFrom(snap).some((a) => a.key.startsWith("c:"))).toBe(false);
   });
 });

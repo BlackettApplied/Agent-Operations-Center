@@ -5,6 +5,10 @@
  * Reachability: every successful poll replaces the whole set (a card missing from the open list
  * is gone). A failed poll keeps the cards but marks them stale, so they stay visible and cannot
  * be answered until Exchange answers again (spec 02 §4, §8).
+ *
+ * Tombstones: for a while after a card closes (this AOC answered it, Exchange said it is gone, or
+ * it left the open list), the store remembers that it closed and how, so a second or late answer
+ * gets a visible 409 instead of a silent "unknown". Display state only, in memory, bounded.
  */
 import type { ConsultationItem, ExchangeStatus } from "@aoc/protocol";
 import type { ExchangeConsultation } from "./client";
@@ -14,12 +18,32 @@ interface Held {
   firstSeenAt: number;
 }
 
+/** How a consultation this AOC was showing closed. */
+export type ClosedHow =
+  /** This AOC stored the owner's answer (or deferral) in Exchange. */
+  | "answered_here"
+  | "deferred_here"
+  /** It left Exchange's open list (answered elsewhere, expired, cancelled, superseded). */
+  | "closed";
+
+export interface Tombstone {
+  how: ClosedHow;
+  at: number;
+  revision: number;
+}
+
+/** How long a closed consultation is remembered. */
+export const TOMBSTONE_MS = 10 * 60_000;
+const MAX_TOMBSTONES = 500;
+
 export type AnswerableCheck =
   | { ok: true; card: ExchangeConsultation }
-  | { ok: false; why: "unknown" | "stale" | "expired" };
+  | { ok: false; why: "unknown" | "stale" | "expired" }
+  | { ok: false; why: "closed"; tombstone: Tombstone };
 
 export class ConsultationStore {
   private cards = new Map<string, Held>();
+  private closed = new Map<string, Tombstone>();
   private lastOkAt: number | null = null;
   private unreachableSince: number | null = null;
   private signature = "";
@@ -29,8 +53,14 @@ export class ConsultationStore {
     const next = new Map<string, Held>();
     for (const card of list) {
       next.set(card.id, { card, firstSeenAt: this.cards.get(card.id)?.firstSeenAt ?? now });
+      // Listed open again (a lagging list right after an answer): the tombstone still wins for
+      // answers, so keep it; the card shows until Exchange drops it.
+    }
+    for (const [id, held] of this.cards) {
+      if (!next.has(id)) this.tombstone(id, "closed", held.card.revision, now);
     }
     this.cards = next;
+    this.prune(now);
     const wasUnreachable = this.unreachableSince !== null || this.lastOkAt === null;
     this.lastOkAt = now;
     this.unreachableSince = null;
@@ -44,11 +74,19 @@ export class ConsultationStore {
     return true;
   }
 
-  /** After Exchange said the card is gone (expired, cancelled, answered). */
-  remove(id: string): boolean {
+  /** Exchange stored this AOC's answer, or said the card is gone: drop it and remember how. */
+  close(id: string, how: ClosedHow, now: number): boolean {
+    const held = this.cards.get(id);
     const had = this.cards.delete(id);
+    this.tombstone(id, how, held?.card.revision ?? this.closed.get(id)?.revision ?? 0, now, true);
     if (had) this.bump();
     return had;
+  }
+
+  /** The tombstone for a closed consultation, while remembered. */
+  closedInfo(id: string, now: number): Tombstone | null {
+    const t = this.closed.get(id);
+    return t && now - t.at < TOMBSTONE_MS ? t : null;
   }
 
   get reachable(): boolean {
@@ -56,8 +94,11 @@ export class ConsultationStore {
   }
 
   check(id: string, now: number): AnswerableCheck {
+    const tomb = this.closedInfo(id, now);
+    // Answered here wins even over a lagging list that still shows the card.
+    if (tomb && tomb.how !== "closed") return { ok: false, why: "closed", tombstone: tomb };
     const held = this.cards.get(id);
-    if (!held) return { ok: false, why: "unknown" };
+    if (!held) return tomb ? { ok: false, why: "closed", tombstone: tomb } : { ok: false, why: "unknown" };
     if (held.card.expiresAt <= now) return { ok: false, why: "expired" };
     if (!this.reachable) return { ok: false, why: "stale" };
     return { ok: true, card: held.card };
@@ -76,11 +117,31 @@ export class ConsultationStore {
     const stale = !this.reachable;
     return [...this.cards.values()]
       .filter((h) => h.card.expiresAt > now)
+      .filter((h) => {
+        const t = this.closedInfo(h.card.id, now);
+        return !(t && t.how !== "closed");
+      })
       .map(({ card, firstSeenAt }): ConsultationItem => {
         const { createdAt, ...rest } = card;
         return { ...rest, since: createdAt ?? firstSeenAt, stale };
       })
       .sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
+  }
+
+  private tombstone(id: string, how: ClosedHow, revision: number, now: number, overwrite = false): void {
+    const cur = this.closed.get(id);
+    // Keep the more specific record (answered here) over a later "left the list".
+    if (cur && !overwrite && cur.how !== "closed") return;
+    this.closed.delete(id);
+    this.closed.set(id, { how, at: now, revision });
+    this.prune(now);
+  }
+
+  private prune(now: number): void {
+    for (const [id, t] of this.closed) {
+      if (now - t.at >= TOMBSTONE_MS || this.closed.size > MAX_TOMBSTONES) this.closed.delete(id);
+      else break; // insertion order is time order
+    }
   }
 
   private bump(): boolean {

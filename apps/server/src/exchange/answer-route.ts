@@ -17,12 +17,28 @@
 import type { Hono, MiddlewareHandler } from "hono";
 import { CONSULTATION_ID_RE, type DecisionInput, decisionShapeError, LIMITS, OPTION_KEY_RE } from "./client";
 import { getExchange } from "./service";
+import type { ClosedHow } from "./store";
 
 export const ANSWER_ROUTE = "/api/v1/exchange/consultations/:id/answer";
 const MAX_BODY_BYTES = 8_192;
 const ALLOWED_KEYS = new Set(["choice", "guidance", "defer", "revision"]);
 
 const NOT_FOUND = { error: "NOT_FOUND", message: "API route not found" } as const;
+
+/** Exactly `application/json`, optionally with a UTF-8 charset parameter. */
+const JSON_CONTENT_TYPE_RE = /^application\/json\s*(;\s*charset\s*=\s*"?utf-8"?\s*)?$/i;
+
+/** Consultation ids with an answer on its way to Exchange (a double click, two tabs). */
+const inFlight = new Set<string>();
+
+function closedMessage(how: ClosedHow): { reason: string; message: string } {
+  if (how === "answered_here") return { reason: "already_answered", message: "Already answered from this AOC" };
+  if (how === "deferred_here") return { reason: "already_deferred", message: "Already deferred from this AOC" };
+  return {
+    reason: "closed",
+    message: "This question already closed in Exchange (answered elsewhere, expired or cancelled)",
+  };
+}
 
 export type AnswerBody = DecisionInput;
 
@@ -41,7 +57,7 @@ export function validateAnswerBody(raw: unknown): { ok: true; body: AnswerBody }
     choice = o.choice;
   }
   let defer = false;
-  if (o.defer !== undefined && o.defer !== null) {
+  if (o.defer !== undefined) {
     if (typeof o.defer !== "boolean") return { ok: false, message: "defer must be true or false" };
     defer = o.defer;
   }
@@ -80,7 +96,7 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
     if (!CONSULTATION_ID_RE.test(id)) {
       return c.json({ error: "NOT_FOUND", message: "No open consultation with that id" }, 404);
     }
-    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+    if (!JSON_CONTENT_TYPE_RE.test((c.req.header("content-type") ?? "").trim())) {
       return c.json({ error: "UNSUPPORTED_MEDIA_TYPE", message: "Send application/json" }, 415);
     }
     const text = await c.req.text();
@@ -99,6 +115,11 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
 
     const check = svc.store.check(id, Date.now());
     if (!check.ok) {
+      if (check.why === "closed") {
+        // A second or late answer: a visible conflict, never a silent "not found".
+        const { reason, message } = closedMessage(check.tombstone.how);
+        return c.json({ error: "CONFLICT", reason, message, closedAt: check.tombstone.at }, 409);
+      }
       if (check.why === "unknown") {
         return c.json({ error: "NOT_FOUND", message: "No open consultation with that id" }, 404);
       }
@@ -110,22 +131,47 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
         503,
       );
     }
+    // The revision first: an answer to an older version of the question is a conflict, even if
+    // the option it picked no longer exists.
+    if (body.revision !== check.card.revision) {
+      void svc.poller.pollNow();
+      return c.json(
+        {
+          error: "CONFLICT",
+          reason: "revision_changed",
+          message: "The question changed; review the updated card",
+        },
+        409,
+      );
+    }
     if (body.choice !== null && !check.card.options.some((o) => o.key === body.choice)) {
       return c.json({ error: "BAD_REQUEST", message: "choice must be one of the card's option keys" }, 400);
     }
+    if (inFlight.has(id)) {
+      return c.json(
+        { error: "CONFLICT", reason: "in_flight", message: "An answer to this question is already being sent" },
+        409,
+      );
+    }
 
-    const outcome = await svc.client.postDecision(id, body);
+    inFlight.add(id);
+    let outcome: Awaited<ReturnType<typeof svc.client.postDecision>>;
+    try {
+      outcome = await svc.client.postDecision(id, body);
+    } finally {
+      inFlight.delete(id);
+    }
     switch (outcome.kind) {
       case "stored":
-        svc.store.remove(id);
+        svc.store.close(id, body.defer ? "deferred_here" : "answered_here", Date.now());
         onChange();
         void svc.poller.pollNow();
         return c.json({ ok: true, outcome: body.defer ? "deferred" : "answered" });
       case "conflict":
         void svc.poller.pollNow();
-        return c.json({ error: "CONFLICT", message: outcome.reason }, 409);
+        return c.json({ error: "CONFLICT", reason: "exchange_conflict", message: outcome.reason }, 409);
       case "gone":
-        svc.store.remove(id);
+        svc.store.close(id, "closed", Date.now());
         onChange();
         void svc.poller.pollNow();
         return c.json({ error: "GONE", message: outcome.reason }, 410);

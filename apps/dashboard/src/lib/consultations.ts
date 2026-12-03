@@ -81,18 +81,32 @@ export type AnswerResult =
   /** Not delivered (Exchange unreachable, invalid, server error): the card stays open. */
   | { kind: "error"; message: string };
 
+/** "14:32", 24-hour like the wall's clock. */
+export function fmtHourMinute(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/**
+ * The AOC route's response -> what the card and the notice say. The server's messages are
+ * AOC-owned (it never relays Exchange's error text), so they are safe to show.
+ */
 export function classifyAnswerResponse(status: number, body: unknown): AnswerResult {
-  const message =
-    body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
-      ? ((body as { message: string }).message as string)
-      : `HTTP ${status}`;
-  if (status === 200) {
-    const deferred = Boolean(body && typeof body === "object" && (body as { outcome?: unknown }).outcome === "deferred");
-    return { kind: "answered", deferred };
-  }
+  const o = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const message = typeof o.message === "string" && o.message.trim() ? o.message.trim().slice(0, 200) : `HTTP ${status}`;
+  const reason = typeof o.reason === "string" ? o.reason : null;
+  const closedAt = typeof o.closedAt === "number" && Number.isFinite(o.closedAt) ? o.closedAt : null;
+  if (status === 200) return { kind: "answered", deferred: o.outcome === "deferred" };
   if (status === 401) return { kind: "unauthorized" };
-  if (status === 409) return { kind: "conflict", message: `Not accepted: ${message}. Refreshed from Exchange.` };
-  if (status === 410 || status === 404) return { kind: "gone", message };
+  if (status === 409) {
+    if (reason === "already_answered" || reason === "already_deferred" || reason === "closed") {
+      return { kind: "conflict", message: closedAt ? `${message} at ${fmtHourMinute(closedAt)}.` : `${message}.` };
+    }
+    if (reason === "revision_changed") return { kind: "conflict", message: `${message}.` };
+    return { kind: "conflict", message: `Not accepted: ${message}. Refreshed from Exchange.` };
+  }
+  if (status === 410) return { kind: "gone", message: `Not sent: ${message}.` };
+  if (status === 404) return { kind: "gone", message: "Not sent: this question is no longer open." };
   if (status === 503) return { kind: "error", message: "Exchange is unreachable; try again when it is back." };
   return { kind: "error", message: `Couldn't send: ${message}` };
 }

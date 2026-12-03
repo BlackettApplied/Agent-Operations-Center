@@ -112,8 +112,11 @@ describe("the one answer route", () => {
       defer: true,
     });
 
-    fake.requests.length = 0;
+    // A fresh AOC (no tombstone) for the second shape.
+    svc = createExchangeService({ baseUrl: fake.url, token: CONSULT_TOKEN, pollMs: 60_000 }, { onChange: () => {} });
+    setExchangeForTests(svc);
     await svc.poller.pollNow();
+    fake.requests.length = 0;
     res = await req("POST", ANSWER, { body: JSON.stringify({ defer: true, choice: null, guidance: "Ask me after lunch", revision: 1 }) });
     expect(res.status).toBe(200);
     expect(JSON.parse(nonPollRequests()[0]!.body)).toEqual({
@@ -144,6 +147,9 @@ describe("the one answer route", () => {
     ["extra field", answerBody({ url: "http://evil/" }), 400],
     ["extra path field", answerBody({ path: "/v1/admin" }), 400],
     ["missing revision", JSON.stringify({ choice: "a" }), 400],
+    ["defer null", answerBody({ defer: null }), 400],
+    ["defer as a string", JSON.stringify({ defer: "true", revision: 1 }), 400],
+    ["defer as a number", JSON.stringify({ defer: 1, revision: 1 }), 400],
     ["none of choice, guidance, defer", JSON.stringify({ revision: 1 }), 400],
     ["all empty", JSON.stringify({ choice: null, guidance: null, defer: false, revision: 1 }), 400],
     ["blank guidance alone", JSON.stringify({ guidance: "   ", defer: false, revision: 1 }), 400],
@@ -166,11 +172,27 @@ describe("the one answer route", () => {
     expect(nonPollRequests()).toHaveLength(0);
   });
 
-  test("rejects a non-JSON content type without forwarding", async () => {
-    const res = await req("POST", ANSWER, { body: answerBody(), headers: { "content-type": "text/plain" } });
+  test.each([
+    "text/plain",
+    "application/jsonx",
+    "application/json-patch+json",
+    "application/json; charset=latin1",
+    "application/json; boundary=x",
+    "application/x-www-form-urlencoded",
+    "multipart/form-data",
+  ])("rejects content type %s without forwarding", async (type) => {
+    const res = await req("POST", ANSWER, { body: answerBody(), headers: { "content-type": type } });
     expect(res.status).toBe(415);
     expect(nonPollRequests()).toHaveLength(0);
   });
+
+  test.each(["application/json", "application/json; charset=utf-8", "Application/JSON;charset=UTF-8"])(
+    "accepts content type %s",
+    async (type) => {
+      const res = await req("POST", ANSWER, { body: answerBody(), headers: { "content-type": type } });
+      expect(res.status).toBe(200);
+    },
+  );
 
   test("only answers consultations this server is showing", async () => {
     const res = await req("POST", "/api/v1/exchange/consultations/some-other-id/answer", { body: answerBody() });
@@ -192,28 +214,36 @@ describe("the one answer route", () => {
 });
 
 describe("outcomes from Exchange", () => {
-  test("409 (different answer or stale revision): a visible conflict, then a refresh", async () => {
+  test("409 from Exchange: a visible conflict with an AOC-owned message, then a refresh", async () => {
     fake.decision = () => ({ status: 409, body: { error: "consultation revision mismatch" } });
     const res = await req("POST", ANSWER, { body: answerBody() });
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: "CONFLICT", message: "consultation revision mismatch" });
+    expect(await res.json()).toEqual({
+      error: "CONFLICT",
+      reason: "exchange_conflict",
+      message: "Exchange already has a different answer, or the question changed",
+    });
     await Bun.sleep(50);
     expect(fake.requests.some((r) => r.method === "GET")).toBe(true);
   });
 
-  test("410: the card disappears", async () => {
+  test("409 stays 409 whatever its text says (statuses map by code only)", async () => {
+    for (const error of ["consultation is expired", "closed", "cancelled", "superseded"]) {
+      fake.decision = () => ({ status: 409, body: { error } });
+      const res = await req("POST", ANSWER, { body: answerBody() });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { message: string }).message).not.toContain(error);
+    }
+  });
+
+  test("410: the card disappears, and a later answer is a visible conflict", async () => {
     fake.decision = () => ({ status: 410, body: { error: "consultation expired" } });
     const res = await req("POST", ANSWER, { body: answerBody() });
     expect(res.status).toBe(410);
     expect(svc.store.items(Date.now())).toHaveLength(0);
-  });
-
-  test("409 for an expired consultation counts as gone", async () => {
-    fake.decision = () => ({ status: 409, body: { error: "consultation is expired" } });
-    fake.consultations = [];
-    const res = await req("POST", ANSWER, { body: answerBody() });
-    expect(res.status).toBe(410);
-    expect(svc.store.items(Date.now())).toHaveLength(0);
+    const again = await req("POST", ANSWER, { body: answerBody() });
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ reason: "closed" });
   });
 
   test("an undeliverable answer shows the error and the card stays open", async () => {
@@ -231,6 +261,96 @@ describe("outcomes from Exchange", () => {
     expect(res.status).toBe(503);
     expect(fake.requests).toHaveLength(0);
     expect(svc.store.items(Date.now())[0]!.stale).toBe(true);
+  });
+});
+
+describe("duplicate and stale answers are visible conflicts", () => {
+  /** A fake Exchange that really closes the consultation when it stores an answer. */
+  function closeOnAnswer() {
+    let stored: unknown = null;
+    fake.decision = (id, body) => {
+      if (stored === null) {
+        stored = body;
+        fake.consultations = fake.consultations.filter((c) => (c as { id: string }).id !== id);
+        return { status: 200, body: { state: "answered" } };
+      }
+      return { status: 409, body: { error: "already answered" } };
+    };
+  }
+
+  test("submitting twice: the second gets 409 'already answered from this AOC', never a 404", async () => {
+    closeOnAnswer();
+    const first = await req("POST", ANSWER, { body: answerBody() });
+    expect(first.status).toBe(200);
+    await svc.poller.pollNow(); // Exchange's open list no longer has it
+    expect(svc.store.items(Date.now())).toHaveLength(0);
+
+    const second = await req("POST", ANSWER, { body: answerBody({ choice: "b" }) });
+    expect(second.status).toBe(409);
+    const body = (await second.json()) as { reason: string; message: string; closedAt: number };
+    expect(body.reason).toBe("already_answered");
+    expect(body.message).toBe("Already answered from this AOC");
+    expect(typeof body.closedAt).toBe("number");
+    // Only the first answer was forwarded.
+    expect(nonPollRequests()).toHaveLength(1);
+  });
+
+  test("submitting twice before the next poll: still 409, still one forward", async () => {
+    closeOnAnswer();
+    const [a, b] = await Promise.all([
+      req("POST", ANSWER, { body: answerBody() }),
+      req("POST", ANSWER, { body: answerBody() }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(nonPollRequests()).toHaveLength(1);
+    const again = await req("POST", ANSWER, { body: answerBody() });
+    expect(again.status).toBe(409);
+    expect(nonPollRequests()).toHaveLength(1);
+  });
+
+  test("deferring twice says 'already deferred'", async () => {
+    closeOnAnswer();
+    expect((await req("POST", ANSWER, { body: JSON.stringify({ defer: true, revision: 1 }) })).status).toBe(200);
+    const second = await req("POST", ANSWER, { body: JSON.stringify({ defer: true, revision: 1 }) });
+    expect(second.status).toBe(409);
+    expect(await second.json()).toMatchObject({ reason: "already_deferred" });
+  });
+
+  test("answered elsewhere (it left the open list): 409 'already closed', nothing forwarded", async () => {
+    fake.consultations = [];
+    await svc.poller.pollNow();
+    fake.requests.length = 0;
+    const res = await req("POST", ANSWER, { body: answerBody() });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ reason: "closed" });
+    expect(nonPollRequests()).toHaveLength(0);
+  });
+
+  test("a stale revision whose option was removed: 409 'the question changed', not 400", async () => {
+    fake.consultations = [
+      wireConsultation({
+        revision: 2,
+        options: [{ key: "c", label: "buildbox", summary: "Has the checkout now" }],
+        recommendation: "c",
+      }),
+    ];
+    await svc.poller.pollNow();
+    fake.requests.length = 0;
+    const res = await req("POST", ANSWER, { body: answerBody({ choice: "b", revision: 1 }) });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "CONFLICT",
+      reason: "revision_changed",
+      message: "The question changed; review the updated card",
+    });
+    expect(nonPollRequests()).toHaveLength(0);
+  });
+
+  test("an unknown id that this AOC never showed is still 404", async () => {
+    const res = await req("POST", "/api/v1/exchange/consultations/11111111-2222-4333-8444-555555555555/answer", {
+      body: answerBody(),
+    });
+    expect(res.status).toBe(404);
   });
 });
 
@@ -265,6 +385,27 @@ describe("nothing else reaches Exchange", () => {
   test.each(cases)("%s %s is denied and sends nothing", async (method, path) => {
     const res = await req(method, path, method === "GET" || method === "DELETE" ? {} : { body: answerBody() });
     expect(res.status === 404 || res.status === 405 || res.status === 401).toBe(true);
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  // The exact answer route with ids that are not a consultation id: only a UUID-shaped id this
+  // server is showing may be forwarded.
+  test.each([
+    "..%2F",
+    "%2e%2e",
+    "..",
+    `..%2F${ID}`,
+    `${ID}%2Fdecision`,
+    `${ID}%2F..%2F..%2Fadmin`,
+    `%2e%2e%2F${ID}`,
+    "consult-0001",
+    "0b6c9a52",
+    `${ID}x`,
+    `${ID}%00`,
+    `${ID}%20`,
+  ])("POST …/%s/answer is denied and sends nothing", async (id) => {
+    const res = await req("POST", `/api/v1/exchange/consultations/${id}/answer`, { body: answerBody() });
+    expect([400, 404]).toContain(res.status);
     expect(fake.requests).toHaveLength(0);
   });
 

@@ -138,7 +138,10 @@ export function startFakeBackplane(): FakeBackplane {
         body,
       });
       if (req.method === "GET" && url.pathname === "/v1/exchange/consultations") {
-        if (fake.listStatus !== 200) return Response.json({ error: "down" }, { status: fake.listStatus });
+        if (fake.listStatus !== 200) {
+          // Like a careless upstream: the error body echoes the credential it was sent.
+          return Response.json({ error: `down; got ${req.headers.get("authorization")}` }, { status: fake.listStatus });
+        }
         return Response.json({ consultations: fake.consultations, cursor: "c-1" });
       }
       const m = /^\/v1\/exchange\/consultations\/([^/]+)\/decision$/.exec(url.pathname);
