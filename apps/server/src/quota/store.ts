@@ -3,10 +3,10 @@
  * `QuotaHistory` from the metrics route).
  *
  * Several machines can be signed in to one account, each with its own copy of the figure (Claude
- * Code caches it, and some machines ask live). Machine clocks are not trusted to say which is
- * newest: usage only grows within a week, so the highest figure for the account's current week
- * wins, and a figure for a later week (by the provider's reset time) starts over. History records
- * the winning figure at the server's time, so it does not depend on machine clocks either. Each
+ * Code caches it, and some machines ask live). The most recently observed figure wins (see
+ * `WINS`), a figure for a later week (by the provider's reset time) starts over, and a figure
+ * whose week is already over never replaces one held. History records the winning figure at the
+ * server's time, so it does not depend on machine clocks. Each
  * snapshot also says which account a machine is signed in to now, even before there is a figure
  * for it, so a row on the wall can show its own account's meter and an account switch shows up
  * at once without any setup.
@@ -49,21 +49,25 @@ type Row = Record<string, unknown>;
 const LATER_WEEK = sql`(EXCLUDED.resets_at > q.resets_at + ${SAME_WEEK})`;
 const EARLIER_WEEK = sql`(EXCLUDED.resets_at < q.resets_at - ${SAME_WEEK})`;
 /** The incoming figure replaces the held one: none held, the held week is over, a later week,
- *  a figure that knows its week replacing one that does not, or observed later in the same
- *  week. A figure for a week already over never replaces one held. (An incoming figure without
- *  a reset time counts as the held week.)
+ *  a figure that knows its week replacing one that does not, or observed later. A figure for a
+ *  week already over never replaces one held. (An incoming figure without a reset time counts
+ *  as the held week.)
  *
- *  Within a week the latest observation wins, not the highest: usage can drop mid-week (the
- *  owner reset an account's limit, and its reset time stayed the same), and machines report
- *  the same account from sources of different ages (a live answer, an hours-old cache), so an
- *  older figure must never replace a newer one in either direction. */
+ *  Otherwise the latest observation wins, not the highest: usage can drop mid-week (the owner
+ *  reset an account's limit, and its reset time stayed the same), and machines report the same
+ *  account from sources of different ages (a live answer, an hours-old cache), so an older
+ *  figure must never replace a newer one in either direction. A newer figure whose reset is
+ *  still ahead wins even when that reset is earlier than the held one: Antigravity moves a
+ *  pool's reset time by more than an hour within a week (it moved 75 min earlier as the
+ *  Gemini pool ran out), and a week already over is caught by the reset being past. */
 const WINS = sql`EXCLUDED.used_pct IS NOT NULL AND (
   q.used_pct IS NULL
   OR ((EXCLUDED.resets_at IS NULL OR EXCLUDED.resets_at > now()) AND (
     q.resets_at <= now()
     OR (q.resets_at IS NULL AND EXCLUDED.resets_at IS NOT NULL)
     OR ${LATER_WEEK} IS TRUE
-    OR (${EARLIER_WEEK} IS NOT TRUE AND (q.observed_at IS NULL OR EXCLUDED.observed_at > q.observed_at))
+    OR q.observed_at IS NULL
+    OR EXCLUDED.observed_at > q.observed_at
   ))
 )`;
 /** The same figure again: only the "as of" time moves on. */
