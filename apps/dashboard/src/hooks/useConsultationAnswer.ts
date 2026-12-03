@@ -1,22 +1,34 @@
 import type { ConsultationItem } from "@aoc/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type AnswerResult, answerUrl, classifyAnswerResponse } from "../lib/consultations";
+import { type AnswerInput, type AnswerResult, answerBody, answerUrl, classifyAnswerResponse } from "../lib/consultations";
 
 /** How long a conflict or error note stays on a card. */
 const NOTE_MS = 10_000;
+/** How long an answered or deferred card stays on the wall, marked resolved, after Exchange stored it. */
+const RESOLVED_MS = 4_000;
 
 export type AnswerPhase =
   | { phase: "sending" }
-  | { phase: "answered" }
+  | { phase: "answered"; deferred: boolean }
   | { phase: "conflict"; message: string; revision: number }
   | { phase: "error"; message: string };
+
+export interface ResolvedCard {
+  card: ConsultationItem;
+  deferred: boolean;
+}
 
 export interface ConsultationAnswers {
   /** Per card id: what happened to the owner's last answer. */
   state: ReadonlyMap<string, AnswerPhase>;
   /** Cards Exchange said are gone (or already answered); hidden until the wall drops them. */
   hidden: ReadonlySet<string>;
-  answer: (card: ConsultationItem, optionKey: string, guidance: string) => void;
+  /**
+   * Cards Exchange just stored an answer or deferral for. The server drops them from the wall at
+   * once; the dashboard keeps a copy for a few seconds, shown as resolved, so the owner sees it land.
+   */
+  resolved: ReadonlyMap<string, ResolvedCard>;
+  answer: (card: ConsultationItem, input: AnswerInput) => void;
 }
 
 /**
@@ -36,6 +48,7 @@ export function useConsultationAnswer({
 }): ConsultationAnswers {
   const [state, setState] = useState<ReadonlyMap<string, AnswerPhase>>(() => new Map());
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const [resolved, setResolved] = useState<ReadonlyMap<string, ResolvedCard>>(() => new Map());
   const alive = useRef(true);
   const timers = useRef(new Set<number>());
 
@@ -68,7 +81,7 @@ export function useConsultationAnswer({
       return keep.length === prev.size ? prev : new Set(keep);
     });
     setState((prev) => {
-      const gone = [...prev.keys()].filter((id) => !ids.has(id));
+      const gone = [...prev.keys()].filter((id) => !ids.has(id) && prev.get(id)?.phase !== "answered");
       if (gone.length === 0) return prev;
       const next = new Map(prev);
       for (const id of gone) next.delete(id);
@@ -85,11 +98,33 @@ export function useConsultationAnswer({
     timers.current.add(t);
   }, []);
 
+  const clearIf = useCallback(
+    (id: string, phase: AnswerPhase["phase"]) =>
+      setState((prev) => {
+        if (prev.get(id)?.phase !== phase) return prev;
+        const next = new Map(prev);
+        next.delete(id);
+        return next;
+      }),
+    [],
+  );
+
   const apply = useCallback(
     (card: ConsultationItem, result: AnswerResult) => {
       switch (result.kind) {
         case "answered":
-          setPhase(card.id, { phase: "answered" });
+          setPhase(card.id, { phase: "answered", deferred: result.deferred });
+          setResolved((prev) => new Map(prev).set(card.id, { card, deferred: result.deferred }));
+          setHidden((prev) => new Set(prev).add(card.id));
+          later(() => {
+            setResolved((prev) => {
+              if (!prev.has(card.id)) return prev;
+              const next = new Map(prev);
+              next.delete(card.id);
+              return next;
+            });
+            clearIf(card.id, "answered");
+          }, RESOLVED_MS);
           return;
         case "gone":
           setHidden((prev) => new Set(prev).add(card.id));
@@ -101,53 +136,41 @@ export function useConsultationAnswer({
           return;
         case "conflict":
           setPhase(card.id, { phase: "conflict", message: result.message, revision: card.revision });
-          later(() => setState((prev) => {
-            const cur = prev.get(card.id);
-            if (cur?.phase !== "conflict") return prev;
-            const next = new Map(prev);
-            next.delete(card.id);
-            return next;
-          }), NOTE_MS);
+          later(() => clearIf(card.id, "conflict"), NOTE_MS);
           return;
         case "error":
           setPhase(card.id, { phase: "error", message: result.message });
-          later(() => setState((prev) => {
-            const cur = prev.get(card.id);
-            if (cur?.phase !== "error") return prev;
-            const next = new Map(prev);
-            next.delete(card.id);
-            return next;
-          }), NOTE_MS);
+          later(() => clearIf(card.id, "error"), NOTE_MS);
           return;
       }
     },
-    [later, onUnauthorized, setPhase],
+    [clearIf, later, onUnauthorized, setPhase],
   );
 
   const answer = useCallback(
-    (card: ConsultationItem, optionKey: string, guidance: string) => {
+    (card: ConsultationItem, input: AnswerInput) => {
       if (state.get(card.id)?.phase === "sending") return;
+      const body = answerBody(input, card.revision);
+      if (!body) return;
       setPhase(card.id, { phase: "sending" });
       if (fixtureMode) {
-        later(() => apply(card, { kind: "answered" }), 400);
-        later(() => setHidden((prev) => new Set(prev).add(card.id)), 1_600);
+        later(() => apply(card, { kind: "answered", deferred: body.defer }), 400);
         return;
       }
-      const trimmed = guidance.trim();
       void fetch(answerUrl(card.id), {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ optionKey, guidance: trimmed ? trimmed : null, revision: card.revision }),
+        body: JSON.stringify(body),
       })
         .then(async (res) => {
-          const body = await res.json().catch(() => null);
-          apply(card, classifyAnswerResponse(res.status, body));
+          const json = await res.json().catch(() => null);
+          apply(card, classifyAnswerResponse(res.status, json));
         })
         .catch(() => apply(card, { kind: "error", message: "Couldn't reach the AOC server" }));
     },
     [apply, fixtureMode, later, setPhase, state],
   );
 
-  return { state, hidden, answer };
+  return { state, hidden, resolved, answer };
 }

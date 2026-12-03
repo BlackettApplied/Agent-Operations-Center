@@ -5705,6 +5705,7 @@
 
 .consult .c-opt:focus-visible,
 .consult .c-send:focus-visible,
+.consult .c-defer:focus-visible,
 .consult textarea:focus-visible {
   outline: 2px solid var(--amber);
   outline-offset: 2px;
@@ -5771,7 +5772,19 @@
   font-weight: 650;
 }
 
+.consult .c-defer {
+  min-height: 4.4rem;
+  padding: 0.7rem 1.4rem;
+  border: 1px solid var(--ink-4);
+  border-radius: 0.7rem;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+
 .consult .c-send:disabled,
+.consult .c-defer:disabled,
 .consult .c-opt:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -5808,6 +5821,11 @@
 
 .consult.answered .c-note {
   color: var(--amber);
+}
+
+/* Resolved (answered or deferred): shown briefly, then it leaves Needs you. */
+.row.ny.consult.answered {
+  opacity: 0.75;
 }
 
 /* Top bar: Exchange is configured but unreachable. */
@@ -5855,7 +5873,8 @@
   }
 
   .consult .c-opt,
-  .consult .c-send {
+  .consult .c-send,
+  .consult .c-defer {
     width: 100%;
   }
 

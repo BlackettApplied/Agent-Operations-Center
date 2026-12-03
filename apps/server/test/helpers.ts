@@ -157,13 +157,14 @@ export function startFakeBackplane(): FakeBackplane {
 export function wireConsultation(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f",
+    request_id: "r1",
     display_id: "BP-81",
     kind: "resource_selection",
     state: "open",
     question: "Which Windows machine should handle this investigation?",
     reason: "Both have the checkout; one is behind and the other is busy.",
     options: [
-      { key: "a", label: "build1", detail: "Current revision; machine under heavy load", workspace_ref: "ws-build1" },
+      { key: "a", label: "build1", summary: "Current revision; machine under heavy load", workspace_ref: "ws-build1" },
       { key: "b", label: "workstation", summary: "Idle; 14 commits behind", workspace_ref: "ws-workstation" },
     ],
     recommendation: "a",

@@ -2042,13 +2042,14 @@ export function fixtureConsultations(now: number, stale = false): ConsultationIt
   return [
     {
       id: "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f",
+      requestId: "r-81",
       displayId: "BP-81",
       kind: "resource_selection",
       question: "Which Windows machine should handle this investigation?",
       reason: "Both Windows machines have the checkout. workstation is behind by 14 commits and build1 is under heavy load.",
       options: [
-        { key: "a", label: "build1", detail: "Current revision; machine under heavy load" },
-        { key: "b", label: "workstation", detail: "Idle; 14 commits behind" },
+        { key: "a", label: "build1", summary: "Current revision; machine under heavy load" },
+        { key: "b", label: "workstation", summary: "Idle; 14 commits behind" },
       ],
       recommendation: "a",
       recommendationReason: "The read-only session is light and needs current source.",
@@ -2066,13 +2067,14 @@ export function fixtureConsultations(now: number, stale = false): ConsultationIt
     },
     {
       id: "5d2f0a17-91c3-4b8e-a0e4-6c7b8d9e0f12",
+      requestId: "r-84",
       displayId: "BP-84",
       kind: "resource_selection",
       question: "No machine has the asset pipeline checkout. Wait for one, or skip this request?",
       reason: "The request needs the asset-pipeline repository and no workspace offers it.",
       options: [
-        { key: "wait", label: "Wait for a machine", detail: null },
-        { key: "skip", label: "Skip it", detail: null },
+        { key: "wait", label: "Wait for a machine", summary: null },
+        { key: "skip", label: "Skip it", summary: null },
       ],
       recommendation: null,
       recommendationReason: null,

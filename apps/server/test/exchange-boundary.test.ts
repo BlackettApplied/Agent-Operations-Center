@@ -22,7 +22,7 @@ function req(method: string, path: string, init: { body?: string; cookie?: boole
 }
 
 const answerBody = (over: Record<string, unknown> = {}) =>
-  JSON.stringify({ optionKey: "a", guidance: "Use build1; keep it read-only.", revision: 1, ...over });
+  JSON.stringify({ choice: "a", guidance: "Use build1; keep it read-only.", revision: 1, ...over });
 
 /** Everything the fake Backplane received other than consultation list polls. */
 const nonPollRequests = () =>
@@ -63,10 +63,12 @@ describe("the one answer route", () => {
     expect(posts[0]!.path).toBe(`/v1/exchange/consultations/${ID}/decision`);
     expect(posts[0]!.search).toBe("");
     expect(posts[0]!.authorization).toBe(`Bearer ${CONSULT_TOKEN}`);
+    // The spec 02 §5.2 decision body, all four fields.
     expect(JSON.parse(posts[0]!.body)).toEqual({
-      option_key: "a",
+      expected_revision: 1,
+      choice: "a",
       guidance: "Use build1; keep it read-only.",
-      consultation_revision: 1,
+      defer: false,
     });
     // The answered card leaves the wall at once and the server re-polls.
     expect(svc.store.items(Date.now())).toHaveLength(0);
@@ -74,10 +76,52 @@ describe("the one answer route", () => {
     expect(fake.requests.filter((r) => r.method === "GET")).toHaveLength(1);
   });
 
-  test("guidance is optional and blank guidance is not sent", async () => {
-    const res = await req("POST", ANSWER, { body: JSON.stringify({ optionKey: "b", guidance: "   ", revision: 1 }) });
+  test("guidance is optional; blank guidance is sent as null", async () => {
+    const res = await req("POST", ANSWER, { body: JSON.stringify({ choice: "b", guidance: "   ", revision: 1 }) });
     expect(res.status).toBe(200);
-    expect(JSON.parse(nonPollRequests()[0]!.body)).toEqual({ option_key: "b", consultation_revision: 1 });
+    expect(JSON.parse(nonPollRequests()[0]!.body)).toEqual({
+      expected_revision: 1,
+      choice: "b",
+      guidance: null,
+      defer: false,
+    });
+  });
+
+  test("guidance may stand alone (no option picked)", async () => {
+    const res = await req("POST", ANSWER, {
+      body: JSON.stringify({ guidance: "Neither: wait for the workstation pull to finish.", revision: 1 }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, outcome: "answered" });
+    expect(JSON.parse(nonPollRequests()[0]!.body)).toEqual({
+      expected_revision: 1,
+      choice: null,
+      guidance: "Neither: wait for the workstation pull to finish.",
+      defer: false,
+    });
+  });
+
+  test("defer, with or without guidance, forwards defer: true and no choice", async () => {
+    let res = await req("POST", ANSWER, { body: JSON.stringify({ defer: true, revision: 1 }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, outcome: "deferred" });
+    expect(JSON.parse(nonPollRequests()[0]!.body)).toEqual({
+      expected_revision: 1,
+      choice: null,
+      guidance: null,
+      defer: true,
+    });
+
+    fake.requests.length = 0;
+    await svc.poller.pollNow();
+    res = await req("POST", ANSWER, { body: JSON.stringify({ defer: true, choice: null, guidance: "Ask me after lunch", revision: 1 }) });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(nonPollRequests()[0]!.body)).toEqual({
+      expected_revision: 1,
+      choice: null,
+      guidance: "Ask me after lunch",
+      defer: true,
+    });
   });
 
   test("needs the owner session", async () => {
@@ -99,16 +143,23 @@ describe("the one answer route", () => {
   test.each([
     ["extra field", answerBody({ url: "http://evil/" }), 400],
     ["extra path field", answerBody({ path: "/v1/admin" }), 400],
-    ["missing revision", JSON.stringify({ optionKey: "a" }), 400],
+    ["missing revision", JSON.stringify({ choice: "a" }), 400],
+    ["none of choice, guidance, defer", JSON.stringify({ revision: 1 }), 400],
+    ["all empty", JSON.stringify({ choice: null, guidance: null, defer: false, revision: 1 }), 400],
+    ["blank guidance alone", JSON.stringify({ guidance: "   ", defer: false, revision: 1 }), 400],
+    ["defer with a choice", answerBody({ defer: true }), 400],
+    ["defer not boolean", answerBody({ choice: null, defer: "yes" }), 400],
+    ["choice not text", answerBody({ choice: 1 }), 400],
+    ["old optionKey field", JSON.stringify({ optionKey: "a", revision: 1 }), 400],
     ["negative revision", answerBody({ revision: -1 }), 400],
     ["string revision", answerBody({ revision: "1" }), 400],
-    ["option not on the card", answerBody({ optionKey: "z" }), 400],
-    ["option key with a slash", answerBody({ optionKey: "a/../b" }), 400],
+    ["option not on the card", answerBody({ choice: "z" }), 400],
+    ["option key with a slash", answerBody({ choice: "a/../b" }), 400],
     ["guidance not text", answerBody({ guidance: 7 }), 400],
     ["guidance too long", answerBody({ guidance: "x".repeat(1_001) }), 400],
     ["array body", "[]", 400],
-    ["not JSON", "optionKey=a", 400],
-    ["oversized body", JSON.stringify({ optionKey: "a", revision: 1, guidance: "x".repeat(9_000) }), 413],
+    ["not JSON", "choice=a", 400],
+    ["oversized body", JSON.stringify({ choice: "a", revision: 1, guidance: "x".repeat(9_000) }), 413],
   ])("rejects %s without forwarding", async (_name, body, status) => {
     const res = await req("POST", ANSWER, { body });
     expect(res.status).toBe(status);

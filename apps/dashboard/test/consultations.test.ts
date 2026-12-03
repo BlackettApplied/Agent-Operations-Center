@@ -6,6 +6,7 @@ import { newChimeIds, rememberConsultations } from "../src/hooks/useNeedsYouChim
 import {
   answerUrl,
   candidateSummary,
+  answerBody,
   classifyAnswerResponse,
   consultationKey,
   exchangeUnreachable,
@@ -52,9 +53,14 @@ describe("answer responses", () => {
     [401, {}, "unauthorized"],
     [503, {}, "error"],
     [502, { message: "Exchange answered HTTP 500" }, "error"],
-    [400, { message: "optionKey must be one of the card's option keys" }, "error"],
+    [400, { message: "choice must be one of the card's option keys" }, "error"],
   ])("%i -> %s", (status, body, kind) => {
     expect(classifyAnswerResponse(status, body).kind).toBe(kind as never);
+  });
+
+  test("a stored deferral reads as deferred", () => {
+    expect(classifyAnswerResponse(200, { ok: true, outcome: "deferred" })).toEqual({ kind: "answered", deferred: true });
+    expect(classifyAnswerResponse(200, { ok: true, outcome: "answered" })).toEqual({ kind: "answered", deferred: false });
   });
 
   test("a conflict says so and that the card refreshed", () => {
@@ -65,6 +71,41 @@ describe("answer responses", () => {
   test("the answer goes to the one fixed route", () => {
     expect(answerUrl("abc-1")).toBe("/api/v1/exchange/consultations/abc-1/answer");
     expect(answerUrl("a/b")).toBe("/api/v1/exchange/consultations/a%2Fb/answer");
+  });
+});
+
+describe("answer body (spec 02 §5.2)", () => {
+  test("a pick, with or without guidance", () => {
+    expect(answerBody({ choice: "a", guidance: "", defer: false }, 3)).toEqual({ choice: "a", guidance: null, defer: false, revision: 3 });
+    expect(answerBody({ choice: "a", guidance: " keep it read-only ", defer: false }, 3)).toEqual({
+      choice: "a",
+      guidance: "keep it read-only",
+      defer: false,
+      revision: 3,
+    });
+  });
+
+  test("guidance alone", () => {
+    expect(answerBody({ choice: null, guidance: "wait for workstation", defer: false }, 1)).toEqual({
+      choice: null,
+      guidance: "wait for workstation",
+      defer: false,
+      revision: 1,
+    });
+  });
+
+  test("defer drops any pick and keeps guidance", () => {
+    expect(answerBody({ choice: "a", guidance: "", defer: true }, 1)).toEqual({ choice: null, guidance: null, defer: true, revision: 1 });
+    expect(answerBody({ choice: null, guidance: "after lunch", defer: true }, 1)).toEqual({
+      choice: null,
+      guidance: "after lunch",
+      defer: true,
+      revision: 1,
+    });
+  });
+
+  test("nothing to send when all three are empty", () => {
+    expect(answerBody({ choice: null, guidance: "   ", defer: false }, 1)).toBeNull();
   });
 });
 

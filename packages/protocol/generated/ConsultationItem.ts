@@ -12,6 +12,10 @@ export type ConsultationItem = {
  */
 id: string, 
 /**
+ * Exchange request id the consultation belongs to.
+ */
+requestId: string | null, 
+/**
  * Human id of the request, e.g. `BP-81`.
  */
 displayId: string | null, 

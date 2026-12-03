@@ -3,6 +3,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import {
   classifyDecision,
   createExchangeClient,
+  decisionShapeError,
   LIMITS,
   normalizeConsultation,
   normalizeConsultationList,
@@ -14,6 +15,7 @@ describe("normalization", () => {
   test("a full Backplane card", () => {
     const c = normalizeConsultation(wireConsultation())!;
     expect(c).toMatchObject({
+      requestId: "r1",
       displayId: "BP-81",
       kind: "resource_selection",
       question: "Which Windows machine should handle this investigation?",
@@ -24,8 +26,8 @@ describe("normalization", () => {
       revision: 1,
     });
     expect(c.options).toEqual([
-      { key: "a", label: "build1", detail: "Current revision; machine under heavy load" },
-      { key: "b", label: "workstation", detail: "Idle; 14 commits behind" },
+      { key: "a", label: "build1", summary: "Current revision; machine under heavy load" },
+      { key: "b", label: "workstation", summary: "Idle; 14 commits behind" },
     ]);
     expect(c.candidates).toEqual([
       { label: "build1", optionKey: "a", freshness: "current", behindBy: 0, revision: "abc1234", cpuPct: 85, sessionCount: 3, activity: "busy" },
@@ -61,7 +63,12 @@ describe("normalization", () => {
     ["a fractional revision", { revision: 1.5 }],
     ["no expiry", { expires_at: undefined }],
     ["no options", { options: [] }],
-    ["a closed state", { state: "answered" }],
+    ["state answered", { state: "answered" }],
+    ["state deferred", { state: "deferred" }],
+    ["state expired", { state: "expired" }],
+    ["state superseded", { state: "superseded" }],
+    ["state cancelled", { state: "cancelled" }],
+    ["an unknown state", { state: "paused" }],
   ])("skips a card with %s", (_n, over) => {
     expect(normalizeConsultation(wireConsultation(over))).toBeNull();
   });
@@ -111,6 +118,34 @@ describe("decision outcomes", () => {
     [503, null, "error"],
   ])("%i %j -> %s", (status, body, kind) => {
     expect(classifyDecision(status, body).kind).toBe(kind as never);
+  });
+});
+
+describe("decision shape (spec 02 §5.2)", () => {
+  const base = { choice: null, guidance: null, defer: false, revision: 1 };
+  test.each([
+    ["a choice", { choice: "a" }, null],
+    ["a choice with guidance", { choice: "a", guidance: "g" }, null],
+    ["guidance alone", { guidance: "g" }, null],
+    ["defer alone", { defer: true }, null],
+    ["defer with guidance", { defer: true, guidance: "g" }, null],
+    ["none of the three", {}, "an answer needs a choice, guidance, or defer"],
+    ["defer with a choice", { defer: true, choice: "a" }, "defer excludes a choice"],
+    ["a malformed choice", { choice: "a/b" }, "choice must be one of the card's option keys"],
+    ["a negative revision", { choice: "a", revision: -1 }, "revision must be the card's revision"],
+  ])("%s", (_n, over, error) => {
+    expect(decisionShapeError({ ...base, ...over })).toBe(error);
+  });
+
+  test("the client refuses a bad shape without sending it", async () => {
+    let calls = 0;
+    const c = createExchangeClient({ baseUrl: "http://unused:1", token: "t", pollMs: 5_000 }, async () => {
+      calls += 1;
+      return new Response("{}");
+    });
+    expect((await c.postDecision("abc", base)).kind).toBe("rejected");
+    expect((await c.postDecision("abc", { ...base, defer: true, choice: "a" })).kind).toBe("rejected");
+    expect(calls).toBe(0);
   });
 });
 
@@ -173,7 +208,7 @@ describe("HTTP", () => {
     fake.requests.length = 0;
     const c = createExchangeClient({ baseUrl: `http://127.0.0.1:${redirecting.port}`, token: "tok", pollMs: 5_000 });
     await expect(c.listOpenConsultations()).rejects.toThrow("HTTP 302");
-    expect((await c.postDecision("abc", { optionKey: "a", guidance: null, revision: 1 })).kind).toBe("error");
+    expect((await c.postDecision("abc", { choice: "a", guidance: null, defer: false, revision: 1 })).kind).toBe("error");
     expect(fake.requests).toHaveLength(0);
     redirecting.stop(true);
   });
@@ -192,7 +227,7 @@ describe("HTTP", () => {
   test("an unreachable Exchange is an error outcome, not a throw", async () => {
     const c = createExchangeClient({ baseUrl: "http://127.0.0.1:9", token: "tok", pollMs: 5_000 });
     await expect(c.listOpenConsultations()).rejects.toThrow("unreachable");
-    expect(await c.postDecision("abc", { optionKey: "a", guidance: null, revision: 1 })).toEqual({
+    expect(await c.postDecision("abc", { choice: "a", guidance: null, defer: false, revision: 1 })).toEqual({
       kind: "error",
       reason: "Exchange unreachable",
     });

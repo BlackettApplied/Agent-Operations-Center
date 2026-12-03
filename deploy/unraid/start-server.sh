@@ -41,6 +41,16 @@ fi
 case "${CONTAINER_NAME}" in aoc-*) ;; *) echo "[aoc-server] refusing to manage container '${CONTAINER_NAME}': AOC only touches names starting with aoc-" >&2; exit 1 ;; esac
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
+# TODO(M6.5, owner decides on the AOC deploy): Backplane Exchange integration is off until
+# these are passed to the container. Not wired yet on purpose. When the owner says go, add to
+# the `docker run` below (secrets live in ${SECRETS_DIR}, mounted at /run/secrets):
+#   -e AOC_EXCHANGE_URL=http://<backplane tailnet host>:<port>                (consultations on)
+#   -e AOC_EXCHANGE_CONSULT_TOKEN_FILE=/run/secrets/exchange_consult_token   (minted by Backplane)
+#   -e AOC_SERVICE_TOKEN_FILE=/run/secrets/service_token                     (GET /api/v1/observations;
+#                                                                              >= 32 chars, also given
+#                                                                              to Backplane's [aoc])
+# Optional: -e AOC_EXCHANGE_POLL_MS=5000. See plans/milestones/M6.5-exchange-consult-report.md.
+
 PUBLISH=(-p "${BIND_IP}:${PORT}:3001")
 if [[ -n "${LAN_IP}" ]]; then
   PUBLISH+=(-p "${LAN_IP}:${PORT}:3001")

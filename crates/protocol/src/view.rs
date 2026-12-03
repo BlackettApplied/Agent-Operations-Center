@@ -59,6 +59,8 @@ pub struct WallSnapshot {
 pub struct ConsultationItem {
     /// Exchange consultation id (the answer route's `:id`).
     pub id: String,
+    /// Exchange request id the consultation belongs to.
+    pub request_id: Option<String>,
     /// Human id of the request, e.g. `BP-81`.
     pub display_id: Option<String>,
     /// e.g. `resource_selection`.
@@ -93,7 +95,8 @@ pub struct ConsultationItem {
 pub struct ConsultationOption {
     pub key: String,
     pub label: String,
-    pub detail: Option<String>,
+    /// One line on what picking it means (spec 02 §5.2 `summary`).
+    pub summary: Option<String>,
 }
 
 /// One candidate workspace and the evidence the router used about it.
@@ -623,6 +626,7 @@ mod tests {
     fn consultation_round_trips_in_camel_case() {
         let item = ConsultationItem {
             id: "c1".to_string(),
+            request_id: Some("r1".to_string()),
             display_id: Some("BP-81".to_string()),
             kind: Some("resource_selection".to_string()),
             question: "Which machine?".to_string(),
@@ -630,7 +634,7 @@ mod tests {
             options: vec![ConsultationOption {
                 key: "a".to_string(),
                 label: "build1".to_string(),
-                detail: None,
+                summary: None,
             }],
             recommendation: Some("a".to_string()),
             recommendation_reason: None,

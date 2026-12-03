@@ -2,9 +2,10 @@
  * The typed Backplane Exchange client (M6.5). The ONLY file that knows Exchange's wire shapes:
  * if a field name drifts, fix it here.
  *
- * It can do exactly two things, both with the consult credential:
+ * It can do exactly two things, both with the consult credential (Exchange spec 02 §5.2):
  *   GET  {base}/v1/exchange/consultations?state=open
- *   POST {base}/v1/exchange/consultations/{id}/decision   {option_key, guidance?, consultation_revision}
+ *   POST {base}/v1/exchange/consultations/{id}/decision
+ *        {expected_revision, choice: key | null, guidance: text | null, defer: bool}
  *
  * There is no generic request method: the AOC is not a proxy (Exchange spec 02 §4).
  * Every request has a timeout, follows no redirects and reads a bounded body.
@@ -26,7 +27,7 @@ export const LIMITS = {
   question: 500,
   reason: 1_000,
   label: 80,
-  detail: 300,
+  summary: 300,
   title: 200,
   short: 64,
   guidance: 1_000,
@@ -49,9 +50,11 @@ export type DecisionOutcome =
   /** Not delivered: network, timeout, 5xx, credential refused, unexpected status. */
   | { kind: "error"; reason: string };
 
+/** One answer (spec 02 §5.2): a choice, guidance, or a deferral; guidance may stand alone. */
 export interface DecisionInput {
-  optionKey: string;
+  choice: string | null;
   guidance: string | null;
+  defer: boolean;
   revision: number;
 }
 
@@ -129,7 +132,7 @@ function normalizeOption(raw: unknown): (ConsultationOption & { workspaceRef: st
   return {
     key,
     label,
-    detail: firstStr(raw, ["detail", "summary", "description"], LIMITS.detail),
+    summary: firstStr(raw, ["summary", "detail", "description"], LIMITS.summary),
     workspaceRef: typeof raw.workspace_ref === "string" ? raw.workspace_ref : null,
   };
 }
@@ -217,7 +220,10 @@ export function normalizeConsultation(raw: unknown): ExchangeConsultation | null
   if (!id || !question || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 || expiresAt === null) {
     return null;
   }
-  const state = typeof raw.state === "string" ? raw.state : "open";
+  // Spec 02 §5.1 states: open | answered | deferred | expired | superseded | cancelled. Only an
+  // open card is answerable; any other state leaves Needs you (a missing state reads as open,
+  // since the list is requested with state=open).
+  const state = raw.state === undefined || raw.state === null ? "open" : raw.state;
   if (state !== "open") return null;
 
   const seen = new Set<string>();
@@ -246,11 +252,12 @@ export function normalizeConsultation(raw: unknown): ExchangeConsultation | null
 
   return {
     id,
+    requestId: firstStr(raw, ["request_id"], LIMITS.id) ?? firstStr(req, ["id"], LIMITS.id),
     displayId: firstStr(raw, ["display_id"], LIMITS.short) ?? firstStr(req, ["display_id"], LIMITS.short),
     kind: firstStr(raw, ["kind"], LIMITS.short),
     question,
     reason: firstStr(raw, ["reason"], LIMITS.reason),
-    options: options.map(({ key, label, detail }) => ({ key, label, detail })),
+    options: options.map(({ key, label, summary }) => ({ key, label, summary })),
     recommendation,
     recommendationReason: firstStr(raw, ["recommendation_reason"], LIMITS.reason),
     requestTitle: firstStr(raw, ["request_title"], LIMITS.title) ?? firstStr(req, ["title"], LIMITS.title),
@@ -299,6 +306,24 @@ export function classifyDecision(status: number, body: unknown): DecisionOutcome
   if (status === 400 || status === 422) return { kind: "rejected", reason };
   if (status === 401 || status === 403) return { kind: "error", reason: "Exchange refused the AOC's consult credential" };
   return { kind: "error", reason: `Exchange answered ${reason}` };
+}
+
+/**
+ * The §5.2 shape rules, shared by the answer route and the client: `choice` is an option-key
+ * string or null, `defer: true` excludes a choice, and an answer needs at least one of choice,
+ * guidance or defer. (Whether `choice` is one of the card's keys is checked against the card.)
+ */
+export function decisionShapeError(input: DecisionInput): string | null {
+  if (input.choice !== null && !OPTION_KEY_RE.test(input.choice)) return "choice must be one of the card's option keys";
+  if (input.defer && input.choice !== null) return "defer excludes a choice";
+  if (input.choice === null && input.guidance === null && !input.defer) {
+    return "an answer needs a choice, guidance, or defer";
+  }
+  if (input.guidance !== null && input.guidance.length > LIMITS.guidance) {
+    return `guidance is limited to ${LIMITS.guidance} characters`;
+  }
+  if (!Number.isSafeInteger(input.revision) || input.revision < 0) return "revision must be the card's revision";
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -371,11 +396,15 @@ export function createExchangeClient(config: ExchangeConfig, fetchFn: FetchFn = 
 
     async postDecision(consultationId, input) {
       if (!CONSULTATION_ID_RE.test(consultationId)) return { kind: "rejected", reason: "invalid consultation id" };
-      const body: Record<string, unknown> = {
-        option_key: input.optionKey,
-        consultation_revision: input.revision,
+      const shape = decisionShapeError(input);
+      if (shape) return { kind: "rejected", reason: shape };
+      // All four fields, always: the shape is fixed (spec 02 §5.2).
+      const body = {
+        expected_revision: input.revision,
+        choice: input.choice,
+        guidance: input.guidance,
+        defer: input.defer,
       };
-      if (input.guidance !== null) body.guidance = input.guidance;
       let res: Response;
       try {
         res = await send(`/v1/exchange/consultations/${encodeURIComponent(consultationId)}/decision`, {

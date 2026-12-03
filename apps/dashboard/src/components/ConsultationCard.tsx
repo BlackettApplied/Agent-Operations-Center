@@ -1,15 +1,17 @@
 import type { ConsultationItem } from "@aoc/protocol";
 import { useState } from "react";
 import type { AnswerPhase } from "../hooks/useConsultationAnswer";
-import { candidateSummary, fmtCountdown, GUIDANCE_MAX } from "../lib/consultations";
+import { type AnswerInput, candidateSummary, fmtCountdown, GUIDANCE_MAX } from "../lib/consultations";
 import { fmtAge } from "../lib/format";
 import { InputIcon, StreamOffIcon } from "./Icons";
 
 /**
  * A Backplane Exchange consultation in Needs you (M6.5; Exchange spec 02 §4.1): the router's
  * question, why it asks, the candidates with what it observed about them, its recommendation,
- * the options, optional guidance, and one answer button. Answerable without leaving the wall.
- * Stale (Exchange unreachable): shown dimmed, not answerable.
+ * the options, optional guidance, an answer button and Defer. Answerable without leaving the wall.
+ * Per spec 02 §5.2 the owner may pick an option, write guidance alone, or defer (guidance may
+ * go with a deferral; a deferral carries no pick). Stale (Exchange unreachable): shown dimmed,
+ * not answerable. Resolved: Exchange stored the answer; shown briefly, then it leaves.
  */
 export function ConsultationCard({
   card,
@@ -20,7 +22,7 @@ export function ConsultationCard({
   card: ConsultationItem;
   boardNow: number;
   phase: AnswerPhase | undefined;
-  onAnswer: (card: ConsultationItem, optionKey: string, guidance: string) => void;
+  onAnswer: (card: ConsultationItem, input: AnswerInput) => void;
 }) {
   const [choice, setChoice] = useState<string | null>(null);
   const [guidance, setGuidance] = useState("");
@@ -30,12 +32,15 @@ export function ConsultationCard({
   const answered = phase?.phase === "answered";
   const locked = card.stale || sending || answered;
   const chosen = card.options.find((o) => o.key === choice) ?? null;
+  const hasGuidance = guidance.trim().length > 0;
+  const deferred = answered && phase.deferred;
   const recommended = card.options.find((o) => o.key === card.recommendation) ?? null;
   const headId = `consult-${card.id}-q`;
 
   return (
     <article
       className={`row ny consult${card.stale ? " stale" : ""}${answered ? " answered" : ""}`}
+      data-state={answered ? (deferred ? "deferred" : "answered") : "open"}
       aria-labelledby={headId}
     >
       <span className={`g${card.stale ? "" : " pulse"}`}>
@@ -101,12 +106,12 @@ export function ConsultationCard({
               aria-checked={choice === o.key}
               className={`c-opt${choice === o.key ? " on" : ""}${o.key === card.recommendation ? " rec" : ""}`}
               disabled={locked}
-              onClick={() => setChoice(o.key)}
-              title={o.detail ?? undefined}
+              onClick={() => setChoice((cur) => (cur === o.key ? null : o.key))}
+              title={o.summary ?? undefined}
             >
               <span className="c-opt-label">{o.label}</span>
               {o.key === card.recommendation && <span className="c-opt-rec">recommended</span>}
-              {o.detail && <span className="c-opt-detail">{o.detail}</span>}
+              {o.summary && <span className="c-opt-detail">{o.summary}</span>}
             </button>
           ))}
         </div>
@@ -120,7 +125,7 @@ export function ConsultationCard({
             maxLength={GUIDANCE_MAX}
             rows={2}
             disabled={locked}
-            placeholder="Anything the router should know for this request"
+            placeholder="Anything the router should know for this request (can be sent on its own)"
             onChange={(e) => setGuidance(e.target.value.slice(0, GUIDANCE_MAX))}
           />
           {guidance.length > GUIDANCE_MAX * 0.8 && (
@@ -132,11 +137,32 @@ export function ConsultationCard({
           <button
             type="button"
             className="c-send"
-            disabled={locked || !chosen}
-            onClick={() => chosen && onAnswer(card, chosen.key, guidance)}
+            disabled={locked || (!chosen && !hasGuidance)}
+            onClick={() => onAnswer(card, { choice: chosen?.key ?? null, guidance, defer: false })}
           >
-            {sending ? "Sending…" : answered ? "Answered" : chosen ? `Answer · ${chosen.label}` : "Pick an option"}
+            {sending
+              ? "Sending…"
+              : answered
+                ? deferred
+                  ? "Deferred"
+                  : "Answered"
+                : chosen
+                  ? `Answer · ${chosen.label}`
+                  : hasGuidance
+                    ? "Send guidance"
+                    : "Pick an option or write guidance"}
           </button>
+          {!answered && (
+            <button
+              type="button"
+              className="c-defer"
+              disabled={locked}
+              title="Not now: the router carries on without your pick (any guidance goes with it)"
+              onClick={() => onAnswer(card, { choice: null, guidance, defer: true })}
+            >
+              Defer
+            </button>
+          )}
           <span className="c-note" role="status" aria-live="polite">
             {card.stale ? (
               <>
@@ -145,6 +171,8 @@ export function ConsultationCard({
               </>
             ) : phase?.phase === "conflict" || phase?.phase === "error" ? (
               phase.message
+            ) : deferred ? (
+              "Deferred. Exchange stored it; the router carries on without your pick."
             ) : answered ? (
               "Exchange stored your answer; the router resumes."
             ) : null}

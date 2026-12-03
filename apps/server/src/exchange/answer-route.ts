@@ -1,7 +1,11 @@
 /**
  * The AOC's one write path to Backplane Exchange (M6.5, charter exception of 2026-12-02):
  *
- *   POST /api/v1/exchange/consultations/:id/answer   {optionKey, guidance?, revision}
+ *   POST /api/v1/exchange/consultations/:id/answer   {choice?, guidance?, defer?, revision}
+ *
+ * The body mirrors Exchange's decision body (spec 02 §5.2): `choice` must be one of the card's
+ * option keys, `guidance` may stand alone, `defer: true` excludes a choice, and an answer with
+ * none of the three is rejected.
  *
  * Owner session only. The server forwards the answer to Exchange's decision endpoint with the
  * consult credential and keeps nothing. It is not a proxy: the method, the path and the body
@@ -11,26 +15,35 @@
  * With Exchange not configured the route answers 404 exactly like an unknown API path.
  */
 import type { Hono, MiddlewareHandler } from "hono";
-import { CONSULTATION_ID_RE, LIMITS, OPTION_KEY_RE } from "./client";
+import { CONSULTATION_ID_RE, type DecisionInput, decisionShapeError, LIMITS, OPTION_KEY_RE } from "./client";
 import { getExchange } from "./service";
 
 export const ANSWER_ROUTE = "/api/v1/exchange/consultations/:id/answer";
 const MAX_BODY_BYTES = 8_192;
-const ALLOWED_KEYS = new Set(["optionKey", "guidance", "revision"]);
+const ALLOWED_KEYS = new Set(["choice", "guidance", "defer", "revision"]);
 
 const NOT_FOUND = { error: "NOT_FOUND", message: "API route not found" } as const;
 
-export type AnswerBody = { optionKey: string; guidance: string | null; revision: number };
+export type AnswerBody = DecisionInput;
 
-/** Strict validation: exactly these keys, these types, these bounds. */
+/** Strict validation: only these keys, these types, these bounds, and the §5.2 shape rules. */
 export function validateAnswerBody(raw: unknown): { ok: true; body: AnswerBody } | { ok: false; message: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, message: "Body must be a JSON object" };
   const o = raw as Record<string, unknown>;
   for (const k of Object.keys(o)) {
     if (!ALLOWED_KEYS.has(k)) return { ok: false, message: `Unexpected field: ${k.slice(0, 40)}` };
   }
-  if (typeof o.optionKey !== "string" || !OPTION_KEY_RE.test(o.optionKey)) {
-    return { ok: false, message: "optionKey must be one of the card's option keys" };
+  let choice: string | null = null;
+  if (o.choice !== undefined && o.choice !== null) {
+    if (typeof o.choice !== "string" || !OPTION_KEY_RE.test(o.choice)) {
+      return { ok: false, message: "choice must be one of the card's option keys" };
+    }
+    choice = o.choice;
+  }
+  let defer = false;
+  if (o.defer !== undefined && o.defer !== null) {
+    if (typeof o.defer !== "boolean") return { ok: false, message: "defer must be true or false" };
+    defer = o.defer;
   }
   if (typeof o.revision !== "number" || !Number.isSafeInteger(o.revision) || o.revision < 0) {
     return { ok: false, message: "revision must be the card's revision" };
@@ -42,7 +55,10 @@ export function validateAnswerBody(raw: unknown): { ok: true; body: AnswerBody }
     if (t.length > LIMITS.guidance) return { ok: false, message: `guidance is limited to ${LIMITS.guidance} characters` };
     guidance = t.length > 0 ? t : null;
   }
-  return { ok: true, body: { optionKey: o.optionKey, guidance, revision: o.revision } };
+  const body: AnswerBody = { choice, guidance, defer, revision: o.revision };
+  const shape = decisionShapeError(body);
+  if (shape) return { ok: false, message: shape.charAt(0).toUpperCase() + shape.slice(1) };
+  return { ok: true, body };
 }
 
 export function registerExchangeAnswerRoute<E extends { Variables: object }>(
@@ -94,8 +110,8 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
         503,
       );
     }
-    if (!check.card.options.some((o) => o.key === body.optionKey)) {
-      return c.json({ error: "BAD_REQUEST", message: "optionKey must be one of the card's option keys" }, 400);
+    if (body.choice !== null && !check.card.options.some((o) => o.key === body.choice)) {
+      return c.json({ error: "BAD_REQUEST", message: "choice must be one of the card's option keys" }, 400);
     }
 
     const outcome = await svc.client.postDecision(id, body);
@@ -104,7 +120,7 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
         svc.store.remove(id);
         onChange();
         void svc.poller.pollNow();
-        return c.json({ ok: true, outcome: "answered" });
+        return c.json({ ok: true, outcome: body.defer ? "deferred" : "answered" });
       case "conflict":
         void svc.poller.pollNow();
         return c.json({ error: "CONFLICT", message: outcome.reason }, 409);

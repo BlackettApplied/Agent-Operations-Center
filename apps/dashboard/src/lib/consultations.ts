@@ -52,8 +52,27 @@ export function candidateSummary(c: ConsultationCandidate): string {
   return parts.join(" · ");
 }
 
+/** What the owner sends (spec 02 §5.2): a choice, guidance, or a deferral; guidance may stand alone. */
+export interface AnswerInput {
+  choice: string | null;
+  guidance: string;
+  defer: boolean;
+}
+
+/** The AOC answer route's body, or null when there is nothing to send (none of the three). */
+export function answerBody(
+  input: AnswerInput,
+  revision: number,
+): { choice: string | null; guidance: string | null; defer: boolean; revision: number } | null {
+  const guidance = input.guidance.trim() ? input.guidance.trim() : null;
+  const choice = input.defer ? null : input.choice;
+  if (!choice && !guidance && !input.defer) return null;
+  return { choice, guidance, defer: input.defer, revision };
+}
+
 export type AnswerResult =
-  | { kind: "answered" }
+  /** Exchange stored the answer; `deferred` when the owner deferred. */
+  | { kind: "answered"; deferred: boolean }
   /** Already answered differently, or the card changed: shown, then the card refreshes. */
   | { kind: "conflict"; message: string }
   /** Expired, cancelled or superseded: the card goes away. */
@@ -67,7 +86,10 @@ export function classifyAnswerResponse(status: number, body: unknown): AnswerRes
     body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
       ? ((body as { message: string }).message as string)
       : `HTTP ${status}`;
-  if (status === 200) return { kind: "answered" };
+  if (status === 200) {
+    const deferred = Boolean(body && typeof body === "object" && (body as { outcome?: unknown }).outcome === "deferred");
+    return { kind: "answered", deferred };
+  }
   if (status === 401) return { kind: "unauthorized" };
   if (status === 409) return { kind: "conflict", message: `Not accepted: ${message}. Refreshed from Exchange.` };
   if (status === 410 || status === 404) return { kind: "gone", message };
