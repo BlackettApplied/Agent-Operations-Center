@@ -41,15 +41,21 @@ fi
 case "${CONTAINER_NAME}" in aoc-*) ;; *) echo "[aoc-server] refusing to manage container '${CONTAINER_NAME}': AOC only touches names starting with aoc-" >&2; exit 1 ;; esac
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
-# TODO(M6.5, owner decides on the AOC deploy): Backplane Exchange integration is off until
-# these are passed to the container. Not wired yet on purpose. When the owner says go, add to
-# the `docker run` below (secrets live in ${SECRETS_DIR}, mounted at /run/secrets):
-#   -e AOC_EXCHANGE_URL=http://<backplane tailnet host>:<port>                (consultations on)
-#   -e AOC_EXCHANGE_CONSULT_TOKEN_FILE=/run/secrets/exchange_consult_token   (minted by Backplane)
-#   -e AOC_SERVICE_TOKEN_FILE=/run/secrets/service_token                     (GET /api/v1/observations;
-#                                                                              >= 32 chars, also given
-#                                                                              to Backplane's [aoc])
-# Optional: -e AOC_EXCHANGE_POLL_MS=5000. See plans/milestones/M6.5-exchange-consult-report.md.
+# M6.5 Backplane Exchange integration (owner go, 2026-12-03). Each part is on only when its
+# secret exists in ${SECRETS_DIR} (mounted at /run/secrets):
+#   exchange_consult_token: consultations on (minted by Backplane's
+#                           `admin device create-consult-credential`)
+#   service_token:          GET /api/v1/observations for Backplane's router
+#                           (at least 32 chars; Backplane's [aoc] service_token_file holds the same value)
+# See plans/milestones/M6.5-exchange-consult-report.md.
+EXCHANGE_URL="${AOC_EXCHANGE_URL:-http://<tailscale-ip>:8765}"
+EXTRA_ENV=()
+if [[ -f "${SECRETS_DIR}/exchange_consult_token" ]]; then
+  EXTRA_ENV+=(-e AOC_EXCHANGE_URL="${EXCHANGE_URL}" -e AOC_EXCHANGE_CONSULT_TOKEN_FILE=/run/secrets/exchange_consult_token)
+fi
+if [[ -f "${SECRETS_DIR}/service_token" ]]; then
+  EXTRA_ENV+=(-e AOC_SERVICE_TOKEN_FILE=/run/secrets/service_token)
+fi
 
 PUBLISH=(-p "${BIND_IP}:${PORT}:3001")
 if [[ -n "${LAN_IP}" ]]; then
@@ -73,6 +79,7 @@ docker run -d \
   -e PGDATABASE=aoc \
   -e AOC_DB_PASSWORD_FILE=/run/secrets/db_password \
   -e AOC_OWNER_PASSWORD_FILE=/run/secrets/owner_password \
+  ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
   "${IMAGE}"
 
 echo "[aoc-server] Waiting for health check at http://${BIND_IP}:${PORT}/api/v1/health..."
