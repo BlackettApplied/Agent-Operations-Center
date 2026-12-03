@@ -389,8 +389,21 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
 
     let mut new_process = false;
     let process = fields.agent_pid.zip(fields.agent_pid_start);
-    if (process.is_some() || event == "SessionStart") && st.root_pid.zip(st.root_start) != process {
-        new_process = st.root_pid.is_some();
+    // Keep a known real start time if a hook/announcement for the same pid arrives with start 0
+    // (unreadable on Windows). A later real reading still replaces a recorded 0.
+    let downgrade_to_unknown = matches!(
+        (st.root_pid.zip(st.root_start), process),
+        (Some((rp, rs)), Some((p, 0))) if rp == p && rs > 0
+    );
+    if !downgrade_to_unknown
+        && (process.is_some() || event == "SessionStart")
+        && st.root_pid.zip(st.root_start) != process
+    {
+        new_process = st.root_pid.is_some()
+            && !matches!(
+                (st.root_pid, st.root_start, process),
+                (Some(rp), Some(0), Some((p, _))) if rp == p
+            );
         st.root_pid = process.map(|(pid, _)| pid);
         st.root_start = process.map(|(_, start)| start);
         changed = true;
@@ -607,7 +620,15 @@ fn adopt_claude_sessions(conn: &Connection, sys: &mut System) -> Result<(), Stri
         return Ok(());
     };
     let dir = std::path::Path::new(&home).join(".claude").join("sessions");
-    let Ok(read) = std::fs::read_dir(&dir) else { return Ok(()) };
+    adopt_claude_sessions_in(conn, sys, &dir)
+}
+
+fn adopt_claude_sessions_in(
+    conn: &Connection,
+    sys: &mut System,
+    dir: &std::path::Path,
+) -> Result<(), String> {
+    let Ok(read) = std::fs::read_dir(dir) else { return Ok(()) };
     for entry in read.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -638,20 +659,39 @@ fn adopt_claude_sessions(conn: &Connection, sys: &mut System) -> Result<(), Stri
         if WRAPPERS.contains(&proc_name(p).as_str()) {
             continue; // stale file, pid reused
         }
-        // `claude -p` registers too (as "interactive", with its parent's entrypoint). Those
-        // are one-shot calls, often run by tools with hooks turned off: not sessions to show.
-        if is_print_mode(p) {
+        // `claude -p` and Agent SDK runs register too (with `kind: "interactive"` and
+        // `entrypoint: "sdk-cli"` / `"sdk-ts"` / `"sdk-py"`, or with their parent's entrypoint).
+        // Those are non-interactive runs, often with hooks turned off, and on Windows elevated
+        // processes have unreadable command lines so `is_print_mode` alone cannot catch them.
+        // Hooks still announce them normally.
+        let is_sdk = v
+            .get("entrypoint")
+            .and_then(|e| e.as_str())
+            .is_some_and(|e| e.starts_with("sdk-"));
+        if is_sdk || is_print_mode(p) {
             continue;
         }
+        let mut st = load_state(conn, "claude_code", session_id).unwrap_or_default();
+        let pid_u32 = pid as u32;
+        // Never record 0 as a root start from the registry path when a real one is already known.
+        let known_start = (st.root_pid == Some(pid_u32))
+            .then_some(st.root_start)
+            .flatten()
+            .filter(|&s| s > 0);
+        let pid_start = match p.start_time() {
+            0 => known_start.unwrap_or(0),
+            s => s,
+        };
         // Announce before keeping any state: a session's context is only ever queued behind
         // its start, so there must be no state (and no context) if the start never got queued.
         if !claude_announced(conn, session_id) {
-            announce_registry_session(conn, &v, session_id, pid as u32, p.start_time())?;
+            announce_registry_session(conn, &v, session_id, pid_u32, pid_start)?;
         }
-        let mut st = load_state(conn, "claude_code", session_id).unwrap_or_default();
-        if st.root_pid.is_none() {
-            st.root_pid = Some(pid as u32);
-            st.root_start = Some(p.start_time());
+        if st.root_pid.is_none()
+            || (st.root_pid == Some(pid_u32) && st.root_start == Some(0) && pid_start > 0)
+        {
+            st.root_pid = Some(pid_u32);
+            st.root_start = Some(pid_start);
             if st.last_event_ms == 0 {
                 st.last_event_ms = updated;
             }
@@ -731,6 +771,18 @@ fn end_exited_claude_session(conn: &Connection, session_id: &str, now_ms: i64) -
     insert_inbox(conn, "SessionEnd", &fields, now_ms)?;
     tracing::info!(session_id, "Claude process exited without SessionEnd; ending the session");
     Ok(())
+}
+
+/// Whether a live process's `start_time()` matches a recorded root start.
+///
+/// sysinfo derives start times from boot time, which it re-reads on each refresh, so a 2 s
+/// tolerance applies. On Windows, a non-elevated observer cannot `OpenProcess` an elevated
+/// agent (e.g. launched over OpenSSH as an admin), so sysinfo lists the process with
+/// `start_time() == 0`; an unreadable live start counts as matching until the pid disappears
+/// from the process list. A readable live start never matches a recorded 0: that is a pid
+/// the observer could not read before and can now, so most likely another process.
+fn start_matches(actual: u64, recorded: u64) -> bool {
+    actual == 0 || actual.abs_diff(recorded) <= 2
 }
 
 /// The same process: same pid, and start times within 2 s. sysinfo derives a start time from
@@ -901,6 +953,14 @@ impl BackgroundScanner {
     }
 
     fn scan_inner(&mut self, conn: &Connection) -> Result<(), String> {
+        self.scan_with(conn, Process::start_time)
+    }
+
+    fn scan_with(
+        &mut self,
+        conn: &Connection,
+        observed_start: impl Fn(&Process) -> u64,
+    ) -> Result<(), String> {
         let adopt = self.last_adopt.is_none_or(|t| t.elapsed() >= ADOPT_INTERVAL);
         if !adopt && Self::load_entries(conn)?.is_empty() {
             self.missing_roots.clear();
@@ -933,8 +993,9 @@ impl BackgroundScanner {
             let pid = Pid::from_u32(st.root_pid?);
             let p = sys.process(pid)?;
             let start = st.root_start?;
-            (p.start_time().abs_diff(start) <= 2 && !matches!(p.status(), ProcessStatus::Zombie))
-                .then_some(pid)
+            (start_matches(observed_start(p), start)
+                && !matches!(p.status(), ProcessStatus::Zombie))
+            .then_some(pid)
         };
 
         // Collect every live root's descendants so we fetch command lines once, only for them.
@@ -1601,6 +1662,93 @@ mod tests {
         assert!(same_process((10, 1000), (10, 1002)));
         assert!(!same_process((10, 1000), (10, 1003)));
         assert!(!same_process((10, 1000), (11, 1000)));
+    }
+
+    #[test]
+    fn start_matches_allows_unknown_zero_and_tolerance() {
+        assert!(start_matches(0, 1_796_303_012));
+        assert!(!start_matches(1_796_303_012, 0));
+        assert!(start_matches(0, 0));
+        assert!(start_matches(1000, 1000));
+        assert!(start_matches(1000, 1002));
+        assert!(start_matches(1002, 1000));
+        assert!(!start_matches(1000, 1003));
+        assert!(!start_matches(1003, 1000));
+    }
+
+    #[test]
+    fn unreadable_start_time_keeps_live_root_alive() {
+        let pid = std::process::id();
+        let real_start = 1_796_303_012;
+        for provider in ["claude_code", "codex"] {
+            let conn = start_turn(provider, &hook_fields(Some(false), Some((pid, real_start))));
+            let mut scanner = scanner();
+            scanner.title_checked.insert((provider.into(), SESSION.into()), Instant::now());
+            scanner.scan_with(&conn, |_| 0).unwrap();
+            scanner.scan_with(&conn, |_| 0).unwrap();
+            assert!(terminal_events(&conn).is_empty(), "{provider}");
+            assert!(load_state(&conn, provider, SESSION).is_some(), "{provider}");
+        }
+
+        // A recorded 0 start is replaced by a later real hook reading, and a 0 reading never
+        // overwrites a real one for the same pid.
+        let conn = start_turn("claude_code", &hook_fields(Some(false), Some((pid, 0))));
+        assert_eq!(load_state(&conn, "claude_code", SESSION).unwrap().root_start, Some(0));
+        queue_hook(&conn, "claude_code", "Stop", &hook_fields(Some(false), Some((pid, real_start))));
+        super::super::process_inbox(&conn).unwrap();
+        assert_eq!(load_state(&conn, "claude_code", SESSION).unwrap().root_start, Some(real_start));
+        queue_hook(&conn, "claude_code", "SessionStart", &hook_fields(Some(true), Some((pid, 0))));
+        super::super::process_inbox(&conn).unwrap();
+        assert_eq!(load_state(&conn, "claude_code", SESSION).unwrap().root_start, Some(real_start));
+    }
+
+    #[test]
+    fn adopt_claude_sessions_skips_sdk_entrypoints() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("aoc-adopt-sdk-{pid}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let now = now_epoch_ms();
+        let sdk_file = dir.join(format!("{pid}.json"));
+        let write_entry = |session_id: &str, entrypoint: &str| {
+            let body = serde_json::json!({
+                "pid": pid,
+                "sessionId": session_id,
+                "kind": "interactive",
+                "entrypoint": entrypoint,
+                "updatedAt": now,
+            });
+            std::fs::write(&sdk_file, serde_json::to_string(&body).unwrap()).unwrap();
+        };
+
+        let conn = crate::outbox::schema::open_db(":memory:").unwrap();
+        let mut sys = System::new();
+
+        write_entry(SESSION, "sdk-cli");
+        adopt_claude_sessions_in(&conn, &mut sys, &dir).unwrap();
+        write_entry("22222222-2222-4333-8444-555555555555", "sdk-ts");
+        adopt_claude_sessions_in(&conn, &mut sys, &dir).unwrap();
+
+        let sdk_inbox_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM hook_inbox", [], |r| r.get(0))
+            .unwrap();
+        let sdk_state = load_state(&conn, "claude_code", SESSION);
+
+        // Control: a regular interactive CLI entry in the same directory is adopted.
+        let cli_session = "33333333-2222-4333-8444-555555555555";
+        write_entry(cli_session, "cli");
+        let adopt_cli = adopt_claude_sessions_in(&conn, &mut sys, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        adopt_cli.unwrap();
+        assert_eq!(sdk_inbox_count, 0);
+        assert!(sdk_state.is_none());
+        let cli_inbox_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM hook_inbox", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cli_inbox_count, 1);
+        assert_eq!(load_state(&conn, "claude_code", cli_session).unwrap().root_pid, Some(pid));
     }
 
     #[test]
