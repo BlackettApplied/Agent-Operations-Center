@@ -39,6 +39,7 @@ import {
 } from "../projection/engine";
 import { runtime } from "../state/runtime";
 import { wallQuotas } from "../quota/store";
+import { exchangeWallFields } from "../exchange/service";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
   needs_you: 0,
@@ -300,6 +301,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       coverage: [],
       machineAttention: [],
       quotas: await wallQuotas(),
+      ...exchangeWallFields(serverTime),
     };
   }
 
@@ -698,5 +700,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     coverage: coverageDtos,
     machineAttention: machineAttentionDtos,
     quotas: await wallQuotas(),
+    // M6.5: open Exchange consultations from server memory; no keys at all when Exchange is off.
+    ...exchangeWallFields(serverTime),
   };
 }

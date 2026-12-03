@@ -36,11 +36,15 @@ const BODY_MAX = 160;
 
 type Category = "needs_you" | "your_move" | "missing";
 
-interface Alert {
+export interface Alert {
   key: string;
   category: Category;
   title: string;
   body: string;
+  /** Tracked as seen but never sent (a stale Exchange card during an outage). */
+  silent?: boolean;
+  /** Sent even on the first pass after a restart, which otherwise only seeds (consultations). */
+  seedExempt?: boolean;
 }
 
 interface Vapid {
@@ -179,6 +183,19 @@ export function alertsFrom(snapshot: WallSnapshot): Alert[] {
       body: clip(item.detail ? `${machine} — ${item.detail}` : machine),
     });
   }
+  // M6.5 Exchange consultations, keyed by id and revision (a re-ask is a new id). The push carries
+  // the question only, never request content (Exchange spec 02 §6). Stale cards (Exchange
+  // unreachable) stay tracked but silent, so an outage never turns them into "new" pushes.
+  for (const c of snapshot.consultations ?? []) {
+    out.push({
+      key: `c:${c.id}:${c.revision}`,
+      category: "needs_you",
+      title: "Needs you · Exchange question",
+      body: clip(c.question),
+      silent: c.stale,
+      seedExempt: true,
+    });
+  }
   for (const m of snapshot.machines) {
     if (m.connectivity !== "unreachable" || m.offlineSilenced) continue;
     out.push({
@@ -190,6 +207,20 @@ export function alertsFrom(snapshot: WallSnapshot): Alert[] {
     });
   }
   return out;
+}
+
+/**
+ * Which alerts to send this pass, and the new seen set. The first pass (`seen` null, after a
+ * restart or a first subscriber) only seeds, except for consultations: the AOC keeps no record
+ * of what it pushed before a restart, so a consultation still open then is pushed again rather
+ * than risk never pushing it (spec 02 §4).
+ */
+export function selectFresh(
+  seen: ReadonlySet<string> | null,
+  current: Alert[],
+): { fresh: Alert[]; seen: Set<string> } {
+  const fresh = current.filter((a) => !a.silent && (seen ? !seen.has(a.key) : a.seedExempt === true));
+  return { fresh, seen: new Set(current.map((a) => a.key)) };
 }
 
 async function poll(): Promise<void> {
@@ -204,9 +235,9 @@ async function poll(): Promise<void> {
       return;
     }
     const snapshot = await buildWallSnapshot(runtime.currentSeq());
-    const current = alertsFrom(snapshot);
-    const fresh = seen ? current.filter((a) => !seen!.has(a.key)) : [];
-    seen = new Set(current.map((a) => a.key));
+    const next = selectFresh(seen, alertsFrom(snapshot));
+    const fresh = next.fresh;
+    seen = next.seen;
     if (fresh.length === 0) return;
 
     await Promise.all(

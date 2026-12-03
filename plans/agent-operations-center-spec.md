@@ -60,6 +60,13 @@ The application is not a remote terminal, file manager, editor, agent chat inter
 
 Do not add these features through a generic remote command channel disguised as configuration, diagnostics, or maintenance.
 
+**Owner exception (2026-12-02): Backplane Exchange consultation answers.** The AOC may forward the owner's answer to a Backplane Exchange consultation to Exchange, and nothing else. The exception is deliberately narrow:
+
+- **One fixed route.** `POST /api/v1/exchange/consultations/:id/answer`, owner session only, forwarded to Exchange's decision endpoint with the AOC's consult credential. Its method, path and body shape (`optionKey`, optional `guidance`, `revision`) are fixed and validated. It is not a proxy; no other Exchange endpoint is reachable through the AOC, and a test enumerates that.
+- **No command channel to machines.** An answer goes to Exchange only. Nothing travels from the AOC to any machine, observer or agent.
+- **No request state.** The AOC holds open consultations in server memory to display and notify, and writes none of them, nor any request, to its database.
+- **Backplane stays optional.** With Exchange not configured the AOC behaves exactly as before; with Exchange unreachable the wall is unaffected.
+
 ### 2.3 Future possibilities
 
 - Optional native desktop application using Tauri or another lightweight wrapper around the existing React UI. A native application is **not part of the initial product**.
@@ -697,6 +704,13 @@ Proposed defaults in this document (sampling, timeout thresholds, enrollment exp
 ## 17. Relationship to Backplane
 
 Backplane is long-term agent memory and context; Operations Center is near-real-time operational awareness for humans. Both can use native agent hooks and passive instrumentation, but they have independent deployments, storage, security models, users, and purposes. Operations Center must not require Backplane, read its memories, or forward full transcripts simply because it shares an integration pattern. A reusable hook/event instrumentation library may emerge later if both projects benefit.
+
+**Exchange integration (M6.5, owner decision 2026-12-02).** Two narrow, optional links, one per direction, each with its own credential:
+
+- **Backplane reads AOC observations.** `GET /api/v1/observations` returns machine aggregates only (connectivity, heartbeat, host metrics, session counts by state); no per-session data, project, branch, topic, prompt, message or path. It accepts only a dedicated service bearer token, which grants nothing else; owner sessions and observer credentials do not grant it.
+- **The AOC shows and answers Exchange consultations.** When configured with an Exchange URL and a consult credential, the server polls open consultations, keeps them in memory, shows them in Needs you with push and chime, and forwards the owner's answer through the one route in §2.2. This is the only thing the AOC sends to Backplane.
+
+Operations Center still does not require Backplane, read its memories, store its requests, or forward transcripts. Without the Exchange settings the integration is off and nothing changes.
 
 ## 18. Definition of initial release
 

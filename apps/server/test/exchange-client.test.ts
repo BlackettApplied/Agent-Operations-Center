@@ -1,0 +1,200 @@
+/** A2: the typed Exchange client: wire normalization, decision outcomes, HTTP hygiene. */
+import { afterAll, describe, expect, test } from "bun:test";
+import {
+  classifyDecision,
+  createExchangeClient,
+  LIMITS,
+  normalizeConsultation,
+  normalizeConsultationList,
+} from "../src/exchange/client";
+import { parseExchangeBaseUrl, readExchangeConfig } from "../src/exchange/config";
+import { startFakeBackplane, wireConsultation } from "./helpers";
+
+describe("normalization", () => {
+  test("a full Backplane card", () => {
+    const c = normalizeConsultation(wireConsultation())!;
+    expect(c).toMatchObject({
+      displayId: "BP-81",
+      kind: "resource_selection",
+      question: "Which Windows machine should handle this investigation?",
+      recommendation: "a",
+      requestTitle: "Legacy rounding behavior for the Rust port",
+      requestStatus: "waiting",
+      origin: "MacBook Pro / backplane-demo",
+      revision: 1,
+    });
+    expect(c.options).toEqual([
+      { key: "a", label: "build1", detail: "Current revision; machine under heavy load" },
+      { key: "b", label: "workstation", detail: "Idle; 14 commits behind" },
+    ]);
+    expect(c.candidates).toEqual([
+      { label: "build1", optionKey: "a", freshness: "current", behindBy: 0, revision: "abc1234", cpuPct: 85, sessionCount: 3, activity: "busy" },
+      { label: "workstation", optionKey: "b", freshness: "behind", behindBy: 14, revision: "def5678", cpuPct: 4, sessionCount: 0, activity: "idle" },
+    ]);
+    expect(typeof c.expiresAt).toBe("number");
+  });
+
+  test("flat request fields, epoch-second expiry and separate observations also work", () => {
+    const c = normalizeConsultation(
+      wireConsultation({
+        request: undefined,
+        request_title: "T",
+        request_status: "waiting",
+        expires_at: 1_900_000_000,
+        candidates: undefined,
+        candidate_workspaces: [{ workspace_ref: "ws-workstation", label: "workstation", freshness: "behind" }],
+        observations_used: [{ workspace_ref: "ws-workstation", machine: { sessionCount: 2, busy: true, metrics: { cpuPct: 50 } } }],
+      }),
+    )!;
+    expect(c.requestTitle).toBe("T");
+    expect(c.expiresAt).toBe(1_900_000_000_000);
+    expect(c.candidates).toEqual([
+      { label: "workstation", optionKey: "b", freshness: "behind", behindBy: null, revision: null, cpuPct: 50, sessionCount: 2, activity: "busy" },
+    ]);
+  });
+
+  test.each([
+    ["no id", { id: undefined }],
+    ["an id with a slash", { id: "a/b" }],
+    ["no question", { question: "  " }],
+    ["no revision", { revision: undefined }],
+    ["a fractional revision", { revision: 1.5 }],
+    ["no expiry", { expires_at: undefined }],
+    ["no options", { options: [] }],
+    ["a closed state", { state: "answered" }],
+  ])("skips a card with %s", (_n, over) => {
+    expect(normalizeConsultation(wireConsultation(over))).toBeNull();
+  });
+
+  test("an unknown recommendation is dropped, duplicate option keys collapse, text is bounded", () => {
+    const c = normalizeConsultation(
+      wireConsultation({
+        recommendation: "zz",
+        question: "q".repeat(2_000),
+        options: [
+          { key: "a", label: "one" },
+          { key: "a", label: "dup" },
+          { key: "bad key", label: "x" },
+          { key: "b", label: "L".repeat(500) },
+        ],
+      }),
+    )!;
+    expect(c.recommendation).toBeNull();
+    expect(c.options.map((o) => o.key)).toEqual(["a", "b"]);
+    expect(c.question.length).toBe(LIMITS.question);
+    expect(c.options[1]!.label.length).toBe(LIMITS.label);
+  });
+
+  test("list shapes: wrapped, bare, items; a bad card does not sink the poll", () => {
+    const good = wireConsultation();
+    expect(normalizeConsultationList({ consultations: [good, { id: 1 }], cursor: "x" })).toHaveLength(1);
+    expect(normalizeConsultationList([good, good])).toHaveLength(1);
+    expect(normalizeConsultationList({ items: [good] })).toHaveLength(1);
+    expect(() => normalizeConsultationList({ nope: true })).toThrow();
+  });
+});
+
+describe("decision outcomes", () => {
+  test.each([
+    [200, {}, "stored"],
+    [201, {}, "stored"],
+    [409, { error: "a different answer is already stored" }, "conflict"],
+    [409, { error: "revision mismatch" }, "conflict"],
+    [409, { error: "consultation expired" }, "gone"],
+    [409, { error: "consultation was superseded" }, "gone"],
+    [410, { error: "expired" }, "gone"],
+    [400, { error: "bad option_key" }, "rejected"],
+    [401, {}, "error"],
+    [403, {}, "error"],
+    [404, {}, "error"],
+    [500, {}, "error"],
+    [503, null, "error"],
+  ])("%i %j -> %s", (status, body, kind) => {
+    expect(classifyDecision(status, body).kind).toBe(kind as never);
+  });
+});
+
+describe("config", () => {
+  test("off unless both URL and token file are set", () => {
+    expect(readExchangeConfig({})).toEqual({ enabled: false, reason: null });
+    expect(readExchangeConfig({ AOC_EXCHANGE_URL: "http://x:1" }).enabled).toBe(false);
+    expect(readExchangeConfig({ AOC_EXCHANGE_CONSULT_TOKEN_FILE: "/tmp/x" }).enabled).toBe(false);
+    expect(readExchangeConfig({ AOC_EXCHANGE_URL: "http://x:1", AOC_EXCHANGE_CONSULT_TOKEN_FILE: "/nonexistent/aoc/token" })).toMatchObject({
+      enabled: false,
+    });
+  });
+
+  test("on with both, from a token file", async () => {
+    const dir = `${process.env.TMPDIR ?? "/tmp"}/aoc-m65-test-${process.pid}`;
+    await Bun.write(`${dir}/consult-token`, "tok-123\n");
+    const cfg = readExchangeConfig({
+      AOC_EXCHANGE_URL: "http://100.64.0.1:8080/",
+      AOC_EXCHANGE_CONSULT_TOKEN_FILE: `${dir}/consult-token`,
+    });
+    expect(cfg).toEqual({ enabled: true, config: { baseUrl: "http://100.64.0.1:8080", token: "tok-123", pollMs: 5_000 } });
+  });
+
+  test("base URL hygiene", () => {
+    expect(parseExchangeBaseUrl("https://bp.example/prefix/")).toBe("https://bp.example/prefix");
+    expect(parseExchangeBaseUrl("http://user:pw@bp:1")).toBeNull();
+    expect(parseExchangeBaseUrl("http://bp:1/?x=1")).toBeNull();
+    expect(parseExchangeBaseUrl("file:///etc/passwd")).toBeNull();
+    expect(parseExchangeBaseUrl("not a url")).toBeNull();
+  });
+});
+
+describe("HTTP", () => {
+  const fake = startFakeBackplane();
+  afterAll(() => fake.stop());
+  const client = createExchangeClient({ baseUrl: fake.url, token: "tok", pollMs: 5_000 });
+
+  test("lists with the bearer and state=open", async () => {
+    fake.consultations = [wireConsultation()];
+    fake.requests.length = 0;
+    const list = await client.listOpenConsultations();
+    expect(list).toHaveLength(1);
+    expect(fake.requests[0]).toMatchObject({ method: "GET", path: "/v1/exchange/consultations", search: "?state=open", authorization: "Bearer tok" });
+  });
+
+  test("a refused credential or a 5xx is a failed poll", async () => {
+    fake.listStatus = 401;
+    await expect(client.listOpenConsultations()).rejects.toThrow("credential refused");
+    fake.listStatus = 502;
+    await expect(client.listOpenConsultations()).rejects.toThrow("HTTP 502");
+    fake.listStatus = 200;
+  });
+
+  test("never follows a redirect", async () => {
+    const redirecting = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(null, { status: 302, headers: { location: `${fake.url}/v1/exchange/consultations` } }),
+    });
+    fake.requests.length = 0;
+    const c = createExchangeClient({ baseUrl: `http://127.0.0.1:${redirecting.port}`, token: "tok", pollMs: 5_000 });
+    await expect(c.listOpenConsultations()).rejects.toThrow("HTTP 302");
+    expect((await c.postDecision("abc", { optionKey: "a", guidance: null, revision: 1 })).kind).toBe("error");
+    expect(fake.requests).toHaveLength(0);
+    redirecting.stop(true);
+  });
+
+  test("an oversized list is refused", async () => {
+    const big = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(`{"consultations":[${'"x",'.repeat(400_000)}"x"]}`, { headers: { "content-type": "application/json" } }),
+    });
+    const c = createExchangeClient({ baseUrl: `http://127.0.0.1:${big.port}`, token: "tok", pollMs: 5_000 });
+    await expect(c.listOpenConsultations()).rejects.toThrow("too large");
+    big.stop(true);
+  });
+
+  test("an unreachable Exchange is an error outcome, not a throw", async () => {
+    const c = createExchangeClient({ baseUrl: "http://127.0.0.1:9", token: "tok", pollMs: 5_000 });
+    await expect(c.listOpenConsultations()).rejects.toThrow("unreachable");
+    expect(await c.postDecision("abc", { optionKey: "a", guidance: null, revision: 1 })).toEqual({
+      kind: "error",
+      reason: "Exchange unreachable",
+    });
+  });
+});

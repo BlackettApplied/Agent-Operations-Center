@@ -976,5 +976,7 @@ fn build_wall_attention() -> WallSnapshot {
                 machine_ids: vec!["m-desk".to_string()],
             },
         ],
+        consultations: None,
+        exchange: None,
     }
 }

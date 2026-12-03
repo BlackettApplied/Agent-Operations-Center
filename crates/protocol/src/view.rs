@@ -36,6 +36,99 @@ pub struct WallSnapshot {
     /// Weekly usage quota per agent account, newest reading of each.
     #[serde(default)]
     pub quotas: Vec<AccountQuota>,
+    /// M6.5: open Backplane Exchange consultations, held in server memory only. Absent when the
+    /// server has no Exchange configured (the wall is then exactly as before M6.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub consultations: Option<Vec<ConsultationItem>>,
+    /// M6.5: whether the server can reach Exchange. Absent when Exchange is not configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exchange: Option<ExchangeStatus>,
+}
+
+// ---------------------------------------------------------------------------
+// Exchange consultations (M6.5, additive; Backplane Exchange spec 02 §4)
+// ---------------------------------------------------------------------------
+
+/// A question from the Backplane Exchange router to the owner. Not bound to an AOC session or
+/// machine, so it is not an `AttentionItem`. Exchange owns it; the AOC only displays it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConsultationItem {
+    /// Exchange consultation id (the answer route's `:id`).
+    pub id: String,
+    /// Human id of the request, e.g. `BP-81`.
+    pub display_id: Option<String>,
+    /// e.g. `resource_selection`.
+    pub kind: Option<String>,
+    pub question: String,
+    /// Why the owner is being asked.
+    pub reason: Option<String>,
+    pub options: Vec<ConsultationOption>,
+    /// The router's recommended option key, when it has one.
+    pub recommendation: Option<String>,
+    pub recommendation_reason: Option<String>,
+    pub request_title: Option<String>,
+    pub request_status: Option<String>,
+    /// Where the request came from, e.g. `MacBook Pro / backplane-demo`.
+    pub origin: Option<String>,
+    pub candidates: Vec<ConsultationCandidate>,
+    /// Exchange's revision of the consultation; the answer must carry it.
+    #[ts(type = "number")]
+    pub revision: u64,
+    #[ts(type = "number")]
+    pub expires_at: Ts,
+    /// When Exchange opened it (or when this server first saw it, if Exchange did not say).
+    #[ts(type = "number")]
+    pub since: Ts,
+    /// True while Exchange is unreachable: shown, but it cannot be answered.
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConsultationOption {
+    pub key: String,
+    pub label: String,
+    pub detail: Option<String>,
+}
+
+/// One candidate workspace and the evidence the router used about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConsultationCandidate {
+    /// Machine or workspace name.
+    pub label: String,
+    /// The option that picks this candidate, when one does.
+    pub option_key: Option<String>,
+    /// Checkout state: `current`, `behind`, `unknown`, or Exchange's own word.
+    pub freshness: Option<String>,
+    pub behind_by: Option<u32>,
+    pub revision: Option<String>,
+    /// Machine load from the AOC observation the router used.
+    pub cpu_pct: Option<u8>,
+    pub session_count: Option<u32>,
+    /// `busy`, `idle` or `unknown` (from the observation).
+    pub activity: Option<String>,
+}
+
+/// The server's view of its Exchange connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ExchangeStatus {
+    /// The last poll succeeded.
+    pub reachable: bool,
+    /// When a poll last succeeded (null: not since this server started).
+    #[ts(type = "number | null")]
+    pub last_ok_at: Option<Ts>,
+    /// When polls started failing (null while reachable).
+    #[ts(type = "number | null")]
+    pub unreachable_since: Option<Ts>,
 }
 
 /// One agent account's weekly usage quota on the wall (one per pool, for an account with several).
@@ -467,4 +560,111 @@ pub struct Fact {
     #[ts(type = "number")]
     pub since: Ts,
     pub confidence: Confidence,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_header() -> Header {
+        Header {
+            session_count: 0,
+            waiting_count: 0,
+            needs_you_count: 0,
+            your_move_count: 0,
+            longest_wait_since: None,
+            working_count: 0,
+            longest_turn_since: None,
+            last_known_count: 0,
+            unobserved_count: 0,
+            machines_total: 0,
+            machines_missing: 0,
+            missing_machine_ids: vec![],
+            idle_count: 0,
+            coverage_observed: 0,
+            coverage_total: 0,
+            pending_enrollment_count: 0,
+        }
+    }
+
+    fn wall(
+        consultations: Option<Vec<ConsultationItem>>,
+        exchange: Option<ExchangeStatus>,
+    ) -> WallSnapshot {
+        WallSnapshot {
+            server_time: 1,
+            stream_id: "st".to_string(),
+            seq: 1,
+            header: empty_header(),
+            attention: vec![],
+            sessions: vec![],
+            machines: vec![],
+            coverage: vec![],
+            machine_attention: vec![],
+            quotas: vec![],
+            consultations,
+            exchange,
+        }
+    }
+
+    /// Without Exchange the wall serializes exactly as before M6.5: no new keys at all.
+    #[test]
+    fn wall_without_exchange_has_no_new_keys() {
+        let json = serde_json::to_value(wall(None, None)).unwrap();
+        let obj = json.as_object().unwrap();
+        assert!(!obj.contains_key("consultations"));
+        assert!(!obj.contains_key("exchange"));
+        // An older wall (no keys) still parses.
+        let back: WallSnapshot = serde_json::from_value(json).unwrap();
+        assert_eq!(back.consultations, None);
+    }
+
+    #[test]
+    fn consultation_round_trips_in_camel_case() {
+        let item = ConsultationItem {
+            id: "c1".to_string(),
+            display_id: Some("BP-81".to_string()),
+            kind: Some("resource_selection".to_string()),
+            question: "Which machine?".to_string(),
+            reason: None,
+            options: vec![ConsultationOption {
+                key: "a".to_string(),
+                label: "build1".to_string(),
+                detail: None,
+            }],
+            recommendation: Some("a".to_string()),
+            recommendation_reason: None,
+            request_title: Some("Legacy rounding".to_string()),
+            request_status: Some("waiting".to_string()),
+            origin: None,
+            candidates: vec![ConsultationCandidate {
+                label: "build1".to_string(),
+                option_key: Some("a".to_string()),
+                freshness: Some("current".to_string()),
+                behind_by: None,
+                revision: None,
+                cpu_pct: Some(85),
+                session_count: Some(3),
+                activity: Some("busy".to_string()),
+            }],
+            revision: 2,
+            expires_at: 10,
+            since: 5,
+            stale: false,
+        };
+        let snap = wall(
+            Some(vec![item]),
+            Some(ExchangeStatus {
+                reachable: true,
+                last_ok_at: Some(9),
+                unreachable_since: None,
+            }),
+        );
+        let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json["consultations"][0]["expiresAt"], 10);
+        assert_eq!(json["consultations"][0]["candidates"][0]["cpuPct"], 85);
+        assert_eq!(json["exchange"]["lastOkAt"], 9);
+        let back: WallSnapshot = serde_json::from_value(json).unwrap();
+        assert_eq!(back, snap);
+    }
 }
