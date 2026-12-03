@@ -4,7 +4,8 @@
  */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { WallSnapshot } from "@aoc/protocol";
-import { alertsFrom, type ConsultationPushDeps, payloadFor, pushConsultations } from "../src/push/notifier";
+import { alertsFrom, type ConsultationPushDeps, createConsultationPusher, payloadFor } from "../src/push/notifier";
+import { TOMBSTONE_MS } from "../src/exchange/store";
 import {
   createExchangeService,
   exchangeWallFields,
@@ -16,6 +17,7 @@ import { emptyWall, type FakeBackplane, loadApp, OWNER_COOKIE, startFakeBackplan
 
 const app = await loadApp();
 const SECOND = "5d2f0a17-91c3-4b8e-a0e4-6c7b8d9e0f12";
+const ID_FIRST = wireConsultation().id as string;
 const fake: FakeBackplane = startFakeBackplane();
 let svc: ExchangeService;
 let changes = 0;
@@ -149,65 +151,70 @@ describe("outage", () => {
   });
 });
 
-describe("push delivery (event-driven from the poller)", () => {
+describe("push delivery (event-driven from the poller, decoupled from it)", () => {
+  type Sub = Parameters<ConsultationPushDeps["sendOne"]>[0];
   type Sent = { endpoint: string; payload: string };
-  const subs = [
-    { endpoint: "https://push.example/a", failures: 0 },
-    { endpoint: "https://push.example/b", failures: 0 },
-  ] as unknown as Parameters<ConsultationPushDeps["sendOne"]>[0][];
+  const sub = (endpoint: string) => ({ endpoint, failures: 0 }) as unknown as Sub;
+  let subs: Sub[];
   let sent: Sent[];
   let listFails: boolean;
-  const deps: ConsultationPushDeps = {
+  /** Per endpoint: what sendOne does. Default: succeed. */
+  let behaviour: Map<string, "ok" | "fail" | "hang">;
+  let onSend: ((alert: { key: string }) => void) | null;
+  const deps = (deadlineMs = 10_000): ConsultationPushDeps => ({
+    deadlineMs,
     listSubscriptions: async () => {
       if (listFails) throw new Error("db down");
       return subs;
     },
-    sendOne: async (sub, alert) => {
-      sent.push({ endpoint: sub.endpoint, payload: payloadFor(alert) });
-      return true;
+    sendOne: (s, alert) => {
+      onSend?.(alert);
+      const b = behaviour.get(s.endpoint) ?? "ok";
+      if (b === "hang") return new Promise<boolean>(() => {});
+      if (b === "fail") return Promise.resolve(false);
+      sent.push({ endpoint: s.endpoint, payload: payloadFor(alert) });
+      return Promise.resolve(true);
     },
-  };
-  const withPush = () => {
+  });
+  let pusher: ReturnType<typeof createConsultationPusher>;
+  const withPush = (deadlineMs?: number) => {
+    pusher = createConsultationPusher(deps(deadlineMs));
     const s = createExchangeService(
       { baseUrl: fake.url, token: "tok", pollMs: 5_000 },
-      { onChange: () => {}, now: () => clock, push: (cards) => pushConsultations(cards, deps) },
+      { onChange: () => {}, now: () => clock, push: pusher.offer },
     );
     setExchangeForTests(s);
     return s;
   };
+  const poll = async (s: ExchangeService) => {
+    await s.poller.pollNow();
+    await s.poller.pushSettled();
+  };
   const sentKeys = () => sent.map((x) => `${x.endpoint} ${JSON.parse(x.payload).tag}`);
+  const ID1 = wireConsultation().id as string;
 
   beforeEach(() => {
+    subs = [sub("https://push.example/a"), sub("https://push.example/b")];
     sent = [];
     listFails = false;
+    behaviour = new Map();
+    onSend = null;
   });
 
-  test("the poll that first sees a card pushes it to every subscriber at once, question only", async () => {
+  test("the poll that first sees a card pushes it to every subscriber, question only", async () => {
     const s = withPush();
-    await s.poller.pollNow();
-    const id = wireConsultation().id as string;
-    expect(sentKeys()).toEqual([`https://push.example/a c:${id}:1`, `https://push.example/b c:${id}:1`]);
-    const payload = JSON.parse(sent[0]!.payload);
-    expect(payload).toEqual({
+    await poll(s);
+    expect(sentKeys()).toEqual([`https://push.example/a c:${ID1}:1`, `https://push.example/b c:${ID1}:1`]);
+    expect(JSON.parse(sent[0]!.payload)).toEqual({
       title: "Needs you · Exchange question",
       body: "Which Windows machine should handle this investigation?",
-      tag: `c:${id}:1`,
+      tag: `c:${ID1}:1`,
       url: "/",
     });
     expect(sent[0]!.payload).not.toContain("Legacy rounding");
     expect(sent[0]!.payload).not.toContain("BP-81");
-
-    // The next poll does not push it again.
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(2);
-  });
-
-  test("a card that opens and is answered before any wall pass is still pushed", async () => {
-    const s = withPush();
-    await s.poller.pollNow();
-    expect(sent).toHaveLength(2);
-    s.store.close(wireConsultation().id as string, "answered_here", clock);
-    expect(s.store.items(clock)).toHaveLength(0);
   });
 
   test("many consultations at once: each its own notification, none folded into a summary", async () => {
@@ -215,64 +222,162 @@ describe("push delivery (event-driven from the poller)", () => {
     fake.consultations = Array.from({ length: 6 }, (_, i) =>
       wireConsultation({ id: `0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6${i}`, question: `Question ${i}?` }),
     );
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(12);
     const bodies = sent.filter((x) => x.endpoint.endsWith("/a")).map((x) => JSON.parse(x.payload).body);
     expect(bodies).toEqual(Array.from({ length: 6 }, (_, i) => `Question ${i}?`));
+  });
+
+  test("a hung push endpoint delays neither the next poll nor outage detection", async () => {
+    behaviour.set("https://push.example/a", "hang");
+    const s = withPush(60_000);
+    const t0 = performance.now();
+    await s.poller.pollNow(); // the push to /a hangs
+    fake.consultations = [wireConsultation(), wireConsultation({ id: SECOND, question: "Second?" })];
+    await s.poller.pollNow();
+    expect(s.store.items(clock).map((c) => c.id).sort()).toEqual([ID1, SECOND].sort());
+    fake.listStatus = 503;
+    await s.poller.pollNow();
+    expect(s.store.status().reachable).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(1_000);
+    // /b got both cards meanwhile.
+    expect(sent.filter((x) => x.endpoint.endsWith("/b"))).toHaveLength(2);
+  });
+
+  test("a send past the deadline counts as failed and is retried, to that subscriber only", async () => {
+    behaviour.set("https://push.example/a", "hang");
+    const s = withPush(50);
+    await poll(s);
+    expect(sentKeys()).toEqual([`https://push.example/b c:${ID1}:1`]);
+    expect([...pusher.deliveredTo(`c:${ID1}:1`)]).toEqual(["https://push.example/b"]);
+    behaviour.delete("https://push.example/a");
+    await poll(s);
+    expect(sentKeys()).toEqual([`https://push.example/b c:${ID1}:1`, `https://push.example/a c:${ID1}:1`]);
+  });
+
+  test("partial fan-out: a failed subscriber is retried, the delivered one is not resent", async () => {
+    behaviour.set("https://push.example/b", "fail");
+    const s = withPush();
+    await poll(s);
+    expect(sentKeys()).toEqual([`https://push.example/a c:${ID1}:1`]);
+    behaviour.delete("https://push.example/b");
+    await poll(s);
+    await poll(s);
+    expect(sentKeys()).toEqual([`https://push.example/a c:${ID1}:1`, `https://push.example/b c:${ID1}:1`]);
+  });
+
+  test("re-checked right before each send: a card closed meanwhile is not pushed", async () => {
+    const s = withPush();
+    fake.consultations = [wireConsultation(), wireConsultation({ id: SECOND, question: "Second?" })];
+    // While the first send is going out, the owner answers the second card.
+    onSend = (alert) => {
+      if (alert.key === `c:${ID1}:1`) s.store.close(SECOND, "answered_here", clock);
+    };
+    subs = [sub("https://push.example/a")];
+    await poll(s);
+    expect(sentKeys()).toEqual([`https://push.example/a c:${ID1}:1`]);
   });
 
   test("an outage pushes nothing; a card that appeared during it is pushed on recovery", async () => {
     const s = withPush();
     fake.listStatus = 503;
     fake.consultations = [];
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(0);
     fake.listStatus = 200;
     fake.consultations = [wireConsultation()];
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(2);
   });
 
   test("a card already pushed is not pushed again after an outage and recovery", async () => {
     const s = withPush();
-    await s.poller.pollNow();
+    await poll(s);
     fake.listStatus = 503;
-    await s.poller.pollNow();
+    await poll(s);
     fake.listStatus = 200;
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(2);
   });
 
-  test("a card is not marked pushed when delivery could not be attempted; the next poll retries", async () => {
+  test("an unreadable subscriber list: nothing marked, the next poll retries", async () => {
     const s = withPush();
     listFails = true;
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(0);
     listFails = false;
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(2);
   });
 
-  test("a new revision pushes again; a restart (new service) may repeat once", async () => {
+  test("a new revision pushes again; a restart (new pusher) may repeat once", async () => {
     let s = withPush();
-    await s.poller.pollNow();
+    await poll(s);
     fake.consultations = [wireConsultation({ revision: 2 })];
-    await s.poller.pollNow();
-    expect(sent.map((x) => JSON.parse(x.payload).tag)).toContain(`c:${wireConsultation().id}:2`);
+    await poll(s);
+    expect(sent.map((x) => JSON.parse(x.payload).tag)).toContain(`c:${ID1}:2`);
     expect(sent).toHaveLength(4);
     s = withPush();
-    await s.poller.pollNow();
+    await poll(s);
     expect(sent).toHaveLength(6);
   });
 
-  test("no push sink wired: nothing is marked, nothing sent", async () => {
+  test("a closed card listed again by an older response is never pushed (or shown)", async () => {
+    const s = withPush();
+    await poll(s);
+    s.store.close(ID1, "closed", clock); // e.g. Exchange answered 410
+    fake.consultations = [wireConsultation({ revision: 2, id: SECOND }), wireConsultation()];
+    await poll(s);
+    expect(s.store.items(clock).map((c) => c.id)).toEqual([SECOND]);
+    expect(sent.filter((x) => JSON.parse(x.payload).tag === `c:${ID1}:1`)).toHaveLength(2);
+  });
+
+  test("no push sink wired: nothing sent", async () => {
     const s = createExchangeService({ baseUrl: fake.url, token: "tok", pollMs: 5_000 }, { onChange: () => {} });
     await s.poller.pollNow();
+    await s.poller.pushSettled();
     expect(sent).toHaveLength(0);
   });
 
   test("the wall-sampling notifier no longer carries consultations", () => {
     const snap = { ...emptyWall(clock), consultations: svc.store.items(clock) };
     expect(alertsFrom(snap).some((a) => a.key.startsWith("c:"))).toBe(false);
+  });
+});
+
+describe("tombstones suppress stale re-listing", () => {
+  test("answered, deferred or closed: an older list cannot bring the card back; a newer revision can", async () => {
+    for (const how of ["answered_here", "deferred_here", "closed"] as const) {
+      fake.consultations = [wireConsultation()];
+      const s = fresh();
+      await s.poller.pollNow();
+      s.store.close(ID_FIRST, how, clock);
+      fake.consultations = [wireConsultation()]; // revision 1, still listed by a lagging response
+      await s.poller.pollNow();
+      expect(s.store.items(clock)).toHaveLength(0);
+      expect(s.store.check(ID_FIRST, clock)).toMatchObject({ ok: false, why: "closed" });
+      fake.consultations = [wireConsultation({ revision: 2 })];
+      await s.poller.pollNow();
+      expect(s.store.items(clock).map((c) => c.revision)).toEqual([2]);
+      expect(s.store.check(ID_FIRST, clock).ok).toBe(true);
+    }
+  });
+
+  test("a card that left the list and comes back at the same revision stays suppressed", async () => {
+    await svc.poller.pollNow();
+    fake.consultations = [];
+    await svc.poller.pollNow();
+    fake.consultations = [wireConsultation()];
+    await svc.poller.pollNow();
+    expect(svc.store.items(clock)).toHaveLength(0);
+  });
+
+  test("the tombstone expires after its lifetime", async () => {
+    await svc.poller.pollNow();
+    svc.store.close(ID_FIRST, "closed", clock);
+    clock += TOMBSTONE_MS + 1;
+    fake.consultations = [wireConsultation({ expires_at: new Date(clock + 60_000).toISOString() })];
+    await svc.poller.pollNow();
+    expect(svc.store.items(clock)).toHaveLength(1);
   });
 });

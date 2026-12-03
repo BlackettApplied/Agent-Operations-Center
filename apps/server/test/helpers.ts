@@ -110,6 +110,8 @@ export interface FakeBackplane {
   url: string;
   requests: RecordedRequest[];
   consultations: unknown[];
+  /** When set, the list response body verbatim (raw JSON text, e.g. with `__proto__` keys). */
+  rawList: string | null;
   listStatus: number;
   decision: (id: string, body: unknown) => { status: number; body: unknown };
   stop: () => void;
@@ -120,6 +122,7 @@ export function startFakeBackplane(): FakeBackplane {
     url: "",
     requests: [],
     consultations: [],
+    rawList: null,
     listStatus: 200,
     decision: () => ({ status: 200, body: { state: "answered" } }),
     stop: () => server.stop(true),
@@ -141,6 +144,9 @@ export function startFakeBackplane(): FakeBackplane {
         if (fake.listStatus !== 200) {
           // Like a careless upstream: the error body echoes the credential it was sent.
           return Response.json({ error: `down; got ${req.headers.get("authorization")}` }, { status: fake.listStatus });
+        }
+        if (fake.rawList !== null) {
+          return new Response(fake.rawList, { headers: { "content-type": "application/json" } });
         }
         return Response.json({ consultations: fake.consultations, cursor: "c-1" });
       }

@@ -9,7 +9,7 @@ import { app, audience, dashboardDir, dashboardIndexPath, hostname, port } from 
 import { startExchange } from "./exchange/service";
 import { startMetrics } from "./metrics/store";
 import { runConnectivityAndAgingSweep } from "./projection/engine";
-import { ensureRunning as ensurePushNotifier, pushConsultations } from "./push/notifier";
+import { createConsultationPusher, ensureRunning as ensurePushNotifier } from "./push/notifier";
 import { runtime } from "./state/runtime";
 import { wallBroadcaster } from "./wall/sse";
 
@@ -22,10 +22,7 @@ await runtime.hydrateActivityFromDb().catch((err) => {
 
 ensurePushNotifier();
 startMetrics();
-const exchangeOn = startExchange(
-  () => wallBroadcaster.notifyChange(),
-  (cards) => pushConsultations(cards),
-);
+const exchangeOn = startExchange(() => wallBroadcaster.notifyChange(), createConsultationPusher().offer);
 
 let sweeping = false;
 setInterval(async () => {

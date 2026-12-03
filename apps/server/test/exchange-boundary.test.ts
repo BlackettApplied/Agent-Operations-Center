@@ -178,6 +178,18 @@ describe("the one answer route", () => {
     "application/json-patch+json",
     "application/json; charset=latin1",
     "application/json; boundary=x",
+    'application/json; charset="utf-8',
+    'application/json; charset=utf-8"',
+    "application/json; charset='utf-8'",
+    'application/json; charset=""utf-8""',
+    "application/json;",
+    "application/json; charset=",
+    "application/json; charset=utf-8;",
+    "application/json; charset=utf-8; x=1",
+    "application/json; charset=utf-8, text/plain",
+    "application/json, text/plain",
+    "application/json; charset=utf8",
+    "application/json charset=utf-8",
     "application/x-www-form-urlencoded",
     "multipart/form-data",
   ])("rejects content type %s without forwarding", async (type) => {
@@ -186,7 +198,13 @@ describe("the one answer route", () => {
     expect(nonPollRequests()).toHaveLength(0);
   });
 
-  test.each(["application/json", "application/json; charset=utf-8", "Application/JSON;charset=UTF-8"])(
+  test.each([
+    "application/json",
+    "application/json; charset=utf-8",
+    "Application/JSON;charset=UTF-8",
+    'application/json; charset="utf-8"',
+    'application/json ;charset = "UTF-8"',
+  ])(
     "accepts content type %s",
     async (type) => {
       const res = await req("POST", ANSWER, { body: answerBody(), headers: { "content-type": type } });

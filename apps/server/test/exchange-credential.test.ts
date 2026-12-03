@@ -5,7 +5,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createExchangeService, type ExchangeService, setExchangeForTests } from "../src/exchange/service";
-import { type ConsultationPushDeps, payloadFor, pushConsultations } from "../src/push/notifier";
+import { MAX_JSON_DEPTH } from "../src/exchange/client";
+import { type ConsultationPushDeps, createConsultationPusher, payloadFor } from "../src/push/notifier";
 import { type FakeBackplane, loadApp, OWNER_COOKIE, startFakeBackplane, wireConsultation } from "./helpers";
 
 const SECRET = "SENTINEL-consult-credential-7f3a9c1e5b2d4086";
@@ -55,10 +56,11 @@ beforeAll(async () => {
   fake.consultations = [leakyCard()];
   svc = createExchangeService(
     { baseUrl: fake.url, token: SECRET, pollMs: 60_000 },
-    { onChange: () => {}, push: (cards) => pushConsultations(cards, deps) },
+    { onChange: () => {}, push: createConsultationPusher(deps).offer },
   );
   setExchangeForTests(svc);
   await svc.poller.pollNow();
+  await svc.poller.pushSettled();
 });
 
 afterAll(() => {
@@ -116,6 +118,64 @@ describe("a sentinel credential echoed by Exchange", () => {
       expect(text).not.toContain("bad credential");
     },
   );
+
+  test("in a nested, over-depth or __proto__/inherited position, it reaches no output", async () => {
+    let deep: Record<string, unknown> = { question: SECRET, title: SECRET };
+    for (let i = 0; i < MAX_JSON_DEPTH + 2; i++) deep = { observation: deep, machine: deep };
+    const base = wireConsultation({ id: "5d2f0a17-91c3-4b8e-a0e4-6c7b8d9e0f12", reason: undefined, question: "Own question?" });
+    const card = {
+      ...base,
+      candidates: [{ device_name: "build1", observation: deep, extra: { a: { b: { c: SECRET } } } }],
+      request: { title: "T", status: "waiting", nested: { deeper: { deepest: SECRET } } },
+    };
+    const json = JSON.stringify(card).slice(1);
+    // Own keys named __proto__/constructor (JSON.parse creates them), carrying fields the card
+    // lacks, plus a second card that only has a smuggled question.
+    const smuggledOnly = JSON.stringify(wireConsultation({ id: "6e3a1b28-02d4-4c9f-b1f5-7d8c9e0a1b23", question: undefined })).slice(1);
+    fake.rawList =
+      `{"consultations":[` +
+      `{"__proto__":{"reason":"R ${SECRET}","recommendation_reason":"${SECRET}"},"constructor":{"prototype":{"reason":"${SECRET}"}},${json},` +
+      `{"__proto__":{"question":"Q ${SECRET}"},${smuggledOnly}` +
+      `],"__proto__":{"consultations":[{"question":"${SECRET}"}]}}`;
+    pushed.length = 0;
+    const fresh = createExchangeService(
+      { baseUrl: fake.url, token: "a-different-token-so-redaction-is-not-what-saves-us", pollMs: 60_000 },
+      { onChange: () => {}, push: createConsultationPusher(deps).offer },
+    );
+    setExchangeForTests(fresh);
+    try {
+      await fresh.poller.pollNow();
+      await fresh.poller.pushSettled();
+      const items = fresh.store.items(Date.now());
+      expect(items.map((c) => c.question)).toEqual(["Own question?"]);
+      expect(items[0]!.reason).toBeNull();
+
+      const wall = await (await app.request("/api/v1/wall", { headers: { cookie: OWNER_COOKIE } })).text();
+      expect(wall).not.toContain(SECRET);
+      expect(wall).toContain("Own question?");
+
+      const ctrl = new AbortController();
+      const res = await app.request("/api/v1/stream", { headers: { cookie: OWNER_COOKIE }, signal: ctrl.signal });
+      const reader = res.body!.getReader();
+      let sse = "";
+      while (!sse.includes("consultations")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sse += new TextDecoder().decode(value);
+      }
+      ctrl.abort();
+      await reader.cancel().catch(() => {});
+      expect(sse).toContain("Own question?");
+      expect(sse).not.toContain(SECRET);
+
+      expect(pushed.length).toBeGreaterThan(0);
+      for (const p of pushed) expect(p).not.toContain(SECRET);
+      expect(({} as { reason?: unknown }).reason).toBeUndefined(); // no prototype pollution
+    } finally {
+      fake.rawList = null;
+      setExchangeForTests(svc);
+    }
+  });
 
   test("is not in the logs, including failed polls whose error bodies echo it", async () => {
     for (const status of [401, 403, 500, 502]) {

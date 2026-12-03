@@ -220,6 +220,24 @@ export function consultationAlert(c: Pick<ConsultationItem, "id" | "revision" | 
 export interface ConsultationPushDeps {
   listSubscriptions: () => Promise<SubRow[]>;
   sendOne: (sub: SubRow, alert: Alert) => Promise<boolean>;
+  /** Application deadline per send; past it the send counts as failed and is retried later. */
+  deadlineMs?: number;
+}
+
+/** Per-send application deadline (Web Push requests also carry this as their socket timeout). */
+export const PUSH_DEADLINE_MS = 10_000;
+const MAX_DELIVERED_PER_CARD = 1_000;
+
+class DeadlineError extends Error {
+  override name = "DeadlineError";
+}
+
+function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DeadlineError(`push send exceeded ${ms} ms`)), ms);
+  });
+  return Promise.race([p, deadline]).finally(() => clearTimeout(timer));
 }
 
 const defaultPushDeps: ConsultationPushDeps = {
@@ -227,25 +245,60 @@ const defaultPushDeps: ConsultationPushDeps = {
   sendOne: (sub, alert) => send(sub, alert),
 };
 
+export interface ConsultationPusher {
+  /** The Exchange poller's push sink (never awaited by the poll loop). */
+  offer: (cards: ConsultationItem[], stillOpen: (id: string, revision: number) => boolean) => Promise<void>;
+  /** Tests: endpoints that have this card (`c:<id>:<revision>`). */
+  deliveredTo: (key: string) => ReadonlySet<string>;
+}
+
 /**
- * M6.5: push consultations the Exchange poller just saw open, each as its own notification to
- * every subscriber (consultations are Needs you), never batched into a summary. Throws only when
- * the subscriber list cannot be read, so the poller retries; a refused send is the push
- * service's verdict on that subscription and is handled like every other alert.
+ * M6.5: Web Push for Exchange consultations, each its own notification (never a summary).
+ *
+ * Delivery is tracked per card per subscriber, in memory and bounded (pruned to the open cards on
+ * every offer): a send that failed or timed out is retried on the next poll, to that subscriber
+ * only. Right before each send the card is re-checked (`stillOpen`), so an answered, closed or
+ * re-revised card is never pushed late. A restart forgets deliveries, so a card still open may be
+ * pushed once more (spec 02 §4); a new subscriber gets the cards that are open now.
  */
-export async function pushConsultations(
-  cards: ConsultationItem[],
-  deps: ConsultationPushDeps = defaultPushDeps,
-): Promise<void> {
-  if (cards.length === 0) return;
-  const subs = await deps.listSubscriptions();
-  if (subs.length === 0) return;
-  const alerts = cards.map(consultationAlert);
-  await Promise.all(
-    subs.map(async (sub) => {
-      for (const alert of alerts) await deps.sendOne(sub, alert);
-    }),
-  );
+export function createConsultationPusher(deps: ConsultationPushDeps = defaultPushDeps): ConsultationPusher {
+  const deadlineMs = deps.deadlineMs ?? PUSH_DEADLINE_MS;
+  const delivered = new Map<string, Set<string>>();
+  const inFlight = new Set<string>();
+
+  async function offer(cards: ConsultationItem[], stillOpen: (id: string, revision: number) => boolean) {
+    const open = new Map(cards.map((c) => [consultationAlert(c).key, c]));
+    for (const key of delivered.keys()) if (!open.has(key)) delivered.delete(key);
+    if (open.size === 0) return;
+
+    const subs = await deps.listSubscriptions();
+    await Promise.all(
+      subs.map(async (sub) => {
+        for (const [key, card] of open) {
+          const got = delivered.get(key);
+          const slot = `${key} ${sub.endpoint}`;
+          if (got?.has(sub.endpoint) || inFlight.has(slot)) continue;
+          if (!stillOpen(card.id, card.revision)) continue;
+          inFlight.add(slot);
+          try {
+            const ok = await withDeadline(deps.sendOne(sub, consultationAlert(card)), deadlineMs);
+            if (ok && open.has(key)) {
+              const set = delivered.get(key) ?? new Set<string>();
+              if (set.size < MAX_DELIVERED_PER_CARD) set.add(sub.endpoint);
+              delivered.set(key, set);
+            }
+          } catch (err) {
+            if (!(err instanceof DeadlineError)) throw err;
+            console.warn(`[aoc-server] Push send timed out after ${deadlineMs} ms; retrying next poll`);
+          } finally {
+            inFlight.delete(slot);
+          }
+        }
+      }),
+    );
+  }
+
+  return { offer, deliveredTo: (key) => delivered.get(key) ?? new Set() };
 }
 
 async function poll(): Promise<void> {
@@ -314,6 +367,7 @@ async function send(sub: SubRow, alert: Alert): Promise<boolean> {
         vapidDetails: { subject: VAPID_SUBJECT, publicKey: keys.publicKey, privateKey: keys.privateKey },
         TTL: 60 * 60,
         urgency: alert.category === "needs_you" ? "high" : "normal",
+        timeout: PUSH_DEADLINE_MS,
       },
     );
     await db

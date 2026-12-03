@@ -7,7 +7,8 @@ import {
   LIMITS,
   normalizeConsultation,
   normalizeConsultationList,
-  scrubSecret,
+  MAX_JSON_DEPTH,
+  sanitizeJson,
 } from "../src/exchange/client";
 import { parseExchangeBaseUrl, readExchangeConfig } from "../src/exchange/config";
 import { startFakeBackplane, wireConsultation } from "./helpers";
@@ -152,15 +153,15 @@ describe("decision outcomes (by status code only, AOC-owned text)", () => {
   });
 });
 
-describe("credential scrubbing", () => {
-  test("every string, at any depth, loses the secret; the result is still clipped", () => {
-    const secret = "tok-SENTINEL-9f8e7d6c5b4a";
-    const scrubbed = scrubSecret(
-      { a: `x${secret}y`, b: [{ c: secret }], [secret]: 1, n: 3, d: { e: { f: `${secret}${secret}` } } },
-      secret,
+describe("sanitizing Exchange JSON", () => {
+  const secret = "tok-SENTINEL-9f8e7d6c5b4a";
+
+  test("every string, at any kept depth, loses the secret; the result is still clipped", () => {
+    const out = JSON.stringify(
+      sanitizeJson({ a: `x${secret}y`, b: [{ c: secret }], [secret]: 1, n: 3, d: { e: { f: `${secret}${secret}` } } }, secret),
     );
-    expect(JSON.stringify(scrubbed)).not.toContain(secret);
-    expect(scrubbed).toMatchObject({ a: "x[redacted]y", b: [{ c: "[redacted]" }], n: 3 });
+    expect(out).not.toContain(secret);
+    expect(JSON.parse(out)).toEqual({ a: "x[redacted]y", b: [{ c: "[redacted]" }], n: 3, d: { e: { f: "[redacted][redacted]" } } });
     const list = normalizeConsultationList(
       { consultations: [wireConsultation({ question: `${"q".repeat(600)}${secret}` })] },
       secret,
@@ -169,9 +170,60 @@ describe("credential scrubbing", () => {
     expect(JSON.stringify(list)).not.toContain(secret);
   });
 
+  test("anything past the depth cap is dropped, not kept raw", () => {
+    let deep: Record<string, unknown> = { leak: secret, other: "raw" };
+    for (let i = 0; i < MAX_JSON_DEPTH + 3; i++) deep = { next: deep };
+    const out = sanitizeJson({ top: "ok", deep }, secret);
+    const text = JSON.stringify(out);
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain("raw");
+    expect(text).toContain('"top":"ok"');
+  });
+
+  test("output objects have no prototype and only own data properties", () => {
+    const proto = { question: `inherited ${secret}` };
+    const input = Object.create(proto) as Record<string, unknown>;
+    input.id = "x";
+    Object.defineProperty(input, "getter", { enumerable: true, get: () => secret });
+    const out = sanitizeJson(input, null) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(out)).toBeNull();
+    expect(Object.keys(out)).toEqual(["id"]);
+    expect("question" in out).toBe(false);
+  });
+
+  test("__proto__, constructor and prototype keys are dropped (JSON.parse makes them own keys)", () => {
+    const parsed = JSON.parse(
+      `{"__proto__":{"question":"Q ${secret}","polluted":true},"constructor":{"prototype":{"x":1}},"prototype":{"y":2},"ok":1}`,
+    );
+    const out = sanitizeJson(parsed, null) as Record<string, unknown>;
+    expect(Object.keys(out)).toEqual(["ok"]);
+    expect((out as { question?: unknown }).question).toBeUndefined();
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+  });
+
+  test("a card that only has an inherited or __proto__-smuggled question is not a card", () => {
+    const smuggled = JSON.parse(JSON.stringify(wireConsultation({ question: undefined })));
+    const viaProto = JSON.parse(
+      `{"__proto__":{"question":"Q ${secret}","reason":"R ${secret}"},${JSON.stringify(smuggled).slice(1)}`,
+    );
+    expect(normalizeConsultation(viaProto, secret)).toBeNull();
+    const inherited = Object.assign(Object.create({ question: `Q ${secret}` }), smuggled);
+    expect(normalizeConsultation(inherited, secret)).toBeNull();
+    // An own question with a smuggled reason: the card shows, the reason does not.
+    const mixed = JSON.parse(`{"__proto__":{"reason":"R ${secret}"},${JSON.stringify(wireConsultation({ reason: undefined })).slice(1)}`);
+    const c = normalizeConsultation(mixed, secret)!;
+    expect(c.reason).toBeNull();
+    expect(JSON.stringify(c)).not.toContain(secret);
+  });
+
+  test("the normalizer never reads an unsanitized object", () => {
+    // Plain objects nested in a sanitized tree would be refused too; normalizeConsultation always sanitizes.
+    expect(normalizeConsultation(wireConsultation())).not.toBeNull();
+  });
+
   test("a card whose id carried the secret is dropped, not shown", () => {
-    const secret = "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f";
-    expect(normalizeConsultationList({ consultations: [wireConsultation()] }, secret)).toHaveLength(0);
+    const idSecret = "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f";
+    expect(normalizeConsultationList({ consultations: [wireConsultation()] }, idSecret)).toHaveLength(0);
   });
 });
 

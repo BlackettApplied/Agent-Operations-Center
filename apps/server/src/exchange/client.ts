@@ -79,8 +79,13 @@ type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 
 type Obj = Record<string, unknown>;
 
+/**
+ * A sanitized object: only `sanitizeJson()` output qualifies (null prototype, own data properties
+ * only). Anything else, including a plain object straight from `JSON.parse`, is not read, so the
+ * normalizer can never see an inherited or `__proto__`-smuggled property.
+ */
 function isObj(v: unknown): v is Obj {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
+  return typeof v === "object" && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === null;
 }
 
 function clip(v: unknown, max: number): string | null {
@@ -217,27 +222,85 @@ function originOf(o: Obj): string | null {
   return null;
 }
 
-/**
- * Replace every occurrence of `secret` in every string of a JSON value with `[redacted]`.
- * Runs on the raw response before normalization, so the clipping that follows caps the result.
- */
-export function scrubSecret<T>(value: T, secret: string | null): T {
-  if (!secret) return value;
-  const walk = (v: unknown, depth: number): unknown => {
-    if (typeof v === "string") return v.includes(secret) ? v.split(secret).join(REDACTED) : v;
-    if (depth > 12 || v === null || typeof v !== "object") return v;
-    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
-    const out: Obj = {};
-    for (const [k, x] of Object.entries(v as Obj)) out[k.includes(secret) ? REDACTED : k] = walk(x, depth + 1);
-    return out;
-  };
-  return walk(value, 0) as T;
-}
+/** How deep a list response is read; anything deeper is dropped (a card needs about 7 levels). */
+export const MAX_JSON_DEPTH = 10;
+const MAX_ARRAY_ITEMS = 500;
+const MAX_OBJECT_KEYS = 200;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export const REDACTED = "[redacted]";
 
-/** One wire card -> view card, or null when it lacks what a card needs. */
-export function normalizeConsultation(raw: unknown): ExchangeConsultation | null {
+/** Replace every occurrence of `secret` in `text` (then the caller clips). */
+export function redact(text: string, secret: string | null): string {
+  return secret && text.includes(secret) ? text.split(secret).join(REDACTED) : text;
+}
+
+/**
+ * The only way Exchange JSON enters the normalizer. Builds a fresh tree of null-prototype objects
+ * from OWN enumerable properties only, so nothing inherited can be read. Strings are redacted of
+ * the consult credential; keys that are `__proto__`/`constructor`/`prototype` or that contain the
+ * credential are dropped; anything past `MAX_JSON_DEPTH` (or the size caps) is dropped, never kept
+ * raw; non-JSON values are dropped.
+ */
+export function sanitizeJson(value: unknown, secret: string | null, depth = 0): unknown {
+  if (typeof value === "string") return redact(value, secret);
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "boolean" || value === null) return value;
+  if (typeof value !== "object" || depth >= MAX_JSON_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    const n = Math.min(value.length, MAX_ARRAY_ITEMS);
+    for (let i = 0; i < n; i++) {
+      if (!Object.hasOwn(value, i)) continue;
+      const v = sanitizeJson(value[i], secret, depth + 1);
+      if (v !== undefined) out.push(v);
+    }
+    return out;
+  }
+  const out: Obj = Object.create(null);
+  let kept = 0;
+  for (const k of Object.keys(value)) {
+    if (kept >= MAX_OBJECT_KEYS) break;
+    if (FORBIDDEN_KEYS.has(k) || (secret && k.includes(secret))) continue;
+    const desc = Object.getOwnPropertyDescriptor(value, k);
+    if (!desc || !("value" in desc)) continue; // no getters
+    const v = sanitizeJson(desc.value, secret, depth + 1);
+    if (v === undefined) continue;
+    Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true });
+    kept += 1;
+  }
+  return out;
+}
+
+/** The final guard on a normalized card: redact any string that still carries the secret, then
+ * keep it no longer than it was (it was clipped already). */
+function guardCard<T>(card: T, secret: string | null): T {
+  if (!secret) return card;
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") {
+      if (!v.includes(secret)) return v;
+      const r = redact(v, secret);
+      return r.length > v.length ? r.slice(0, v.length) : r;
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") {
+      const o: Record<string, unknown> = {};
+      for (const k of Object.keys(v)) o[k] = walk((v as Record<string, unknown>)[k]);
+      return o;
+    }
+    return v;
+  };
+  return walk(card) as T;
+}
+
+/** One wire card -> view card, or null when it lacks what a card needs. Sanitizes first. */
+export function normalizeConsultation(raw: unknown, secret: string | null = null): ExchangeConsultation | null {
+  const card = normalizeSanitized(sanitizeJson(raw, secret));
+  return card ? guardCard(card, secret) : null;
+}
+
+/** Reads only a `sanitizeJson()` tree (see `isObj`): known fields, own properties. */
+function normalizeSanitized(raw: unknown): ExchangeConsultation | null {
   if (!isObj(raw)) return null;
   const id = typeof raw.id === "string" && CONSULTATION_ID_RE.test(raw.id) ? raw.id : null;
   const question = clip(raw.question, LIMITS.question);
@@ -260,7 +323,7 @@ export function normalizeConsultation(raw: unknown): ExchangeConsultation | null
   // An empty option list is a guidance-only question (e.g. no resource found): still a card,
   // answerable with guidance or a deferral (spec 02 §5.2).
 
-  const req = isObj(raw.request) ? (raw.request as Obj) : {};
+  const req: Obj = isObj(raw.request) ? (raw.request as Obj) : Object.create(null);
   const observations = [raw.observations_used, raw.observations]
     .find((v) => Array.isArray(v)) as unknown[] | undefined;
   const obsList = (observations ?? []).filter(isObj);
@@ -300,7 +363,7 @@ export function normalizeConsultation(raw: unknown): ExchangeConsultation | null
 
 /** `{consultations: [...]}` (with an optional cursor) or a bare array. Scrubs `secret` first. */
 export function normalizeConsultationList(raw: unknown, secret: string | null = null): ExchangeConsultation[] {
-  const body = scrubSecret(raw, secret);
+  const body = sanitizeJson(raw, secret);
   const list = Array.isArray(body)
     ? body
     : isObj(body) && Array.isArray(body.consultations)
@@ -312,7 +375,8 @@ export function normalizeConsultationList(raw: unknown, secret: string | null = 
   const out: ExchangeConsultation[] = [];
   const ids = new Set<string>();
   for (const raw of list) {
-    const c = normalizeConsultation(raw);
+    const n = normalizeSanitized(raw);
+    const c = n ? guardCard(n, secret) : null;
     if (!c || ids.has(c.id)) continue;
     ids.add(c.id);
     out.push(c);

@@ -25,8 +25,11 @@ const ALLOWED_KEYS = new Set(["choice", "guidance", "defer", "revision"]);
 
 const NOT_FOUND = { error: "NOT_FOUND", message: "API route not found" } as const;
 
-/** Exactly `application/json`, optionally with a UTF-8 charset parameter. */
-const JSON_CONTENT_TYPE_RE = /^application\/json\s*(;\s*charset\s*=\s*"?utf-8"?\s*)?$/i;
+/**
+ * Exactly `application/json`, optionally followed by one `charset=utf-8` parameter (bare, or in
+ * matching double quotes). Case-insensitive; everything else is refused.
+ */
+const JSON_CONTENT_TYPE_RE = /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i;
 
 /** Consultation ids with an answer on its way to Exchange (a double click, two tabs). */
 const inFlight = new Set<string>();

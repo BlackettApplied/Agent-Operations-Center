@@ -12,11 +12,14 @@ import { ConsultationStore } from "./store";
 export const MAX_BACKOFF_MS = 60_000;
 
 /**
- * Delivers Web Push for consultations seen open for the first time. Resolves once delivery was
- * attempted for the current subscribers; rejects when it could not be (the cards are retried on
- * the next poll).
+ * Delivers Web Push for open consultations. Called (never awaited) after every successful poll
+ * with every open, answerable card; the sink tracks per subscriber what it already delivered, so
+ * it only sends what is missing. `stillOpen` is re-checked right before each send.
  */
-export type ConsultationPushSink = (cards: ConsultationItem[]) => Promise<void>;
+export type ConsultationPushSink = (
+  cards: ConsultationItem[],
+  stillOpen: (id: string, revision: number) => boolean,
+) => Promise<void>;
 
 export interface PollerOptions {
   pollMs: number;
@@ -34,8 +37,8 @@ export class ExchangePoller {
   private running = false;
   private inflight: Promise<void> | null = null;
   private again = false;
-  /** Push keys already delivered, pruned to the open list; in memory (a restart may repeat). */
-  private pushed = new Set<string>();
+  /** The latest push dispatch (tests wait on it; the poll loop never does). */
+  private lastPush: Promise<void> = Promise.resolve();
   failures = 0;
 
   constructor(
@@ -99,28 +102,28 @@ export class ExchangePoller {
     }
     this.failures = 0;
     if (this.store.applyList(list, now())) this.opts.onChange?.();
-    await this.pushNew(now());
+    this.dispatchPush(now());
   }
 
   /**
-   * Push every open, answerable card not pushed yet. Runs only after a successful poll, so a
-   * card is never marked pushed while Exchange is unreachable; a card that could not be
-   * delivered is retried on the next poll while it is still open.
+   * Hand every open, answerable card to the push sink without waiting: a slow or hung push
+   * service never delays the next poll or outage detection. Runs only after a successful poll,
+   * so nothing is pushed while Exchange is unreachable.
    */
-  private async pushNew(now: number): Promise<void> {
-    const cards = this.store.items(now).filter((c) => !c.stale);
-    const open = new Set(cards.map(pushKey));
-    for (const k of this.pushed) if (!open.has(k)) this.pushed.delete(k);
+  private dispatchPush(now: number): void {
     const sink = this.opts.push?.() ?? null;
     if (!sink) return;
-    const fresh = cards.filter((c) => !this.pushed.has(pushKey(c)));
-    if (fresh.length === 0) return;
-    try {
-      await sink(fresh);
-      for (const c of fresh) this.pushed.add(pushKey(c));
-    } catch (err) {
+    const cards = this.store.items(now).filter((c) => !c.stale);
+    const clock = this.opts.now ?? Date.now;
+    const run = sink(cards, (id, revision) => this.store.stillOpen(id, revision, clock())).catch((err) => {
       console.warn(`[aoc-server] Exchange consultation push failed; retrying next poll (${(err as Error).name})`);
-    }
+    });
+    this.lastPush = run;
+  }
+
+  /** Tests: resolves when the latest push dispatch settled. */
+  pushSettled(): Promise<void> {
+    return this.lastPush;
   }
 }
 
