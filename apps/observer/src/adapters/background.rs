@@ -1494,11 +1494,18 @@ pub fn notification_task_ids(prompt: &str) -> Vec<String> {
     ids
 }
 
-/// Claude Code runs Bash-tool commands through a shell that sources its shell snapshot.
+/// Claude Code runs Bash-tool commands through a shell that sources its shell snapshot. On
+/// Windows its shell tool instead starts `cmd.exe /c "... powershell.exe -Command
+/// $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT ..."` (the script itself travels in the
+/// environment), so that variable's name marks the shell there.
 fn is_bash_tool_shell(p: &Process) -> bool {
-    p.cmd()
-        .iter()
-        .any(|a| a.to_string_lossy().contains("shell-snapshots"))
+    let argv: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    is_bash_tool_argv(&argv)
+}
+
+fn is_bash_tool_argv(argv: &[String]) -> bool {
+    argv.iter()
+        .any(|a| a.contains("shell-snapshots") || a.contains("CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT"))
 }
 
 #[cfg(test)]
@@ -1872,6 +1879,21 @@ mod tests {
         let p = "<task-notification>\n<task-id>bc4gr3wyj</task-id>\n<status>completed</status>\n<summary>x</summary>\n</task-notification>\n<task-notification><task-id>a15</task-id></task-notification>";
         assert_eq!(notification_task_ids(p), vec!["bc4gr3wyj", "a15"]);
         assert!(notification_task_ids("please look at <task-id>x</task-id>").is_empty());
+    }
+
+    #[test]
+    fn claude_tool_shells_are_recognised_on_every_platform() {
+        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert!(is_bash_tool_argv(&v(
+            "/bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test'"
+        )));
+        // Windows: `cmd.exe /q /d /s /c "chcp 65001 >nul & powershell.exe ... -Command
+        // \"$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT; ...\" > ...\tasks\b1.output"`.
+        assert!(is_bash_tool_argv(&v(
+            r#"C:\Windows\System32\cmd.exe /q /d /s /c ""C:\Windows\System32\chcp.com" 65001 >nul & "powershell.exe" -NoProfile -Command "$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT; Invoke-Expression -Command $__claudeCodeScript" > "C:\Temp\claude\tasks\b1.output" 2>&1""#
+        )));
+        assert!(!is_bash_tool_argv(&v("cmd.exe /c npm run build")));
+        assert!(!is_bash_tool_argv(&v("powershell.exe -NoProfile -File build.ps1")));
     }
 
     #[test]
