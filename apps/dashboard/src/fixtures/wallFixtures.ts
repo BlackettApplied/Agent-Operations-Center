@@ -1,5 +1,6 @@
 import type {
   AttentionItem,
+  ConsultationItem,
   CoverageGap,
   Evidence,
   Machine,
@@ -21,7 +22,9 @@ export type WallFixtureName =
   | "missing"
   | "overflow"
   | "busy"
-  | "metrics";
+  | "metrics"
+  | "consult"
+  | "consult-stale";
 export type FixtureName = WallFixtureName | "pending" | "login";
 
 export const DEMO_FIXTURES: ReadonlyArray<{ id: FixtureName; keyNum: string; label: string }> = [
@@ -36,6 +39,8 @@ export const DEMO_FIXTURES: ReadonlyArray<{ id: FixtureName; keyNum: string; lab
   { id: "pending", keyNum: "9", label: "Pending" },
   { id: "metrics", keyNum: "0", label: "Metrics" },
   { id: "busy", keyNum: "b", label: "Busy" },
+  { id: "consult", keyNum: "c", label: "Consult" },
+  { id: "consult-stale", keyNum: "x", label: "Exchange down" },
 ];
 
 export function isWallFixture(name: FixtureName | null): name is WallFixtureName {
@@ -50,7 +55,9 @@ export function isWallFixture(name: FixtureName | null): name is WallFixtureName
     name === "missing" ||
     name === "overflow" ||
     name === "busy" ||
-    name === "metrics"
+    name === "metrics" ||
+    name === "consult" ||
+    name === "consult-stale"
   );
 }
 
@@ -68,6 +75,8 @@ export function parseFixtureParam(search: string): FixtureName | null {
     raw === "overflow" ||
     raw === "busy" ||
     raw === "metrics" ||
+    raw === "consult" ||
+    raw === "consult-stale" ||
     raw === "pending" ||
     raw === "login"
   ) {
@@ -2028,8 +2037,79 @@ function buildMetrics(now: number): WallSnapshot {
   };
 }
 
+/** M6.5: Exchange consultations in Needs you (the spec 02 §4.1 example, plus a second ask). */
+export function fixtureConsultations(now: number, stale = false): ConsultationItem[] {
+  return [
+    {
+      id: "0b6c9a52-6f1e-4c55-9a7e-3d1c2b4a5e6f",
+      displayId: "BP-81",
+      kind: "resource_selection",
+      question: "Which Windows machine should handle this investigation?",
+      reason: "Both Windows machines have the checkout. workstation is behind by 14 commits and build1 is under heavy load.",
+      options: [
+        { key: "a", label: "build1", detail: "Current revision; machine under heavy load" },
+        { key: "b", label: "workstation", detail: "Idle; 14 commits behind" },
+      ],
+      recommendation: "a",
+      recommendationReason: "The read-only session is light and needs current source.",
+      requestTitle: "Legacy rounding behavior for the Rust port",
+      requestStatus: "waiting",
+      origin: "MacBook Pro / backplane-demo",
+      candidates: [
+        { label: "build1", optionKey: "a", freshness: "current", behindBy: 0, revision: "a1b2c3d", cpuPct: 85, sessionCount: 3, activity: "busy" },
+        { label: "workstation", optionKey: "b", freshness: "behind", behindBy: 14, revision: "9f8e7d6", cpuPct: 4, sessionCount: 0, activity: "idle" },
+      ],
+      revision: 1,
+      expiresAt: now + 12 * 60_000 + 31_000,
+      since: now - 2 * 60_000 - 29_000,
+      stale,
+    },
+    {
+      id: "5d2f0a17-91c3-4b8e-a0e4-6c7b8d9e0f12",
+      displayId: "BP-84",
+      kind: "resource_selection",
+      question: "No machine has the asset pipeline checkout. Wait for one, or skip this request?",
+      reason: "The request needs the asset-pipeline repository and no workspace offers it.",
+      options: [
+        { key: "wait", label: "Wait for a machine", detail: null },
+        { key: "skip", label: "Skip it", detail: null },
+      ],
+      recommendation: null,
+      recommendationReason: null,
+      requestTitle: "Compare texture compression settings",
+      requestStatus: "waiting",
+      origin: "build1 / game-client-tools",
+      candidates: [],
+      revision: 2,
+      expiresAt: now + 48_000,
+      since: now - 14 * 60_000,
+      stale,
+    },
+  ];
+}
+
+function buildConsult(now: number, stale: boolean): WallSnapshot {
+  return {
+    ...buildAttention(now),
+    streamId: "st_fixture_consult",
+    consultations: fixtureConsultations(now, stale),
+    exchange: stale
+      ? { reachable: false, lastOkAt: now - 95_000, unreachableSince: now - 90_000 }
+      : { reachable: true, lastOkAt: now - 2_000, unreachableSince: null },
+  };
+}
+
 export function createFixtureBundle(name: WallFixtureName, now = Date.now()): FixtureBundle {
   switch (name) {
+    case "consult":
+    case "consult-stale":
+      return {
+        snapshot: buildConsult(now, name === "consult-stale"),
+        streamStatus: "live",
+        lastMessageAt: now - 1000,
+        droppedAt: null,
+        reconnectAttempt: 0,
+      };
     case "calm":
       return {
         snapshot: buildCalm(now),

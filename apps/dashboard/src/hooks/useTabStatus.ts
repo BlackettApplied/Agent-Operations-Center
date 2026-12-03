@@ -41,13 +41,18 @@ export function useTabStatus(
     const liveMachineAttn = (snapshot.machineAttention ?? []).filter(
       (item) => item.freshness === "live",
     );
+    // M6.5: answerable Exchange consultations are Needs you too.
+    const liveConsults = (snapshot.consultations ?? []).filter(
+      (c) => !c.stale && c.expiresAt > snapshot.serverTime,
+    ).length;
+    const needsYou = h.needsYouCount + liveConsults;
 
-    if (h.needsYouCount > 0) {
+    if (needsYou > 0) {
       document.title =
         h.yourMoveCount > 0
-          ? `(${h.needsYouCount}) Needs you · ${h.yourMoveCount} your move · AOC`
-          : `(${h.needsYouCount}) Needs you · AOC`;
-      setFavicon("#ffb62e", h.needsYouCount);
+          ? `(${needsYou}) Needs you · ${h.yourMoveCount} your move · AOC`
+          : `(${needsYou}) Needs you · AOC`;
+      setFavicon("#ffb62e", needsYou);
     } else if (liveMachineAttn.length > 0) {
       document.title = `(${liveMachineAttn.length}) Needs you · AOC`;
       setFavicon("#ffb62e", liveMachineAttn.length);

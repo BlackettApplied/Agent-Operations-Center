@@ -1,0 +1,153 @@
+import type { ConsultationItem } from "@aoc/protocol";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { type AnswerResult, answerUrl, classifyAnswerResponse } from "../lib/consultations";
+
+/** How long a conflict or error note stays on a card. */
+const NOTE_MS = 10_000;
+
+export type AnswerPhase =
+  | { phase: "sending" }
+  | { phase: "answered" }
+  | { phase: "conflict"; message: string; revision: number }
+  | { phase: "error"; message: string };
+
+export interface ConsultationAnswers {
+  /** Per card id: what happened to the owner's last answer. */
+  state: ReadonlyMap<string, AnswerPhase>;
+  /** Cards Exchange said are gone (or already answered); hidden until the wall drops them. */
+  hidden: ReadonlySet<string>;
+  answer: (card: ConsultationItem, optionKey: string, guidance: string) => void;
+}
+
+/**
+ * Answers from consultation cards, through the AOC's one answer route. The card never shows an
+ * answer as accepted until Exchange stored it (200). A 409 shows the conflict and the server
+ * re-polls, so the card refreshes; 410 (expired, cancelled) removes the card; anything else
+ * keeps the card open with the error.
+ */
+export function useConsultationAnswer({
+  consultations,
+  fixtureMode,
+  onUnauthorized,
+}: {
+  consultations: ConsultationItem[];
+  fixtureMode: boolean;
+  onUnauthorized: () => void;
+}): ConsultationAnswers {
+  const [state, setState] = useState<ReadonlyMap<string, AnswerPhase>>(() => new Map());
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
+  const alive = useRef(true);
+  const timers = useRef(new Set<number>());
+
+  useEffect(() => {
+    alive.current = true;
+    const t = timers.current;
+    return () => {
+      alive.current = false;
+      for (const id of t) window.clearTimeout(id);
+      t.clear();
+    };
+  }, []);
+
+  const setPhase = useCallback((id: string, phase: AnswerPhase | null) => {
+    if (!alive.current) return;
+    setState((prev) => {
+      const next = new Map(prev);
+      if (phase) next.set(id, phase);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  // Forget local state for cards the wall no longer lists. A conflict note outlives a refreshed
+  // card (new revision) until its timer clears it, so the owner sees why the card changed.
+  useEffect(() => {
+    const ids = new Set(consultations.map((c) => c.id));
+    setHidden((prev) => {
+      const keep = [...prev].filter((id) => ids.has(id));
+      return keep.length === prev.size ? prev : new Set(keep);
+    });
+    setState((prev) => {
+      const gone = [...prev.keys()].filter((id) => !ids.has(id));
+      if (gone.length === 0) return prev;
+      const next = new Map(prev);
+      for (const id of gone) next.delete(id);
+      return next;
+    });
+  }, [consultations]);
+
+  const later = useCallback((fn: () => void, ms: number) => {
+    if (!alive.current) return;
+    const t = window.setTimeout(() => {
+      timers.current.delete(t);
+      if (alive.current) fn();
+    }, ms);
+    timers.current.add(t);
+  }, []);
+
+  const apply = useCallback(
+    (card: ConsultationItem, result: AnswerResult) => {
+      switch (result.kind) {
+        case "answered":
+          setPhase(card.id, { phase: "answered" });
+          return;
+        case "gone":
+          setHidden((prev) => new Set(prev).add(card.id));
+          setPhase(card.id, null);
+          return;
+        case "unauthorized":
+          setPhase(card.id, null);
+          onUnauthorized();
+          return;
+        case "conflict":
+          setPhase(card.id, { phase: "conflict", message: result.message, revision: card.revision });
+          later(() => setState((prev) => {
+            const cur = prev.get(card.id);
+            if (cur?.phase !== "conflict") return prev;
+            const next = new Map(prev);
+            next.delete(card.id);
+            return next;
+          }), NOTE_MS);
+          return;
+        case "error":
+          setPhase(card.id, { phase: "error", message: result.message });
+          later(() => setState((prev) => {
+            const cur = prev.get(card.id);
+            if (cur?.phase !== "error") return prev;
+            const next = new Map(prev);
+            next.delete(card.id);
+            return next;
+          }), NOTE_MS);
+          return;
+      }
+    },
+    [later, onUnauthorized, setPhase],
+  );
+
+  const answer = useCallback(
+    (card: ConsultationItem, optionKey: string, guidance: string) => {
+      if (state.get(card.id)?.phase === "sending") return;
+      setPhase(card.id, { phase: "sending" });
+      if (fixtureMode) {
+        later(() => apply(card, { kind: "answered" }), 400);
+        later(() => setHidden((prev) => new Set(prev).add(card.id)), 1_600);
+        return;
+      }
+      const trimmed = guidance.trim();
+      void fetch(answerUrl(card.id), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ optionKey, guidance: trimmed ? trimmed : null, revision: card.revision }),
+      })
+        .then(async (res) => {
+          const body = await res.json().catch(() => null);
+          apply(card, classifyAnswerResponse(res.status, body));
+        })
+        .catch(() => apply(card, { kind: "error", message: "Couldn't reach the AOC server" }));
+    },
+    [apply, fixtureMode, later, setPhase, state],
+  );
+
+  return { state, hidden, answer };
+}

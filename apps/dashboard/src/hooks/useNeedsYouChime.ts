@@ -1,5 +1,6 @@
 import type { WallSnapshot } from "@aoc/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { consultationKey } from "../lib/consultations";
 
 const MUTE_STORAGE_KEY = "aoc.chime.muted";
 
@@ -95,7 +96,35 @@ function collectLiveNeedsYouIds(snapshot: WallSnapshot): Set<string> {
       ids.add(`m:${item.id}`);
     }
   }
+  for (const c of snapshot.consultations ?? []) {
+    if (!c.stale && c.expiresAt > snapshot.serverTime) {
+      ids.add(consultationKey(c));
+    }
+  }
   return ids;
+}
+
+/**
+ * Consultation keys this tab has already seen (chimed or baselined). Unlike session attention,
+ * consultations arrive from the server's first Exchange poll, which can land after the first
+ * snapshot of a restarted server (new streamId, fresh baseline). Remembering them for the tab's
+ * lifetime keeps an AOC restart or an Exchange outage from chiming a card twice.
+ */
+const seenConsultationKeys = new Set<string>();
+
+/** New ids since the previous snapshot; consultation keys count only the first time ever. */
+export function newChimeIds(prev: ReadonlySet<string>, current: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const id of current) {
+    if (prev.has(id)) continue;
+    if (id.startsWith("c:") && seenConsultationKeys.has(id)) continue;
+    out.push(id);
+  }
+  return out;
+}
+
+export function rememberConsultations(ids: ReadonlySet<string>): void {
+  for (const id of ids) if (id.startsWith("c:")) seenConsultationKeys.add(id);
 }
 
 export interface ChimeControls {
@@ -111,7 +140,8 @@ export interface ChimeControls {
 
 /**
  * M1 Needs-you chime: plays a soft synthesized WebAudio chime when any NEW live
- * `needs_you` condition ID (in `attention[]` or `machineAttention[]`) appears.
+ * `needs_you` condition ID (in `attention[]` or `machineAttention[]`) or, from M6.5, a new
+ * answerable Exchange consultation (id + revision, never one this tab saw before) appears.
  * Never fires on initial load, after a reconnect, on `streamId` change, or for `your_move`.
  */
 export function useNeedsYouChime(
@@ -252,16 +282,12 @@ export function useNeedsYouChime(
       tracker.streamId = snapshot.streamId;
       tracker.needsBaseline = false;
       tracker.ids = currentIds;
+      rememberConsultations(currentIds);
       return;
     }
 
-    let hasNew = false;
-    for (const id of currentIds) {
-      if (!tracker.ids.has(id)) {
-        hasNew = true;
-        break;
-      }
-    }
+    const hasNew = newChimeIds(tracker.ids, currentIds).length > 0;
+    rememberConsultations(currentIds);
 
     tracker.ids = currentIds;
 

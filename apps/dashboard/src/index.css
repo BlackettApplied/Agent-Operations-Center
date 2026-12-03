@@ -5546,3 +5546,333 @@
     justify-content: flex-start;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   M6.5 Exchange consultation card (Needs you). Functional layout only; the visual pass is A4.
+   --------------------------------------------------------------------------- */
+
+.row.ny.consult {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--c-g) minmax(0, 1fr);
+  grid-template-areas: "g body";
+  column-gap: 1.6rem;
+  align-items: start;
+}
+
+.consult > .c-body {
+  grid-area: body;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+  font-size: 1.45rem;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.consult .c-head {
+  display: flex;
+  align-items: baseline;
+  gap: 1.2rem;
+}
+
+.consult .c-head .verb {
+  font-size: 2.6rem;
+}
+
+.consult .c-id {
+  margin-left: 1.2rem;
+  font-family: var(--mono);
+  font-size: 1.4rem;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.consult .c-timer {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 1.4rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.consult .c-timer.soon {
+  color: var(--coral);
+}
+
+.consult .c-q {
+  font-size: 2.6rem;
+  line-height: 1.2;
+  font-weight: 500;
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}
+
+.consult .c-req {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.1rem;
+  font-size: 1.3rem;
+  color: var(--ink-3);
+}
+
+.consult .c-title {
+  color: var(--ink-2);
+}
+
+.consult .c-status {
+  font-family: var(--mono);
+  font-size: 1.15rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.consult .c-label {
+  display: block;
+  font-size: 1.05rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+
+.consult .c-label i {
+  font-style: normal;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+
+.consult .c-cands {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-family: var(--mono);
+  font-size: 1.25rem;
+}
+
+.consult .c-cands li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.consult .c-cands b {
+  font-weight: 600;
+  color: var(--ink-1);
+  min-width: 10ch;
+}
+
+.consult .c-rec b {
+  color: var(--amber);
+  font-weight: 600;
+  margin-right: 0.9rem;
+}
+
+.consult .c-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+
+.consult .c-opt {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  min-height: 4.4rem;
+  padding: 0.7rem 1.2rem;
+  border: 1px solid var(--ink-4);
+  border-radius: 0.7rem;
+  text-align: left;
+  color: var(--ink-1);
+  transition: border-color 0.14s, background 0.14s;
+}
+
+.consult .c-opt:hover:not(:disabled) {
+  border-color: var(--ink-2);
+}
+
+.consult .c-opt.rec {
+  border-color: rgba(255, 182, 46, 0.45);
+}
+
+.consult .c-opt.on {
+  border-color: var(--amber);
+  background: rgba(255, 182, 46, 0.14);
+}
+
+.consult .c-opt:focus-visible,
+.consult .c-send:focus-visible,
+.consult textarea:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
+.consult .c-opt-label {
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.consult .c-opt-rec {
+  font-size: 1rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+
+.consult .c-opt-detail {
+  font-size: 1.15rem;
+  color: var(--ink-3);
+}
+
+.consult .c-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-width: 90ch;
+}
+
+.consult textarea {
+  width: 100%;
+  min-height: 4.4rem;
+  resize: vertical;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--ink-4);
+  border-radius: 0.6rem;
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 1.4rem;
+}
+
+.consult .c-count {
+  align-self: flex-end;
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  color: var(--ink-4);
+}
+
+.consult .c-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem 1.4rem;
+}
+
+.consult .c-send {
+  min-height: 4.4rem;
+  padding: 0.7rem 1.8rem;
+  border-radius: 0.7rem;
+  background: var(--amber);
+  color: var(--amber-ink);
+  font-size: 1.5rem;
+  font-weight: 650;
+}
+
+.consult .c-send:disabled,
+.consult .c-opt:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.consult .c-send:disabled {
+  background: transparent;
+  color: var(--ink-3);
+  border: 1px solid var(--ink-4);
+}
+
+.consult .c-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 1.3rem;
+  color: var(--ink-2);
+}
+
+.row.ny.consult.stale {
+  border-color: var(--rule);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.consult.stale > .g,
+.consult.stale .verb,
+.consult.stale .c-q {
+  color: var(--ink-3);
+}
+
+.consult.stale .c-note {
+  color: var(--coral);
+}
+
+.consult.answered .c-note {
+  color: var(--amber);
+}
+
+/* Top bar: Exchange is configured but unreachable. */
+.exchange-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.9rem;
+  border-radius: 0.55rem;
+  border: 1px solid rgba(255, 117, 102, 0.35);
+  background: rgba(255, 117, 102, 0.08);
+  color: var(--coral);
+  font-family: var(--mono);
+  font-size: 1.35rem;
+  white-space: nowrap;
+}
+
+.exchange-short {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .row.ny.consult {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "g body";
+    padding: 1.2rem 1rem;
+    column-gap: 0.9rem;
+  }
+
+  .consult > .g {
+    align-self: start;
+    font-size: 2.4rem;
+    margin-top: 0.2rem;
+  }
+
+  .consult .c-head .verb,
+  .consult .c-q {
+    font-size: 2rem;
+  }
+
+  .consult .c-opts {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .consult .c-opt,
+  .consult .c-send {
+    width: 100%;
+  }
+
+  .consult textarea {
+    font-size: 1.6rem; /* 16px: no zoom on iOS focus */
+  }
+
+  .exchange-pill {
+    padding: 0.45rem 0.85rem;
+    font-size: 1.15rem;
+  }
+
+  .exchange-full {
+    display: none;
+  }
+
+  .exchange-short {
+    display: inline;
+  }
+}
