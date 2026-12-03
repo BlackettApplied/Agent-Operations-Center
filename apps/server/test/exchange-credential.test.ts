@@ -25,8 +25,10 @@ const deps: ConsultationPushDeps = {
     [{ endpoint: "https://push.example/a", failures: 0 }] as unknown as Awaited<
       ReturnType<ConsultationPushDeps["listSubscriptions"]>
     >,
-  sendOne: async (_sub, alert) => {
+  sendOne: async (_sub, alert, hooks) => {
+    if (!hooks.proceed()) return false;
     pushed.push(payloadFor(alert));
+    hooks.accepted();
     return true;
   },
 };

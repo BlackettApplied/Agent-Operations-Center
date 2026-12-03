@@ -158,8 +158,11 @@ describe("push delivery (event-driven from the poller, decoupled from it)", () =
   let subs: Sub[];
   let sent: Sent[];
   let listFails: boolean;
-  /** Per endpoint: what sendOne does. Default: succeed. */
-  let behaviour: Map<string, "ok" | "fail" | "hang">;
+  /** Per endpoint: what sendOne does. Default: succeed. "slow-vapid": the pre-transport wait
+   * (VAPID keys) outlasts the deadline, then the attempt carries on. "bookkeeping-fails": the
+   * push service accepts it, then the DB update throws. */
+  let behaviour: Map<string, "ok" | "fail" | "hang" | "slow-vapid" | "bookkeeping-fails">;
+  let transports: string[];
   let onSend: ((alert: { key: string }) => void) | null;
   const deps = (deadlineMs = 10_000): ConsultationPushDeps => ({
     deadlineMs,
@@ -167,13 +170,22 @@ describe("push delivery (event-driven from the poller, decoupled from it)", () =
       if (listFails) throw new Error("db down");
       return subs;
     },
-    sendOne: (s, alert) => {
+    // Mirrors send(): pre-transport await, last check, transport, accepted(), bookkeeping.
+    sendOne: async (s, alert, hooks) => {
       onSend?.(alert);
       const b = behaviour.get(s.endpoint) ?? "ok";
       if (b === "hang") return new Promise<boolean>(() => {});
-      if (b === "fail") return Promise.resolve(false);
+      if (b === "slow-vapid") {
+        behaviour.delete(s.endpoint); // only the first attempt is slow
+        await Bun.sleep(120);
+      }
+      if (!hooks.proceed()) return false;
+      if (b === "fail") return false;
+      transports.push(`${s.endpoint} ${alert.key}`);
       sent.push({ endpoint: s.endpoint, payload: payloadFor(alert) });
-      return Promise.resolve(true);
+      hooks.accepted();
+      if (b === "bookkeeping-fails") throw new Error("db update failed");
+      return true;
     },
   });
   let pusher: ReturnType<typeof createConsultationPusher>;
@@ -198,6 +210,7 @@ describe("push delivery (event-driven from the poller, decoupled from it)", () =
     sent = [];
     listFails = false;
     behaviour = new Map();
+    transports = [];
     onSend = null;
   });
 
@@ -253,6 +266,37 @@ describe("push delivery (event-driven from the poller, decoupled from it)", () =
     behaviour.delete("https://push.example/a");
     await poll(s);
     expect(sentKeys()).toEqual([`https://push.example/b c:${ID1}:1`, `https://push.example/a c:${ID1}:1`]);
+  });
+
+  test("an attempt that outlasts its deadline before the transport call never sends late", async () => {
+    behaviour.set("https://push.example/a", "slow-vapid");
+    subs = [sub("https://push.example/a")];
+    const s = withPush(50);
+    await poll(s); // the first attempt times out while still waiting for its keys
+    await poll(s); // the retry delivers
+    await Bun.sleep(150); // the abandoned attempt wakes up and must not send
+    expect(transports).toEqual([`https://push.example/a c:${ID1}:1`]);
+  });
+
+  test("a card closed while the attempt waited for its keys is not sent", async () => {
+    behaviour.set("https://push.example/a", "slow-vapid");
+    subs = [sub("https://push.example/a")];
+    const s = withPush(10_000);
+    await s.poller.pollNow();
+    s.store.close(ID1, "answered_here", clock, 1);
+    await s.poller.pushSettled();
+    expect(transports).toEqual([]);
+  });
+
+  test("provider acceptance is recorded before bookkeeping: a DB failure causes no resend", async () => {
+    behaviour.set("https://push.example/a", "bookkeeping-fails");
+    subs = [sub("https://push.example/a")];
+    const s = withPush();
+    await poll(s);
+    behaviour.delete("https://push.example/a");
+    await poll(s);
+    await poll(s);
+    expect(transports).toEqual([`https://push.example/a c:${ID1}:1`]);
   });
 
   test("partial fan-out: a failed subscriber is retried, the delivered one is not resent", async () => {
@@ -361,6 +405,21 @@ describe("tombstones suppress stale re-listing", () => {
       expect(s.store.items(clock).map((c) => c.revision)).toEqual([2]);
       expect(s.store.check(ID_FIRST, clock).ok).toBe(true);
     }
+  });
+
+  test("a late decision response tombstones the submitted revision, not a newer one polling picked up", async () => {
+    await svc.poller.pollNow();
+    // The owner answered revision 1; before Exchange's response arrives, polling sees revision 2.
+    fake.consultations = [wireConsultation({ revision: 2 })];
+    await svc.poller.pollNow();
+    svc.store.close(ID_FIRST, "answered_here", clock, 1);
+    expect(svc.store.items(clock).map((c) => c.revision)).toEqual([2]);
+    expect(svc.store.check(ID_FIRST, clock).ok).toBe(true);
+    expect(svc.store.stillOpen(ID_FIRST, 2, clock)).toBe(true);
+    // Revision 1 stays closed: a lagging list cannot bring it back.
+    fake.consultations = [wireConsultation({ revision: 1 })];
+    await svc.poller.pollNow();
+    expect(svc.store.items(clock)).toHaveLength(0);
   });
 
   test("a card that left the list and comes back at the same revision stays suppressed", async () => {

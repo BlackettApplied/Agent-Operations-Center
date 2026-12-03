@@ -166,7 +166,7 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
     }
     switch (outcome.kind) {
       case "stored":
-        svc.store.close(id, body.defer ? "deferred_here" : "answered_here", Date.now());
+        svc.store.close(id, body.defer ? "deferred_here" : "answered_here", Date.now(), body.revision);
         onChange();
         void svc.poller.pollNow();
         return c.json({ ok: true, outcome: body.defer ? "deferred" : "answered" });
@@ -174,7 +174,7 @@ export function registerExchangeAnswerRoute<E extends { Variables: object }>(
         void svc.poller.pollNow();
         return c.json({ error: "CONFLICT", reason: "exchange_conflict", message: outcome.reason }, 409);
       case "gone":
-        svc.store.close(id, "closed", Date.now());
+        svc.store.close(id, "closed", Date.now(), body.revision);
         onChange();
         void svc.poller.pollNow();
         return c.json({ error: "GONE", message: outcome.reason }, 410);

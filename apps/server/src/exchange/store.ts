@@ -87,12 +87,21 @@ export class ConsultationStore {
   }
 
   /** Exchange stored this AOC's answer, or said the card is gone: drop it and remember how. */
-  close(id: string, how: ClosedHow, now: number): boolean {
+  close(id: string, how: ClosedHow, now: number, revision?: number): boolean {
     const held = this.cards.get(id);
-    const had = this.cards.delete(id);
-    this.tombstone(id, how, held?.card.revision ?? this.closed.get(id)?.revision ?? 0, now, true);
+    // The tombstone records the revision the answer was made against. A late decision response
+    // must not close a newer revision that polling already picked up.
+    const closedRev = revision ?? held?.card.revision ?? this.closed.get(id)?.revision ?? 0;
+    const had = Boolean(held && held.card.revision <= closedRev) && this.cards.delete(id);
+    this.tombstone(id, how, closedRev, now, true);
     if (had) this.bump();
     return had;
+  }
+
+  /** A tombstone that covers this held revision (a newer revision is not covered). */
+  private covered(id: string, revision: number, now: number): Tombstone | null {
+    const t = this.closedInfo(id, now);
+    return t && revision <= t.revision ? t : null;
   }
 
   /** The tombstone for a closed consultation, while remembered. */
@@ -109,7 +118,7 @@ export class ConsultationStore {
         held.card.revision === revision &&
         held.card.expiresAt > now &&
         this.reachable &&
-        !this.closedInfo(id, now),
+        !this.covered(id, revision, now),
     );
   }
 
@@ -118,9 +127,9 @@ export class ConsultationStore {
   }
 
   check(id: string, now: number): AnswerableCheck {
-    const tomb = this.closedInfo(id, now);
-    if (tomb) return { ok: false, why: "closed", tombstone: tomb };
     const held = this.cards.get(id);
+    const tomb = held ? this.covered(id, held.card.revision, now) : this.closedInfo(id, now);
+    if (tomb) return { ok: false, why: "closed", tombstone: tomb };
     if (!held) return { ok: false, why: "unknown" };
     if (held.card.expiresAt <= now) return { ok: false, why: "expired" };
     if (!this.reachable) return { ok: false, why: "stale" };
@@ -139,7 +148,7 @@ export class ConsultationStore {
   items(now: number): ConsultationItem[] {
     const stale = !this.reachable;
     return [...this.cards.values()]
-      .filter((h) => h.card.expiresAt > now && !this.closedInfo(h.card.id, now))
+      .filter((h) => h.card.expiresAt > now && !this.covered(h.card.id, h.card.revision, now))
       .map(({ card, firstSeenAt }): ConsultationItem => {
         const { createdAt, ...rest } = card;
         return { ...rest, since: createdAt ?? firstSeenAt, stale };

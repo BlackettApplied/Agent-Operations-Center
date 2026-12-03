@@ -219,7 +219,9 @@ export function consultationAlert(c: Pick<ConsultationItem, "id" | "revision" | 
 
 export interface ConsultationPushDeps {
   listSubscriptions: () => Promise<SubRow[]>;
-  sendOne: (sub: SubRow, alert: Alert) => Promise<boolean>;
+  /** Must call `hooks.proceed()` immediately before the transport call (skip when false), and
+   * `hooks.accepted()` as soon as the push service accepted it. */
+  sendOne: (sub: SubRow, alert: Alert, hooks: SendHooks) => Promise<boolean>;
   /** Application deadline per send; past it the send counts as failed and is retried later. */
   deadlineMs?: number;
 }
@@ -242,7 +244,7 @@ function withDeadline<T>(p: Promise<T>, ms: number): Promise<T> {
 
 const defaultPushDeps: ConsultationPushDeps = {
   listSubscriptions: () => db.select().from(pushSubscriptions),
-  sendOne: (sub, alert) => send(sub, alert),
+  sendOne: (sub, alert, hooks) => send(sub, alert, hooks),
 };
 
 export interface ConsultationPusher {
@@ -280,14 +282,20 @@ export function createConsultationPusher(deps: ConsultationPushDeps = defaultPus
           if (got?.has(sub.endpoint) || inFlight.has(slot)) continue;
           if (!stillOpen(card.id, card.revision)) continue;
           inFlight.add(slot);
-          try {
-            const ok = await withDeadline(deps.sendOne(sub, consultationAlert(card)), deadlineMs);
-            if (ok && open.has(key)) {
+          let abandoned = false;
+          const hooks: SendHooks = {
+            // An attempt past its deadline must not send later (a retry may be under way).
+            proceed: () => !abandoned && stillOpen(card.id, card.revision),
+            accepted: () => {
               const set = delivered.get(key) ?? new Set<string>();
               if (set.size < MAX_DELIVERED_PER_CARD) set.add(sub.endpoint);
               delivered.set(key, set);
-            }
+            },
+          };
+          try {
+            await withDeadline(deps.sendOne(sub, consultationAlert(card), hooks), deadlineMs);
           } catch (err) {
+            abandoned = true;
             if (!(err instanceof DeadlineError)) throw err;
             console.warn(`[aoc-server] Push send timed out after ${deadlineMs} ms; retrying next poll`);
           } finally {
@@ -356,9 +364,19 @@ export function payloadFor(alert: Alert): string {
   return JSON.stringify({ title: alert.title, body: alert.body, tag: alert.key, url: "/" });
 }
 
-async function send(sub: SubRow, alert: Alert): Promise<boolean> {
+/** For consultation pushes: a last check right before the transport call, and a hook that
+ * records provider acceptance before any bookkeeping. */
+export interface SendHooks {
+  proceed: () => boolean;
+  accepted: () => void;
+}
+
+async function send(sub: SubRow, alert: Alert, hooks?: SendHooks): Promise<boolean> {
   const keys = await getVapid();
   const payload = payloadFor(alert);
+  // After every await, immediately before the transport call: the card may have closed, or the
+  // caller may have given up on this attempt (deadline) and retried.
+  if (hooks && !hooks.proceed()) return false;
   try {
     await webpush.sendNotification(
       { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
@@ -370,11 +388,6 @@ async function send(sub: SubRow, alert: Alert): Promise<boolean> {
         timeout: PUSH_DEADLINE_MS,
       },
     );
-    await db
-      .update(pushSubscriptions)
-      .set({ lastSentAt: new Date(), failures: 0 })
-      .where(eq(pushSubscriptions.id, sub.id));
-    return true;
   } catch (err) {
     const status = (err as { statusCode?: number }).statusCode;
     if (status === 404 || status === 410) {
@@ -398,6 +411,17 @@ async function send(sub: SubRow, alert: Alert): Promise<boolean> {
     }
     return false;
   }
+  // The push service accepted it: record that first, so a bookkeeping failure never causes a resend.
+  hooks?.accepted();
+  try {
+    await db
+      .update(pushSubscriptions)
+      .set({ lastSentAt: new Date(), failures: 0 })
+      .where(eq(pushSubscriptions.id, sub.id));
+  } catch (err) {
+    console.warn(`[aoc-server] Push bookkeeping failed after a delivered send (${(err as Error).name})`);
+  }
+  return true;
 }
 
 function stop(): void {
