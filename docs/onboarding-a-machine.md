@@ -20,7 +20,8 @@ ssh <host> 'uname -a 2>/dev/null || ver'
 Then check for `cargo`, `git`, `claude`, `codex` and `agy`, and whether `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` already exist.
 
 - **macOS:** use `zsh -lc "command -v …"` so `~/.local/bin` is on PATH.
-- **Windows:** the SSH shell is `cmd.exe`, so use PowerShell through `-EncodedCommand` for anything non-trivial.
+- **Windows:** the SSH shell is usually `cmd.exe`, so use PowerShell through `-EncodedCommand` for anything non-trivial. Some machines have PowerShell 7 set as OpenSSH's default shell instead (`HKLM:\SOFTWARE\OpenSSH` `DefaultShell`); check which before running commands, because `cd /d` and `&` mean different things there.
+- **Windows without SSH:** have someone at the machine run, in an elevated PowerShell, `Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`, then `Set-Service sshd -StartupType Automatic; Start-Service sshd`, and add the console's public key to `C:\ProgramData\ssh\administrators_authorized_keys` (for an admin account) with `icacls <file> /inheritance:r /grant Administrators:F /grant SYSTEM:F`.
 
 ## 2. Get the observer binary onto it
 
