@@ -12,7 +12,7 @@ import { setStaticTabStatus } from "../hooks/useTabStatus";
 import { fmtClock, machineConnectivityLabel, quotaProviderLabel } from "../lib/format";
 import { parseMetricsRange, useAccountsUsage, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
 import { ArrowLeftIcon, BeaconIcon, WarnIcon } from "./Icons";
-import { AccountValue, hasAccountValue } from "./metrics/AccountValue";
+import { AccountValue, accountBandId, hasAccountValue } from "./metrics/AccountValue";
 import {
   type AgentsSample,
   AgentsPlot,
@@ -286,11 +286,13 @@ function MachineRow({
   );
 }
 
-function readLink(): { range: MetricsRange; machine: string | null } {
+function readLink(): { range: MetricsRange; machine: string | null; account: string | null } {
   const params = new URLSearchParams(window.location.search);
   return {
     range: parseMetricsRange(params.get("range")) ?? "7d",
     machine: params.get("machine"),
+    // `provider:account`, from an account card on the wall.
+    account: params.get("account"),
   };
 }
 
@@ -331,6 +333,33 @@ export function MetricsPage({
     document.getElementById(`mxp-${scrollTo.current}`)?.scrollIntoView({ block: "nearest" });
     scrollTo.current = null;
   }, [hasFleet, openId]);
+
+  // Arriving from an account card: bring that account's value into view and mark it briefly.
+  // An account with no token usage (Antigravity) has no band; its weekly quota chart stands in.
+  const accountTo = useRef<string | null>(readLink().account);
+  const hasUsage = usage !== null;
+  const usageFailed = usageQuery.error;
+  const hasQuotas = quotas !== null;
+  useEffect(() => {
+    const target = accountTo.current;
+    if (!target || !hasFleet) return;
+    const sep = target.indexOf(":");
+    const band =
+      sep > 0 ? document.getElementById(accountBandId(target.slice(0, sep), target.slice(sep + 1))) : null;
+    if (band) {
+      band.scrollIntoView({ block: "start" });
+      band.classList.add("arrived");
+      window.setTimeout(() => band.classList.remove("arrived"), 2_400);
+    } else if (!((hasUsage || usageFailed) && hasQuotas)) {
+      return; // still loading: try again when the next piece arrives
+    } else {
+      document.getElementById("mxp-quota")?.scrollIntoView({ block: "start" });
+    }
+    accountTo.current = null;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("account");
+    window.history.replaceState(null, "", url.toString());
+  }, [hasFleet, hasUsage, usageFailed, hasQuotas]);
 
   const findings = fleet
     ? fleet.machines.filter((m) => {
@@ -450,7 +479,7 @@ export function MetricsPage({
             </section>
 
             {quotas && quotas.range === fleet.range && quotas.accounts.length > 0 && (
-              <section className="mxp-sec">
+              <section className="mxp-sec" id="mxp-quota">
                 <h2>
                   Weekly quota
                   <span className="n">{quotas.accounts.length}</span>

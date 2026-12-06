@@ -2,6 +2,7 @@ import type {
   AttentionItem,
   Machine,
   MetricsRange,
+  QuotaProvider,
   SessionRow,
   WallSnapshot,
 } from "@aoc/protocol";
@@ -146,6 +147,8 @@ export interface WallProps {
   chime: ChimeControls;
   onOpenPending: () => void;
   onOpenMetrics: (machineId?: string, range?: MetricsRange) => void;
+  /** Go to one account's value on the metrics page. */
+  onOpenAccount: (provider: QuotaProvider, account: string) => void;
   activeFixture: FixtureName | null;
   onSelectFixture?: (name: FixtureName) => void;
   onPatchMachine: PatchMachine;
@@ -170,6 +173,7 @@ export function Wall({
   chime,
   onOpenPending,
   onOpenMetrics,
+  onOpenAccount,
   activeFixture,
   onSelectFixture,
   onPatchMachine,
@@ -790,7 +794,7 @@ export function Wall({
         )}
 
         {snapshot && (snapshot.quotas?.length ?? 0) > 0 && (
-          <AccountStrip quotas={snapshot.quotas} boardNow={boardNow} />
+          <AccountStrip quotas={snapshot.quotas} boardNow={boardNow} onOpenAccount={onOpenAccount} />
         )}
 
         <footer className="foot">

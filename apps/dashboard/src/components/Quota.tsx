@@ -1,4 +1,4 @@
-import type { AccountQuota, Provider } from "@aoc/protocol";
+import type { AccountQuota, Provider, QuotaProvider } from "@aoc/protocol";
 import { createContext, useContext } from "react";
 import { fmtAge, PROVIDER_LABEL, quotaPoolLabel, quotaPoolRank, quotaProviderLabel } from "../lib/format";
 
@@ -120,7 +120,16 @@ function pctText(l: Left): string {
 /** Every account the system has seen and what is left of each: where to switch a machine to.
  *  (Not signed in anywhere now: dashed.) An account with pools shows a small ring and figure
  *  per pool; it reads as low only when every pool is. */
-export function AccountStrip({ quotas, boardNow }: { quotas: AccountQuota[]; boardNow: number }) {
+export function AccountStrip({
+  quotas,
+  boardNow,
+  onOpenAccount,
+}: {
+  quotas: AccountQuota[];
+  boardNow: number;
+  /** Open this account's value on the Metrics page. */
+  onOpenAccount?: (provider: QuotaProvider, account: string) => void;
+}) {
   if (quotas.length === 0) return null;
   const cards = byAccount(quotas);
   const isLow = (pools: AccountQuota[]) => pools.every((q) => level(left(q, boardNow).pct) === "low");
@@ -130,10 +139,10 @@ export function AccountStrip({ quotas, boardNow }: { quotas: AccountQuota[]; boa
       <div className="ms-head">
         <span className="ms-title">
           <span>Accounts</span>
-          <span className="ms-count">
-            {`${cards.length}`}
-            {lowCount > 0 && <b className="ms-count-off">{` · ${lowCount} low`}</b>}
-          </span>
+        </span>
+        <span className="ms-count">
+          <span>{`${cards.length}`}</span>
+          {lowCount > 0 && <b className="ms-count-off">{`${lowCount} low`}</b>}
         </span>
       </div>
       <div className="ms-list">
@@ -144,10 +153,13 @@ export function AccountStrip({ quotas, boardNow }: { quotas: AccountQuota[]; boa
           const l = left(q, boardNow);
           const resets = fmtResets(q.resetsAt, boardNow);
           return (
-            <div
+            <button
+              type="button"
               key={`${q.provider}:${q.account}`}
               className={`ms-card acct-card${pooled ? " pooled" : ""}${idle ? " idle" : ""}${isLow(pools) ? " bad" : ""}`}
-              title={pools.map((p) => quotaTitle(p, boardNow)).join("\n")}
+              title={[...pools.map((p) => quotaTitle(p, boardNow)), "Open in Metrics"].join("\n")}
+              onClick={onOpenAccount ? () => onOpenAccount(q.provider, q.account) : undefined}
+              disabled={!onOpenAccount}
             >
               {pooled ? (
                 <span className="acct-rings">
@@ -196,7 +208,7 @@ export function AccountStrip({ quotas, boardNow }: { quotas: AccountQuota[]; boa
                   )}
                 </div>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>

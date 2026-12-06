@@ -128,12 +128,13 @@ export function MachineStrip({
         <span className="ms-title">
           <MachineIcon />
           <span>Machines</span>
-          <span className="ms-count">
-            {`${busyCount} busy`}
-            {idleCount > 0 && <b className="ms-count-idle">{` · ${idleCount} idle`}</b>}
-            {offCount > 0 && <b className="ms-count-off">{` · ${offCount} off`}</b>}
-            {asleepCount > 0 && <b className="ms-count-asleep">{` · ${asleepCount} asleep`}</b>}
-          </span>
+        </span>
+        {/* The states stack under the title, one per line, so the header stays narrow. */}
+        <span className="ms-count">
+          <span>{`${busyCount} busy`}</span>
+          {idleCount > 0 && <b className="ms-count-idle">{`${idleCount} idle`}</b>}
+          {offCount > 0 && <b className="ms-count-off">{`${offCount} off`}</b>}
+          {asleepCount > 0 && <b className="ms-count-asleep">{`${asleepCount} asleep`}</b>}
         </span>
       </div>
       <div className="ms-list">

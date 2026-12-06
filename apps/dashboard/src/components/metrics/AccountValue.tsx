@@ -90,6 +90,11 @@ const isUnpriced = (w: AccountUsageWindow): boolean => hasUsage(w) && !w.models.
 /** Some of the week's tokens have no list price: its dollar figures are lower bounds. */
 const isAtLeast = (w: AccountUsageWindow): boolean => w.unpricedTokens > 0 && !isUnpriced(w);
 
+/** The element id of an account's band, so the wall's account cards can link straight to it. */
+export function accountBandId(provider: string, account: string): string {
+  return `av-${provider}:${account}`;
+}
+
 /** Whether there is anything to show outside the accounts. */
 function hasUnattributed(usage: AccountsUsageResponse): boolean {
   return usage.unattributed.windows.some(hasUsage);
@@ -495,7 +500,10 @@ function Band({
   windows,
   slots,
   rated,
+  id,
 }: {
+  /** Anchor for a link to this account (an account card on the wall). */
+  id?: string;
   name: string;
   tag: string;
   /** How this band's weeks are cut. */
@@ -522,7 +530,7 @@ function Band({
   const columns = useMemo(() => buildColumns(windows, rated), [windows, rated]);
 
   return (
-    <div className="av-band">
+    <div className="av-band" id={id}>
       <div className="av-id">
         <span className="av-name" title={name}>
           {name}
@@ -600,6 +608,7 @@ export function AccountValue({
         return (
           <Band
             key={`${a.provider}:${a.account}`}
+            id={accountBandId(a.provider, a.account)}
             name={a.label ?? a.account}
             tag={`${PROVIDER_LABEL[a.provider] ?? a.provider}${plan}`}
             when={

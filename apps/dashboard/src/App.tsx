@@ -64,18 +64,21 @@ export function App() {
     (
       nextRoute: Route,
       nextFixture?: FixtureName | null,
-      metricsLink?: { machineId?: string; range?: MetricsRange },
+      metricsLink?: { machineId?: string; range?: MetricsRange; account?: string },
     ) => {
       const url = new URL(window.location.href);
       url.pathname = ROUTE_PATH[nextRoute];
-      // `machine` and `range` are the metrics page's deep link; they do not follow you elsewhere.
+      // `machine`, `range` and `account` are the metrics page's deep link; they do not follow you
+      // elsewhere.
       if (nextRoute === "metrics" || parseRoute(window.location.pathname) === "metrics") {
         url.searchParams.delete("machine");
         url.searchParams.delete("range");
+        url.searchParams.delete("account");
       }
       if (nextRoute === "metrics") {
         if (metricsLink?.machineId) url.searchParams.set("machine", metricsLink.machineId);
         if (metricsLink?.range) url.searchParams.set("range", metricsLink.range);
+        if (metricsLink?.account) url.searchParams.set("account", metricsLink.account);
       }
       if (nextFixture !== undefined) {
         if (nextFixture === null) {
@@ -253,6 +256,9 @@ export function App() {
         }
       }}
       onOpenMetrics={(machineId, range) => navigate("metrics", undefined, { machineId, range })}
+      onOpenAccount={(provider, account) =>
+        navigate("metrics", undefined, { account: `${provider}:${account}` })
+      }
       activeFixture={fixture}
       onSelectFixture={fixture ? selectFixture : undefined}
       onPatchMachine={stream.patchMachine}
