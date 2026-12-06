@@ -7,6 +7,9 @@
  * a laptop with headroom, an underused workstation, and a machine enrolled a few hours ago.
  */
 import type {
+  AccountsUsageResponse,
+  AccountUsageModel,
+  AccountUsageWindow,
   FleetAgentsPoint,
   FleetMachineMetrics,
   FleetMetrics,
@@ -19,7 +22,9 @@ import type {
   MetricsSummary,
   MetricsVerdict,
   Os,
+  Provider,
   QuotaHistory,
+  TokenChannelTotals,
 } from "@aoc/protocol";
 import {
   METRICS_RANGE_MS,
@@ -826,4 +831,164 @@ export function createQuotaHistoryFixture(range: MetricsRange, now = Date.now())
     });
   }
   return { range, stepSec: step / 1000, accounts };
+}
+
+// --- account value: tokens and API-equivalent dollars per quota week -------------------------
+
+const WEEK_MS = 7 * DAY_MS;
+
+/** One model's week: name, tokens in millions, API-equivalent USD (null = no list price). */
+type UsageModelSpec = [model: string, tokensM: number, usd: number | null];
+
+interface UsageWeekSpec {
+  /** Peak share of the weekly quota used; null when no quota figure was read that week. */
+  pct: number | null;
+  models: UsageModelSpec[];
+}
+
+/** Agent traffic is nearly all cache reads, which is why tokens are huge and dollars modest. */
+function usageChannels(totalTokens: number): TokenChannelTotals {
+  const cacheRead = Math.round(totalTokens * 0.957);
+  const cacheWrite1h = Math.round(totalTokens * 0.021);
+  const cacheWrite5m = Math.round(totalTokens * 0.003);
+  const output = Math.round(totalTokens * 0.007);
+  return {
+    uncachedInput: totalTokens - cacheRead - cacheWrite1h - cacheWrite5m - output,
+    cacheRead,
+    cacheWrite5m,
+    cacheWrite1h,
+    output,
+    reasoning: Math.round(output * 0.35),
+    totalTokens,
+    requests: Math.round(totalTokens / 92_000),
+  };
+}
+
+function usageWindow(start: number, spec: UsageWeekSpec | undefined): AccountUsageWindow {
+  const models: AccountUsageModel[] = (spec?.models ?? [])
+    .map(([model, tokensM, usd]) => ({ model, ...usageChannels(Math.round(tokensM * 1e6)), usd }))
+    .sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1) || b.totalTokens - a.totalTokens);
+  const totals = usageChannels(0);
+  let totalUsd = 0;
+  let unpricedTokens = 0;
+  for (const m of models) {
+    for (const k of Object.keys(totals) as (keyof TokenChannelTotals)[]) totals[k] += m[k];
+    if (m.usd === null) unpricedTokens += m.totalTokens;
+    else totalUsd += m.usd;
+  }
+  const peakUsedPct = spec?.pct ?? null;
+  const rated = peakUsedPct !== null && peakUsedPct >= 1 ? peakUsedPct : null;
+  return {
+    start,
+    end: start + WEEK_MS,
+    totals,
+    models,
+    totalUsd,
+    unpricedTokens,
+    peakUsedPct,
+    usdPerPct: rated !== null ? totalUsd / rated : null,
+    tokensPerPct: rated !== null ? totals.totalTokens / rated : null,
+  };
+}
+
+/** `weeks` windows ending at `currentEnd`, oldest first; `specs` are newest first. */
+function usageWindows(weeks: number, currentEnd: number, specs: UsageWeekSpec[]): AccountUsageWindow[] {
+  return Array.from({ length: weeks }, (_, i) => {
+    const back = weeks - 1 - i;
+    return usageWindow(currentEnd - (back + 1) * WEEK_MS, specs[back]);
+  });
+}
+
+interface UsageAccountSpec {
+  provider: Provider;
+  account: string;
+  label: string;
+  plan: string;
+  /** Where the account's week resets, as in the quota history fixture. */
+  phase: number;
+  weeks: UsageWeekSpec[];
+}
+
+/**
+ * The same three accounts as the quota history, in the three states the section has to carry:
+ * Codex with six weeks behind it and a plan upgrade four weeks ago (the step in $ per 1%), a
+ * Claude account with a month of history and one week without a quota figure, and a spare
+ * Claude account that has only just started. This week's figures are the fleet's real ones.
+ */
+const USAGE_ACCOUNTS: UsageAccountSpec[] = [
+  {
+    provider: "claude_code",
+    account: "5e1a9c0b7d3f2a10",
+    label: "spare@example.com",
+    plan: "Ultra",
+    phase: 5 * DAY_MS,
+    weeks: [
+      { pct: 7, models: [["claude-opus-5-5", 506, 175], ["claude-fable-5-2", 22, 23]] },
+      { pct: 0.6, models: [["claude-opus-5-5", 31, 12]] },
+    ],
+  },
+  {
+    provider: "claude_code",
+    account: "b6ce100a1f2e3d4c",
+    label: "work@example.com",
+    plan: "Ultra",
+    phase: 2 * DAY_MS,
+    weeks: [
+      { pct: 24, models: [["claude-opus-5-5", 517, 215], ["claude-fable-5-2", 62, 57]] },
+      { pct: 96, models: [["claude-opus-5-5", 2140, 902], ["claude-fable-5-2", 148, 139]] },
+      { pct: null, models: [["claude-opus-5-5", 890, 371], ["claude-fable-5-2", 40, 37]] },
+      { pct: 71, models: [["claude-opus-5-5", 1620, 668], ["claude-fable-5-2", 201, 186]] },
+    ],
+  },
+  {
+    provider: "codex",
+    account: "c0de5a11e7a3b9f0",
+    label: "work@example.com",
+    plan: "promax",
+    phase: 3 * DAY_MS,
+    weeks: [
+      { pct: 81, models: [["gpt-6.1-sol", 7206, 1153], ["gpt-6.2-sol", 352, 58], ["gpt-6-astra", 1.8, 4]] },
+      { pct: 100, models: [["gpt-6.1-sol", 9480, 1498], ["gpt-6.2-sol", 96, 17], ["gpt-6-astra", 3.1, 7]] },
+      { pct: 64, models: [["gpt-6.1-sol", 5890, 948], ["gpt-6-astra", 12, 27]] },
+      { pct: 92, models: [["gpt-6.1-sol", 8410, 1371], ["gpt-6-astra", 5.2, 12]] },
+      // Before the upgrade: the smaller plan's whole week bought about $900.
+      { pct: 100, models: [["gpt-6.1-sol", 5720, 921], ["gpt-6-astra", 2, 5]] },
+      { pct: 100, models: [["gpt-6.1-sol", 5510, 893]] },
+    ],
+  },
+];
+
+/**
+ * Sessions with no account on record: a little, and one model the price list does not know.
+ * This week is part priced (a lower bound); three weeks back nothing was (value unknown).
+ */
+const USAGE_UNATTRIBUTED: UsageWeekSpec[] = [
+  { pct: null, models: [["claude-opus-5-5", 21, 8.6], ["gpt-6.3-sol-preview", 3.2, null]] },
+  { pct: null, models: [["claude-opus-5-5", 64, 27]] },
+  { pct: null, models: [["gpt-6.3-sol-preview", 1.4, null]] },
+];
+
+/** Per-account usage by quota week, for `GET /api/v1/usage/accounts`. */
+export function createAccountsUsageFixture(weeks = 8, now = Date.now()): AccountsUsageResponse {
+  // UTC calendar weeks start on Monday; the epoch was a Thursday.
+  const utcWeekEnd = Math.floor((now - 4 * DAY_MS) / WEEK_MS) * WEEK_MS + 4 * DAY_MS + WEEK_MS;
+  return {
+    weeks,
+    generatedAt: now,
+    pricesFetchedAt: now - 2 * DAY_MS,
+    accounts: USAGE_ACCOUNTS.map((a) => {
+      const hour = Math.floor(now / 3_600_000) * 3_600_000;
+      const resetsAt = hour - (((hour + a.phase) % WEEK_MS) + WEEK_MS) % WEEK_MS + WEEK_MS;
+      return {
+        provider: a.provider,
+        account: a.account,
+        label: a.label,
+        plan: a.plan,
+        windowAlignedTo: "quota" as const,
+        resetsAt,
+        windows: usageWindows(weeks, resetsAt, a.weeks),
+      };
+    }),
+    unattributed: { windows: usageWindows(weeks, utcWeekEnd, USAGE_UNATTRIBUTED) },
+  };
 }

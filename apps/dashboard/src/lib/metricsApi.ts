@@ -1,6 +1,13 @@
-import type { FleetMetrics, MachineMetricsHistory, MetricsRange, QuotaHistory } from "@aoc/protocol";
+import type {
+  AccountsUsageResponse,
+  FleetMetrics,
+  MachineMetricsHistory,
+  MetricsRange,
+  QuotaHistory,
+} from "@aoc/protocol";
 import { useEffect, useRef, useState } from "react";
 import {
+  createAccountsUsageFixture,
   createFleetMetricsFixture,
   createMachineHistoryFixture,
   createQuotaHistoryFixture,
@@ -8,6 +15,8 @@ import {
 
 /** History is refetched at most this often while a view is open. */
 const REFRESH_MS = 60_000;
+/** Account value is a weekly figure and moves slowly: five minutes is current enough. */
+const USAGE_REFRESH_MS = 5 * 60_000;
 
 export const METRICS_RANGES: readonly MetricsRange[] = ["24h", "7d", "30d"];
 
@@ -25,8 +34,11 @@ function viewerTimeZone(): string {
   }
 }
 
-async function getJson<T>(path: string, range: MetricsRange, signal: AbortSignal): Promise<T> {
-  const query = new URLSearchParams({ range, tz: viewerTimeZone() });
+function getJson<T>(path: string, range: MetricsRange, signal: AbortSignal): Promise<T> {
+  return fetchJson<T>(path, new URLSearchParams({ range, tz: viewerTimeZone() }), signal);
+}
+
+async function fetchJson<T>(path: string, query: URLSearchParams, signal: AbortSignal): Promise<T> {
   const res = await fetch(`${path}?${query.toString()}`, { credentials: "same-origin", signal });
   if (res.status === 401) throw new UnauthorizedError();
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -72,14 +84,16 @@ interface QueryState<T> {
 
 /**
  * One metrics request kept current: cached for a minute, refetched each minute while mounted
- * and visible. A new range keeps the old answer on screen (flagged stale) until the new one
- * lands; a new subject (another machine) drops it.
+ * and visible (or every `refreshMs`). A new range keeps the old answer on screen (flagged stale)
+ * until the new one lands; a new subject (another machine) drops it. `range` is whatever varies
+ * the answer for a subject: a time range, or a count of weeks.
  */
 function useMetricsQuery<T>(
   subject: string,
-  range: MetricsRange,
+  range: string,
   load: (signal: AbortSignal) => Promise<T>,
   onUnauthorized: () => void,
+  refreshMs = REFRESH_MS,
 ): MetricsQuery<T> {
   const key = `${subject}|${range}`;
   const loadRef = useRef(load);
@@ -106,7 +120,7 @@ function useMetricsQuery<T>(
 
     const run = (force: boolean) => {
       const hit = cache.get(key);
-      if (!force && hit && Date.now() - hit.at < REFRESH_MS) {
+      if (!force && hit && Date.now() - hit.at < refreshMs) {
         setState({ data: hit.data as T, dataKey: key, subject, loading: false, error: false });
         return;
       }
@@ -137,7 +151,7 @@ function useMetricsQuery<T>(
     handledRetry.current = retryCount;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") run(true);
-    }, REFRESH_MS);
+    }, refreshMs);
 
     return () => {
       cancelled = true;
@@ -145,7 +159,7 @@ function useMetricsQuery<T>(
       window.clearInterval(timer);
     };
     // retryCount re-runs the effect; `load` is read through a ref.
-  }, [key, subject, retryCount]);
+  }, [key, subject, retryCount, refreshMs]);
 
   const current = state.subject === subject;
   const data = current ? state.data : null;
@@ -210,5 +224,26 @@ export function useQuotaHistory(
         ? fromFixture(() => createQuotaHistoryFixture(range))
         : getJson<QuotaHistory>("/api/v1/metrics/quotas", range, signal),
     onUnauthorized,
+  );
+}
+
+/** Tokens and API-equivalent dollars per account, by quota week, for the last `weeks` weeks. */
+export function useAccountsUsage(
+  weeks: number,
+  { fixtureMode, onUnauthorized }: MetricsQueryOptions,
+): MetricsQuery<AccountsUsageResponse> {
+  return useMetricsQuery(
+    fixtureMode ? "fixture:usage" : "usage",
+    `${weeks}w`,
+    (signal) =>
+      fixtureMode
+        ? fromFixture(() => createAccountsUsageFixture(weeks))
+        : fetchJson<AccountsUsageResponse>(
+            "/api/v1/usage/accounts",
+            new URLSearchParams({ weeks: String(weeks) }),
+            signal,
+          ),
+    onUnauthorized,
+    USAGE_REFRESH_MS,
   );
 }

@@ -187,7 +187,8 @@ export function useScrub(domain: TimeDomain, times: readonly number[]): Scrub {
   const update = useCallback((next: Hover | null) => {
     setHover((prev) => {
       if (prev === next) return prev;
-      if (prev && next && prev.index === next.index && prev.x === next.x) return prev;
+      // `t` too: when the buckets roll over, the same index and x can name a different bucket.
+      if (prev && next && prev.index === next.index && prev.x === next.x && prev.t === next.t) return prev;
       return next;
     });
   }, []);

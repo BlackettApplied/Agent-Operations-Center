@@ -53,7 +53,8 @@ function level(pct: number | null): "none" | "ok" | "warn" | "low" {
   return pct <= 10 ? "low" : pct <= 25 ? "warn" : "ok";
 }
 
-function fmtResets(at: number | null, now: number): string | null {
+/** "resets Mon 9 AM", or just the time when the reset is within a day. */
+export function fmtResets(at: number | null, now: number): string | null {
   if (at === null) return null;
   const d = new Date(at);
   const days = (at - now) / 86_400_000;

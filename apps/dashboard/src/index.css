@@ -5496,6 +5496,592 @@
   }
 }
 
+/* /metrics: account value. One band per account, read left to right: who, this quota week, which
+ * models the dollars went to, and dollars per 1% of quota for each past week. Grey marks carry
+ * amounts; the four hues only ever name a model. */
+.av {
+  container-type: inline-size;
+  /* Model hues, in name order within a provider. Checked as a set against --bg: every pair
+     stays apart for red-green colour blindness, so any two can sit side by side in the bar. */
+  --av-m0: #735acc;
+  --av-m1: #569df6;
+  --av-m2: #30b1a4;
+  --av-m3: #b4446e;
+  --av-mx: #566069;
+}
+
+.av-m0 {
+  --c: var(--av-m0);
+}
+
+.av-m1 {
+  --c: var(--av-m1);
+}
+
+.av-m2 {
+  --c: var(--av-m2);
+}
+
+.av-m3 {
+  --c: var(--av-m3);
+}
+
+.av-mx {
+  --c: var(--av-mx);
+}
+
+/* For screen readers only: the chart's key instructions and the week it has selected. */
+.av-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The last answer is still on screen, but a refresh failed. */
+.av-stale {
+  padding: 0.9rem 1.6rem 0;
+}
+
+.av-band {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1.4fr);
+  grid-template-areas: "id week mix hist";
+  column-gap: 3.6rem;
+  align-items: start;
+  padding: 1.8rem 1.6rem 2.1rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.av-id {
+  grid-area: id;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.av-name {
+  max-width: 100%;
+  font-size: 1.9rem;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.av-tag,
+.av-when {
+  font-family: var(--mono);
+}
+
+.av-tag {
+  font-size: 1.05rem;
+  color: var(--ink-3);
+}
+
+.av-when {
+  font-size: 0.95rem;
+  line-height: 1.4;
+  color: var(--ink-4);
+}
+
+.av-label,
+.av-h {
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+.av-label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.8rem;
+  min-height: 1.7rem;
+  margin-bottom: 0.9rem;
+}
+
+/* A past week picked in the chart: the band is no longer showing this week. */
+.av-label .sel {
+  color: var(--blue);
+}
+
+.av-none {
+  font-family: var(--mono);
+  font-size: 1.1rem;
+  color: var(--ink-4);
+}
+
+.av-week {
+  grid-area: week;
+  min-width: 0;
+}
+
+.av-figs {
+  display: flex;
+  align-items: flex-end;
+  gap: 3.2rem;
+}
+
+.av-fig {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.av-fig b {
+  font-size: 3.4rem;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: proportional-nums;
+  white-space: nowrap;
+  color: var(--ink-1);
+}
+
+.av-fig b.none {
+  color: var(--ink-4);
+}
+
+/* "≥": some of the week's tokens have no list price, so the figure is a floor. */
+.av-fig b i {
+  margin-right: 0.12em;
+  font-size: 0.62em;
+  font-style: normal;
+  vertical-align: 0.2em;
+  color: var(--ink-3);
+}
+
+.av-fig span {
+  font-family: var(--mono);
+  font-size: 1rem;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+/* How far into the week's quota: the filled part bought the dollars above, the whole track is
+   the full-week estimate named at its far end. */
+.av-meter {
+  position: relative;
+  height: 0.6rem;
+  margin-top: 1.4rem;
+  border-radius: 0.3rem;
+  background: #1c232b;
+  overflow: hidden;
+}
+
+.av-meter i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  min-width: 0.3rem;
+  border-radius: inherit;
+  background: var(--ink-2);
+}
+
+.av-meter.none {
+  border: 1px dashed var(--ink-4);
+  background: none;
+}
+
+.av-cap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 1.4rem;
+  margin-top: 0.65rem;
+  font-family: var(--mono);
+  font-size: 1.02rem;
+  color: var(--ink-3);
+}
+
+.av-cap b {
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
+.av-cap i {
+  font-style: normal;
+  color: var(--ink-4);
+}
+
+.av-caveat {
+  margin-top: 0.75rem;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.av-raw {
+  margin-top: 0.75rem;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  color: var(--ink-4);
+}
+
+.av-mix {
+  grid-area: mix;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  column-gap: 1.9rem;
+  row-gap: 0.6rem;
+  align-items: baseline;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 1.12rem;
+  color: var(--ink-2);
+}
+
+.av-mix .av-h {
+  min-height: 1.7rem;
+}
+
+.av-mix .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.av-mix .av-none {
+  grid-column: 1 / -1;
+}
+
+/* One whole (the week's dollars) split by model: the gaps do the separating. */
+.av-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 2px;
+  height: 0.8rem;
+  margin: 0.3rem 0 0.55rem;
+  border-radius: 0.4rem;
+  overflow: hidden;
+}
+
+.av-bar i {
+  flex: 0 0 0;
+  min-width: 2px;
+  background: var(--c);
+}
+
+.av-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+}
+
+.av-model {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.av-model > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.av-sw {
+  flex: none;
+  align-self: center;
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 2px;
+  background: var(--c);
+}
+
+.av-row .tok {
+  color: var(--ink-3);
+}
+
+.av-row .usd {
+  color: var(--ink-1);
+}
+
+.av-hist {
+  grid-area: hist;
+  min-width: 0;
+  border-radius: 0.4rem;
+  outline: none;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.av-hist:focus-visible {
+  outline: 1px solid rgba(140, 200, 255, 0.55);
+  outline-offset: 0.5rem;
+}
+
+.av-chart {
+  display: grid;
+  grid-template-columns: 3.4rem minmax(0, 1fr);
+}
+
+.av-scale {
+  position: relative;
+  font-family: var(--mono);
+  font-size: 0.92rem;
+  line-height: 1;
+  color: var(--ink-4);
+}
+
+.av-scale span {
+  position: absolute;
+  right: 0.7rem;
+  transform: translateY(50%);
+}
+
+.av-plot {
+  position: relative;
+  display: flex;
+  height: 8rem;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid #2a323c;
+}
+
+.av-plot::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  border-top: 1px solid var(--rule);
+}
+
+/* Weeks from before there was anything to count: shaded, as the strips shade the time before
+   recording started. */
+.av-before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.8rem;
+  /* Opaque, so the gridline stops at the shading instead of striking through its caption. */
+  background: color-mix(in srgb, var(--mx-surface, var(--bg)) 97%, #fff);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  line-height: 1.35;
+  text-align: center;
+  color: var(--ink-4);
+  pointer-events: none;
+}
+
+.av-before em {
+  font-style: normal;
+}
+
+.av-col {
+  position: relative;
+  flex: 1 1 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+}
+
+.av-col.sel {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.av-col i {
+  position: relative;
+  width: min(2.4rem, 56%);
+  border-radius: 0.25rem 0.25rem 0 0;
+  background: rgba(174, 183, 193, 0.34);
+  transition: background 0.12s;
+}
+
+.av-col.sel i {
+  background: rgba(174, 183, 193, 0.62);
+}
+
+.av-col.now i {
+  background: var(--ink-1);
+}
+
+/* Used that week, but no quota figure (or under 1% used) to rate it by: a hollow stub, so the
+   week reads as unknown rather than as zero. */
+.av-col i.stub {
+  height: 1.1rem;
+  border: 1px dashed var(--ink-4);
+  border-bottom: 0;
+  background: none;
+}
+
+.av-col.partial i {
+  border: 1px dashed var(--ink-3);
+  border-bottom: 0;
+  background: none;
+}
+
+.av-col.partial.sel i {
+  border-color: var(--ink-2);
+  background: rgba(174, 183, 193, 0.12);
+}
+
+.av-col b {
+  position: absolute;
+  left: 50%;
+  margin-bottom: 0.35rem;
+  transform: translateX(-50%);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--ink-3);
+}
+
+.av-col.now b,
+.av-col.sel b {
+  color: var(--ink-1);
+}
+
+.av-hist:is(.dense, .denser) .av-col:not(.now, .sel) b {
+  display: none;
+}
+
+.av-axis {
+  grid-column: 2;
+  display: flex;
+  margin-top: 0.4rem;
+  font-family: var(--mono);
+  font-size: 0.92rem;
+  color: var(--ink-4);
+}
+
+.av-axis span {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.av-axis .now {
+  color: var(--ink-2);
+}
+
+.av-axis .sel {
+  color: var(--ink-1);
+}
+
+.av-hist.dense .av-axis .m2:not(.sel),
+.av-hist.denser .av-axis .m4:not(.sel) {
+  visibility: hidden;
+}
+
+.av-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-width: 118rem;
+  padding: 1rem 1.6rem 0;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  line-height: 1.5;
+  color: var(--ink-4);
+}
+
+/* Narrower than the four columns need (an iPad): the name moves to a line of its own. */
+@container (max-width: 128rem) {
+  .av-band {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-areas:
+      "id id id"
+      "week mix hist";
+    row-gap: 1.3rem;
+  }
+
+  .av-id {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.3rem 1.3rem;
+  }
+}
+
+@container (max-width: 100rem) {
+  .av-band {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas:
+      "id id"
+      "week mix"
+      "hist hist";
+    row-gap: 1.8rem;
+  }
+}
+
+/* Phone: one cell per row. */
+@container (max-width: 60rem) {
+  .av-band {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "id"
+      "week"
+      "mix"
+      "hist";
+    row-gap: 2rem;
+    padding: 1.6rem 0.2rem 2rem;
+  }
+
+  .av-id {
+    gap: 0.2rem 1.1rem;
+  }
+
+  .av-tag {
+    font-size: 1.15rem;
+  }
+
+  .av-label,
+  .av-h,
+  .av-when,
+  .av-raw,
+  .av-caveat,
+  .av-notes,
+  .av-before {
+    font-size: 1.08rem;
+  }
+
+  .av-fig span,
+  .av-cap {
+    font-size: 1.15rem;
+  }
+
+  .av-mix {
+    column-gap: 1.5rem;
+    font-size: 1.25rem;
+  }
+
+  .av-scale,
+  .av-axis,
+  .av-col b {
+    font-size: 1rem;
+  }
+
+  .av-plot {
+    height: 8.6rem;
+  }
+
+  .av-axis .m2:not(.sel) {
+    visibility: hidden;
+  }
+
+  .av-notes {
+    padding: 1rem 0.2rem 0;
+  }
+
+  .av-stale {
+    padding: 0.9rem 0.2rem 0;
+  }
+}
+
 /* Phone: the left column is narrow, so the tags go back inline. */
 @media (max-width: 600px) {
   .g-tags {

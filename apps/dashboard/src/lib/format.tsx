@@ -128,6 +128,43 @@ export function fmtPrecise(seconds: number): string {
   return `${Math.floor(m / 60)}h ${pad2(m % 60)}m`;
 }
 
+/** 1,215 -> "1.2k", 7_206_000_000 -> "7.2B": one decimal under ten of a unit, none above. */
+function compactNumber(v: number): string {
+  if (v < 1000) return String(Math.round(v));
+  const units: [number, string][] = [
+    [1e3, "k"],
+    [1e6, "M"],
+    [1e9, "B"],
+    [1e12, "T"],
+  ];
+  for (let i = 0; i < units.length; i++) {
+    const n = v / units[i][0];
+    const text = n < 9.95 ? n.toFixed(1).replace(/\.0$/, "") : String(Math.round(n));
+    // 999.6k rounds to "1000k": hand it to the next unit up.
+    if (Number(text) < 1000 || i === units.length - 1) return `${text}${units[i][1]}`;
+  }
+  return String(Math.round(v));
+}
+
+/** Dollars in full: "$1,215", "$58", "$4.20". Cents only under $10; compact from $100,000. */
+export function fmtUsd(v: number): string {
+  if (!(v > 0)) return "$0";
+  if (v < 0.01) return "<$0.01";
+  if (v < 10) return `$${v.toFixed(2)}`;
+  if (v < 100_000) return `$${Math.round(v).toLocaleString("en-US")}`;
+  return `$${compactNumber(v)}`;
+}
+
+/** Dollars at a glance: "$1.2k", "$58", "$1.5M". */
+export function fmtUsdCompact(v: number): string {
+  return v < 1000 ? fmtUsd(v) : `$${compactNumber(v)}`;
+}
+
+/** A token count: "7.2B", "517M", "1.8M", "850k". */
+export function fmtTokens(v: number): string {
+  return compactNumber(Math.max(0, v));
+}
+
 export function fmtClock(epochMs: number): string {
   const d = new Date(epochMs);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;

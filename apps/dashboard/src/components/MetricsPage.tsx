@@ -10,8 +10,9 @@ import { SATURATED_PCT } from "@aoc/protocol";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { setStaticTabStatus } from "../hooks/useTabStatus";
 import { fmtClock, machineConnectivityLabel, quotaProviderLabel } from "../lib/format";
-import { parseMetricsRange, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
+import { parseMetricsRange, useAccountsUsage, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
 import { ArrowLeftIcon, BeaconIcon, WarnIcon } from "./Icons";
+import { AccountValue, hasAccountValue } from "./metrics/AccountValue";
 import {
   type AgentsSample,
   AgentsPlot,
@@ -43,9 +44,18 @@ export interface MetricsPageProps {
   onUnauthorized: () => void;
 }
 
+/** Quota weeks of account value on the page: enough to see a plan change as a step. */
+const USAGE_WEEKS = 8;
+
 const pct = (v: number | null): string => (v === null ? "–" : `${Math.round(v)}`);
 const count = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
 const hours = (v: number): string => (v >= 10 ? String(Math.round(v)) : String(Math.round(v * 10) / 10));
+
+/** When an answer was computed: the time, with the day once it is no longer today's. */
+function fmtAsOf(epochMs: number): string {
+  const sameDay = new Date(epochMs).toDateString() === new Date().toDateString();
+  return sameDay ? fmtHourMinute(epochMs) : `${fmtDay(epochMs)} ${fmtHourMinute(epochMs)}`;
+}
 
 /** The resource most often saturated while busy: the number the ranking turns on. */
 function worstShare(s: MetricsSummary): { name: string; pct: number } | null {
@@ -297,6 +307,8 @@ export function MetricsPage({
   const fleet = query.data;
   const quotaQuery = useQuotaHistory(range, { fixtureMode, onUnauthorized });
   const quotas = quotaQuery.data;
+  const usageQuery = useAccountsUsage(USAGE_WEEKS, { fixtureMode, onUnauthorized });
+  const usage = usageQuery.data;
 
   useEffect(() => {
     setStaticTabStatus("Fleet metrics · AOC");
@@ -446,6 +458,45 @@ export function MetricsPage({
                 </h2>
                 <QuotaTrends fleet={fleet} quotas={quotas} />
               </section>
+            )}
+
+            {usage && hasAccountValue(usage) ? (
+              <section className="mxp-sec">
+                <h2>
+                  Account value
+                  <span className="n">{usage.accounts.length}</span>
+                  <span className="hint">
+                    {`what each quota week bought, at API list prices · last ${usage.weeks} weeks`}
+                  </span>
+                </h2>
+                {usageQuery.error && (
+                  <p className="av-stale">
+                    <span className="mx-status err" role="status">
+                      <WarnIcon />
+                      <span>{`as of ${fmtAsOf(usage.generatedAt)}, couldn't refresh`}</span>
+                      <button type="button" onClick={usageQuery.retry}>
+                        retry
+                      </button>
+                    </span>
+                  </p>
+                )}
+                <AccountValue usage={usage} now={boardNow} order={quotas?.accounts} />
+              </section>
+            ) : (
+              usageQuery.error && (
+                <section className="mxp-sec">
+                  <h2>Account value</h2>
+                  <p className="mxp-none">
+                    <span className="mx-status err" role="status">
+                      <WarnIcon />
+                      <span>account usage unavailable</span>
+                      <button type="button" onClick={usageQuery.retry}>
+                        retry
+                      </button>
+                    </span>
+                  </p>
+                </section>
+              )
             )}
 
             <section className="mxp-sec">
