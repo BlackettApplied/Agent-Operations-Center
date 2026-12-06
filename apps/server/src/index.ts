@@ -8,6 +8,7 @@ import { runStartupMigrations } from "./db/migrate";
 import { app, audience, dashboardDir, dashboardIndexPath, hostname, port } from "./app";
 import { startExchange } from "./exchange/service";
 import { startMetrics } from "./metrics/store";
+import { startPriceRefresher } from "./usage/pricing";
 import { runConnectivityAndAgingSweep } from "./projection/engine";
 import { createConsultationPusher, ensureRunning as ensurePushNotifier } from "./push/notifier";
 import { runtime } from "./state/runtime";
@@ -22,6 +23,7 @@ await runtime.hydrateActivityFromDb().catch((err) => {
 
 ensurePushNotifier();
 startMetrics();
+startPriceRefresher();
 const exchangeOn = startExchange(() => wallBroadcaster.notifyChange(), createConsultationPusher().offer);
 
 let sweeping = false;

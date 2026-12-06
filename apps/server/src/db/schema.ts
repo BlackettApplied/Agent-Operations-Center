@@ -11,6 +11,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   primaryKey,
   real,
@@ -482,4 +483,72 @@ export const accountQuotaMinutes = pgTable(
     primaryKey({ columns: [table.provider, table.account, table.pool, table.bucketAt] }),
     index("idx_account_quota_minutes_bucket_at").on(table.bucketAt),
   ],
+);
+
+/**
+ * Per-minute token usage totals per observer installation, provider, account, model and speed tier.
+ * Keyed by the observer's stable `installation_id` (sourced from the authenticated registration,
+ * never the payload) so re-enrollment to the same server under a new `machine_id` replaces the
+ * same rows instead of double counting; `machine_id` records the latest machine that reported it.
+ * Observers report absolute totals per dirty bucket via `usage.tokens`, so ingest replaces the
+ * row on conflict. `account` is `''` for unattributed rows (e.g. no signed-in account known).
+ * `reasoning` is informational (already inside `output`, never billed separately).
+ */
+export const tokenUsageMinutes = pgTable(
+  "token_usage_minutes",
+  {
+    installationId: text("installation_id").notNull(),
+    machineId: uuid("machine_id").notNull(),
+    provider: text("provider").notNull(),
+    account: text("account").notNull(),
+    model: text("model").notNull(),
+    speed: text("speed").notNull(),
+    bucketAt: timestamp("bucket_at", { withTimezone: true }).notNull(),
+    uncachedInput: bigint("uncached_input", { mode: "number" }).notNull().default(0),
+    cacheRead: bigint("cache_read", { mode: "number" }).notNull().default(0),
+    cacheWrite5m: bigint("cache_write_5m", { mode: "number" }).notNull().default(0),
+    cacheWrite1h: bigint("cache_write_1h", { mode: "number" }).notNull().default(0),
+    output: bigint("output", { mode: "number" }).notNull().default(0),
+    reasoning: bigint("reasoning", { mode: "number" }).notNull().default(0),
+    requests: integer("requests").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [
+        table.installationId,
+        table.provider,
+        table.account,
+        table.model,
+        table.speed,
+        table.bucketAt,
+      ],
+    }),
+    index("idx_token_usage_minutes_provider_account_bucket_at").on(
+      table.provider,
+      table.account,
+      table.bucketAt,
+    ),
+  ],
+);
+
+/**
+ * Per-token API prices (USD) per `(model, speed)` tier (`standard`, `fast`, `ultrafast`) sourced
+ * from LiteLLM's public model price table so subscription usage can be valued in API-equivalent
+ * dollars. Long-context tiers are out of scope (bucket aggregation loses per-request prompt size).
+ */
+export const modelPrices = pgTable(
+  "model_prices",
+  {
+    model: text("model").notNull(),
+    speed: text("speed").notNull().default("standard"),
+    input: numeric("input").notNull(),
+    output: numeric("output").notNull(),
+    cacheRead: numeric("cache_read").notNull(),
+    cacheWrite5m: numeric("cache_write_5m").notNull(),
+    cacheWrite1h: numeric("cache_write_1h").notNull(),
+    source: text("source").notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.model, table.speed] })],
 );

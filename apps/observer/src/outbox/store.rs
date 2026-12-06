@@ -13,9 +13,15 @@ use crate::outbox::schema::{
     META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX, META_LAST_SEND_AT,
     META_LAST_SNAPSHOT_AT, META_MACHINE_ID, META_NEXT_SEQ, META_OUTBOX_DROPPED,
     META_OUTBOX_DROPPED_REPORTED, META_OUTBOX_DROPPED_SINCE, META_RECONCILED_THROUGH_SEQ,
-    META_REGISTRATION_ID, META_STREAM_ID,
+    META_REGISTRATION_ID, META_STREAM_ID, META_TOKEN_BACKFILL_CUTOFF_MS,
+    META_TOKEN_BACKFILL_DONE, META_TOKEN_DEFERRED_FILE, META_TOKEN_STATE_SERVER,
 };
-use crate::outbox::time::{new_uuid_v4, new_uuid_v7, now_rfc3339_utc};
+use crate::outbox::time::{new_uuid_v4, new_uuid_v7, now_ms, now_rfc3339_utc};
+
+/// Minimum wait before re-enqueuing token usage buckets whose previous outbox carrier was
+/// rejected, quarantined, or evicted (1 hour), so an older server rejecting `usage.tokens`
+/// never triggers a tight retry loop.
+pub const TOKEN_BUCKET_RETRY_THROTTLE_MS: i64 = 3_600_000;
 
 /// Default hard row cap for the local outbox (50k rows).
 pub const DEFAULT_OUTBOX_MAX_ROWS: usize = 50_000;
@@ -61,6 +67,7 @@ pub fn wire_event_type_name(event: &WireEvent) -> &'static str {
         WireEvent::SignalCleared(_) => "signal.cleared",
         WireEvent::SessionBackground(_) => "session.background",
         WireEvent::SessionContext(_) => "session.context",
+        WireEvent::UsageTokens(_) => "usage.tokens",
     }
 }
 
@@ -163,32 +170,191 @@ pub fn allocate_next_seq(conn: &Connection) -> Result<u64, String> {
     Ok(next)
 }
 
-/// Reset enrollment & stream state (used when switching servers or explicitly re-enrolling).
-pub fn reset_enrollment_and_stream(conn: &Connection) -> Result<(), String> {
-    for key in [
-        META_REGISTRATION_ID,
-        crate::outbox::schema::META_REGISTERED_SERVER,
-        META_MACHINE_ID,
-        META_ENROLLMENT_STATE,
-        META_ENROLLMENT_REQUEST_ID,
-        META_ENROLLMENT_CODE,
-        META_ENROLLMENT_FINGERPRINT,
-        META_ENROLLMENT_EXPIRES_AT,
-        META_LAST_SEND_AT,
-        META_LAST_SNAPSHOT_AT,
-    ] {
-        meta_delete(conn, key)?;
+/// Run `f` inside an atomic SQLite write transaction.
+///
+/// When called outside an outer transaction (`is_autocommit()`), starts `BEGIN IMMEDIATE` so
+/// concurrent connections (the daemon and the token scanner thread) serialize cleanly via SQLite's
+/// busy timeout instead of interleaving reads and writes or racing on lock upgrades. When already
+/// inside a transaction, nests a `SAVEPOINT` instead.
+pub(crate) fn with_write_tx<T>(
+    conn: &Connection,
+    savepoint: &str,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    if conn.is_autocommit() {
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("{savepoint}: BEGIN IMMEDIATE failed: {e}"))?;
+        match f() {
+            Ok(v) => {
+                conn.execute_batch("COMMIT")
+                    .map_err(|e| format!("{savepoint}: COMMIT failed: {e}"))?;
+                Ok(v)
+            }
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(err)
+            }
+        }
+    } else {
+        conn.execute_batch(&format!("SAVEPOINT {savepoint}"))
+            .map_err(|e| format!("{savepoint}: SAVEPOINT failed: {e}"))?;
+        match f() {
+            Ok(v) => {
+                conn.execute_batch(&format!("RELEASE SAVEPOINT {savepoint}"))
+                    .map_err(|e| format!("{savepoint}: RELEASE SAVEPOINT failed: {e}"))?;
+                Ok(v)
+            }
+            Err(err) => {
+                let _ = conn.execute_batch(&format!(
+                    "ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint};"
+                ));
+                Err(err)
+            }
+        }
     }
-    // A new registration starts with an empty queue: never deliver a previous
-    // collector's/registration's backlog or correlation state under the new identity.
-    conn.execute_batch(
-        "DELETE FROM outbox; DELETE FROM outbox_quarantine; DELETE FROM hook_inbox; DELETE FROM adapter_state;",
+}
+
+/// Reset enrollment & stream state (used when switching servers or explicitly re-enrolling).
+///
+/// Preserves `token_file_cursors`, `token_dedupe_keys`, and `token_usage_buckets`, marking
+/// retained buckets dirty with cleared in-flight pointers so they are safely re-sent after a
+/// same-server re-enrollment. Because the server keys `token_usage_minutes` by the observer's
+/// stable `installation_id` (not `machine_id`), re-sending retained buckets idempotently replaces
+/// the same rows and updates `machine_id` without double counting. Callers switching to a
+/// different server URL must call [`clear_and_bind_token_state_server`] (and the scanner also
+/// verifies [`ensure_token_state_server`] before scanning).
+pub fn reset_enrollment_and_stream(conn: &Connection) -> Result<(), String> {
+    with_write_tx(conn, "aoc_reset_enrollment", || {
+        for key in [
+            META_REGISTRATION_ID,
+            crate::outbox::schema::META_REGISTERED_SERVER,
+            META_MACHINE_ID,
+            META_ENROLLMENT_STATE,
+            META_ENROLLMENT_REQUEST_ID,
+            META_ENROLLMENT_CODE,
+            META_ENROLLMENT_FINGERPRINT,
+            META_ENROLLMENT_EXPIRES_AT,
+            META_LAST_SEND_AT,
+            META_LAST_SNAPSHOT_AT,
+        ] {
+            meta_delete(conn, key)?;
+        }
+        // A new registration starts with an empty queue: never deliver a previous
+        // collector's/registration's backlog or correlation state under the new identity.
+        // Mark retained token buckets dirty with cleared in-flight pointers so they re-send
+        // cleanly under the new registration (server replaces by installation_id).
+        conn.execute_batch(
+            "DELETE FROM outbox; DELETE FROM outbox_quarantine; DELETE FROM hook_inbox; DELETE FROM adapter_state; \
+             UPDATE token_usage_buckets SET dirty = 1, in_flight_event_id = NULL, in_flight_revision = 0, next_retry_at_ms = 0;",
+        )
+        .map_err(|e| format!("failed to clear queues on enrollment reset: {e}"))?;
+        let fresh_stream = new_uuid_v7();
+        meta_set(conn, META_STREAM_ID, &fresh_stream)?;
+        meta_set_u64(conn, META_NEXT_SEQ, 1)?;
+        meta_set_u64(conn, META_RECONCILED_THROUGH_SEQ, 0)?;
+        Ok(())
+    })
+}
+
+/// Clear all local token usage state (cursors, dedupe ledger, buckets, and backfill markers) in
+/// one transaction. Only called when the observer switches to a different server URL so the new
+/// server receives a clean 8-day backfill without affecting same-server re-enrollments.
+pub fn clear_token_usage_state(conn: &Connection) -> Result<(), String> {
+    with_write_tx(conn, "aoc_clear_token_state", || {
+        conn.execute_batch(
+            "DELETE FROM token_file_cursors; DELETE FROM token_dedupe_keys; DELETE FROM token_usage_buckets;",
+        )
+        .map_err(|e| format!("failed to clear token usage state: {e}"))?;
+        for key in [
+            META_TOKEN_STATE_SERVER,
+            META_TOKEN_BACKFILL_CUTOFF_MS,
+            META_TOKEN_BACKFILL_DONE,
+            META_TOKEN_DEFERRED_FILE,
+        ] {
+            meta_delete(conn, key)?;
+        }
+        Ok(())
+    })
+}
+
+/// Atomically clear all local token usage state and bind the destination to `server_url` in one
+/// SQLite transaction (used when the configured server URL changes).
+pub fn clear_and_bind_token_state_server(
+    conn: &Connection,
+    server_url: &str,
+) -> Result<(), String> {
+    let normalized = server_url.trim().trim_end_matches('/');
+    if normalized.is_empty() {
+        return Err("cannot bind token state to empty server URL".to_string());
+    }
+    with_write_tx(conn, "aoc_rebind_token_server", || {
+        clear_token_usage_state(conn)?;
+        meta_set(conn, META_TOKEN_STATE_SERVER, normalized)?;
+        Ok(())
+    })
+}
+
+/// Verify and bind local token usage state to `server_url` in a single atomic transaction.
+///
+/// If existing state belongs to a different server URL, clears all token state and rebinds to
+/// `server_url` atomically so the new server gets a fresh backfill. Fails closed on an empty URL
+/// or any SQLite error. Returns `Ok(true)` if state was cleared due to a URL change.
+pub fn ensure_token_state_server(conn: &Connection, server_url: &str) -> Result<bool, String> {
+    let normalized = server_url.trim().trim_end_matches('/');
+    if normalized.is_empty() {
+        return Err("cannot verify token state against empty server URL".to_string());
+    }
+    with_write_tx(conn, "aoc_ensure_token_server", || {
+        let existing = meta_get(conn, META_TOKEN_STATE_SERVER)?;
+        match existing.as_deref().map(|s| s.trim().trim_end_matches('/')) {
+            Some(prev) if prev == normalized => Ok(false),
+            Some(_) => {
+                clear_token_usage_state(conn)?;
+                meta_set(conn, META_TOKEN_STATE_SERVER, normalized)?;
+                Ok(true)
+            }
+            None => {
+                meta_set(conn, META_TOKEN_STATE_SERVER, normalized)?;
+                Ok(false)
+            }
+        }
+    })
+}
+
+/// Mark token buckets carried by an acknowledged outbox event clean (only when no newer edits
+/// landed since that carrier was built, i.e. `revision == in_flight_revision`).
+pub fn token_buckets_on_carrier_acked(conn: &Connection, event_id: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE token_usage_buckets SET \
+           dirty = CASE WHEN revision = in_flight_revision THEN 0 ELSE 1 END, \
+           in_flight_event_id = NULL, \
+           in_flight_revision = 0, \
+           next_retry_at_ms = 0 \
+         WHERE in_flight_event_id = ?1",
+        params![event_id],
     )
-    .map_err(|e| format!("failed to clear queues on enrollment reset: {e}"))?;
-    let fresh_stream = new_uuid_v7();
-    meta_set(conn, META_STREAM_ID, &fresh_stream)?;
-    meta_set_u64(conn, META_NEXT_SEQ, 1)?;
-    meta_set_u64(conn, META_RECONCILED_THROUGH_SEQ, 0)?;
+    .map_err(|e| format!("token_buckets_on_carrier_acked({event_id}) failed: {e}"))?;
+    Ok(())
+}
+
+/// Mark token buckets carried by a rejected, quarantined, or evicted outbox event dirty again and
+/// throttle their next send attempt by [`TOKEN_BUCKET_RETRY_THROTTLE_MS`] (1 hour).
+pub fn token_buckets_on_carrier_failed(
+    conn: &Connection,
+    event_id: &str,
+    failed_at_ms: i64,
+) -> Result<(), String> {
+    let next_retry = failed_at_ms.saturating_add(TOKEN_BUCKET_RETRY_THROTTLE_MS);
+    conn.execute(
+        "UPDATE token_usage_buckets SET \
+           dirty = 1, \
+           in_flight_event_id = NULL, \
+           in_flight_revision = 0, \
+           next_retry_at_ms = ?2 \
+         WHERE in_flight_event_id = ?1",
+        params![event_id, next_retry],
+    )
+    .map_err(|e| format!("token_buckets_on_carrier_failed({event_id}) failed: {e}"))?;
     Ok(())
 }
 
@@ -201,82 +367,87 @@ pub fn enforce_outbox_bounds(conn: &Connection, incoming_bytes: usize) -> Result
     let max_rows = outbox_max_rows();
     let max_bytes = outbox_max_bytes();
 
-    let (mut current_rows, mut current_bytes): (usize, usize) = conn
-        .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM outbox",
-            [],
-            |row| {
-                let c: i64 = row.get(0)?;
-                let b: i64 = row.get(1)?;
-                Ok((c.max(0) as usize, b.max(0) as usize))
-            },
-        )
-        .map_err(|e| format!("failed to measure outbox size: {e}"))?;
-
-    if current_rows < max_rows && current_bytes.saturating_add(incoming_bytes) <= max_bytes {
-        return Ok(0);
-    }
-
-    let mut dropped_total: u64 = 0;
-    let mut oldest_dropped_at: Option<String> = None;
-
-    while current_rows >= max_rows || current_bytes.saturating_add(incoming_bytes) > max_bytes {
-        let mut stmt = conn
-            .prepare(
-                "SELECT event_id, LENGTH(CAST(body AS BLOB)), created_at \
-                 FROM outbox \
-                 ORDER BY durable ASC, created_at ASC, seq ASC \
-                 LIMIT 256",
+    with_write_tx(conn, "aoc_enforce_outbox_bounds", || {
+        let (mut current_rows, mut current_bytes): (usize, usize) = conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM outbox",
+                [],
+                |row| {
+                    let c: i64 = row.get(0)?;
+                    let b: i64 = row.get(1)?;
+                    Ok((c.max(0) as usize, b.max(0) as usize))
+                },
             )
-            .map_err(|e| format!("failed to prepare eviction query: {e}"))?;
+            .map_err(|e| format!("failed to measure outbox size: {e}"))?;
 
-        let candidates: Vec<(String, usize, String)> = stmt
-            .query_map([], |row| {
-                let id: String = row.get(0)?;
-                let sz: i64 = row.get(1)?;
-                let created_at: String = row.get(2)?;
-                Ok((id, sz.max(0) as usize, created_at))
-            })
-            .map_err(|e| format!("failed to query eviction candidates: {e}"))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("failed to read eviction candidate: {e}"))?;
-
-        if candidates.is_empty() {
-            break;
+        if current_rows < max_rows && current_bytes.saturating_add(incoming_bytes) <= max_bytes {
+            return Ok(0);
         }
 
-        let mut to_delete = Vec::new();
-        for (id, sz, created_at) in candidates {
-            if current_rows < max_rows && current_bytes.saturating_add(incoming_bytes) <= max_bytes
-            {
+        let mut dropped_total: u64 = 0;
+        let mut oldest_dropped_at: Option<String> = None;
+
+        while current_rows >= max_rows || current_bytes.saturating_add(incoming_bytes) > max_bytes {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT event_id, LENGTH(CAST(body AS BLOB)), created_at \
+                     FROM outbox \
+                     ORDER BY durable ASC, created_at ASC, seq ASC \
+                     LIMIT 256",
+                )
+                .map_err(|e| format!("failed to prepare eviction query: {e}"))?;
+
+            let candidates: Vec<(String, usize, String)> = stmt
+                .query_map([], |row| {
+                    let id: String = row.get(0)?;
+                    let sz: i64 = row.get(1)?;
+                    let created_at: String = row.get(2)?;
+                    Ok((id, sz.max(0) as usize, created_at))
+                })
+                .map_err(|e| format!("failed to query eviction candidates: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("failed to read eviction candidate: {e}"))?;
+
+            if candidates.is_empty() {
                 break;
             }
-            if oldest_dropped_at.is_none() {
-                oldest_dropped_at = Some(created_at);
+
+            let mut to_delete = Vec::new();
+            for (id, sz, created_at) in candidates {
+                if current_rows < max_rows
+                    && current_bytes.saturating_add(incoming_bytes) <= max_bytes
+                {
+                    break;
+                }
+                if oldest_dropped_at.is_none() {
+                    oldest_dropped_at = Some(created_at);
+                }
+                to_delete.push(id);
+                current_rows = current_rows.saturating_sub(1);
+                current_bytes = current_bytes.saturating_sub(sz);
             }
-            to_delete.push(id);
-            current_rows = current_rows.saturating_sub(1);
-            current_bytes = current_bytes.saturating_sub(sz);
+
+            if to_delete.is_empty() {
+                break;
+            }
+
+            let evicted_at_ms = now_ms();
+            for id in &to_delete {
+                conn.execute("DELETE FROM outbox WHERE event_id = ?1", [id])
+                    .map_err(|e| format!("failed to evict outbox row {id}: {e}"))?;
+                token_buckets_on_carrier_failed(conn, id, evicted_at_ms)?;
+            }
+            dropped_total += to_delete.len() as u64;
         }
 
-        if to_delete.is_empty() {
-            break;
+        if dropped_total > 0 {
+            meta_increment(conn, META_OUTBOX_DROPPED, dropped_total)?;
+            let since = oldest_dropped_at.unwrap_or_else(now_rfc3339_utc);
+            meta_set_if_absent(conn, META_OUTBOX_DROPPED_SINCE, &since)?;
         }
 
-        for id in &to_delete {
-            conn.execute("DELETE FROM outbox WHERE event_id = ?1", [id])
-                .map_err(|e| format!("failed to evict outbox row {id}: {e}"))?;
-        }
-        dropped_total += to_delete.len() as u64;
-    }
-
-    if dropped_total > 0 {
-        meta_increment(conn, META_OUTBOX_DROPPED, dropped_total)?;
-        let since = oldest_dropped_at.unwrap_or_else(now_rfc3339_utc);
-        meta_set_if_absent(conn, META_OUTBOX_DROPPED_SINCE, &since)?;
-    }
-
-    Ok(dropped_total)
+        Ok(dropped_total)
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -348,7 +519,10 @@ pub fn outbox_peek_batch(
     Ok(rows)
 }
 
-/// Remove accepted/duplicate rows from `outbox` and update `reconciled_through_seq`.
+/// Remove accepted/duplicate rows from `outbox`, mark their carried token buckets clean (when
+/// unchanged since dispatch), and update `reconciled_through_seq` — all atomically in one
+/// `BEGIN IMMEDIATE` SQLite transaction so the scanner's orphan reconciliation can never run in
+/// between carrier deletion and bucket acknowledgment.
 pub fn outbox_remove_acknowledged(
     conn: &Connection,
     stream_id: &str,
@@ -357,53 +531,67 @@ pub fn outbox_remove_acknowledged(
     if acked.is_empty() {
         return Ok(());
     }
-    let mut max_seq = 0u64;
-    for (event_id, seq) in acked {
-        conn.execute("DELETE FROM outbox WHERE event_id = ?1", [event_id])
-            .map_err(|e| format!("failed to delete acknowledged event {event_id}: {e}"))?;
-        max_seq = max_seq.max(*seq);
-    }
-    advance_reconciled_seq(conn, stream_id, max_seq)
+    with_write_tx(conn, "aoc_outbox_ack", || {
+        let mut max_seq = 0u64;
+        for (event_id, seq) in acked {
+            conn.execute("DELETE FROM outbox WHERE event_id = ?1", [event_id])
+                .map_err(|e| format!("failed to delete acknowledged event {event_id}: {e}"))?;
+            token_buckets_on_carrier_acked(conn, event_id)?;
+            max_seq = max_seq.max(*seq);
+        }
+        advance_reconciled_seq(conn, stream_id, max_seq)
+    })
 }
 
-/// Move a permanently rejected event from `outbox` into `outbox_quarantine`.
+/// Move a permanently rejected event from `outbox` into `outbox_quarantine` and re-dirty/throttle
+/// any token buckets it carried, atomically in one SQLite write transaction.
 pub fn outbox_quarantine_row(
     conn: &Connection,
     row: &OutboxRow,
     reason: Option<&str>,
 ) -> Result<(), String> {
-    let now = now_rfc3339_utc();
-    conn.execute(
-        "INSERT OR REPLACE INTO outbox_quarantine \
-         (event_id, stream_id, seq, type, body, reason, quarantined_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            row.event_id,
-            row.stream_id,
-            row.seq as i64,
-            row.event_type,
-            row.body,
-            reason,
-            now
-        ],
-    )
-    .map_err(|e| format!("failed to insert quarantined event {}: {e}", row.event_id))?;
+    with_write_tx(conn, "aoc_outbox_quarantine", || {
+        let now = now_rfc3339_utc();
+        conn.execute(
+            "INSERT OR REPLACE INTO outbox_quarantine \
+             (event_id, stream_id, seq, type, body, reason, quarantined_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                row.event_id,
+                row.stream_id,
+                row.seq as i64,
+                row.event_type,
+                row.body,
+                reason,
+                now
+            ],
+        )
+        .map_err(|e| format!("failed to insert quarantined event {}: {e}", row.event_id))?;
 
-    conn.execute("DELETE FROM outbox WHERE event_id = ?1", [&row.event_id])
-        .map_err(|e| format!("failed to remove quarantined event {} from outbox: {e}", row.event_id))?;
+        conn.execute("DELETE FROM outbox WHERE event_id = ?1", [&row.event_id])
+            .map_err(|e| {
+                format!(
+                    "failed to remove quarantined event {} from outbox: {e}",
+                    row.event_id
+                )
+            })?;
+        if row.event_type == "usage.tokens" {
+            token_buckets_on_carrier_failed(conn, &row.event_id, now_ms())?;
+        }
 
-    // Keep quarantine bounded so it can never fill disk.
-    conn.execute(
-        "DELETE FROM outbox_quarantine WHERE event_id IN (\
-            SELECT event_id FROM outbox_quarantine \
-            ORDER BY quarantined_at DESC \
-            LIMIT -1 OFFSET ?1\
-         )",
-        params![MAX_QUARANTINE_ROWS as i64],
-    )
-    .map_err(|e| format!("failed to trim outbox_quarantine: {e}"))?;
+        // Keep quarantine bounded so it can never fill disk.
+        conn.execute(
+            "DELETE FROM outbox_quarantine WHERE event_id IN (\
+                SELECT event_id FROM outbox_quarantine \
+                ORDER BY quarantined_at DESC \
+                LIMIT -1 OFFSET ?1\
+             )",
+            params![MAX_QUARANTINE_ROWS as i64],
+        )
+        .map_err(|e| format!("failed to trim outbox_quarantine: {e}"))?;
 
-    advance_reconciled_seq(conn, &row.stream_id, row.seq)
+        advance_reconciled_seq(conn, &row.stream_id, row.seq)
+    })
 }
 
 fn advance_reconciled_seq(

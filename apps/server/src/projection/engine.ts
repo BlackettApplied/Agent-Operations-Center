@@ -18,6 +18,7 @@ import {
 } from "../db/schema";
 import { expirePendingEnrollments } from "../enrollment/service";
 import { type RunningToolInfo, runtime } from "../state/runtime";
+import { ingestTokenUsageBuckets } from "../usage/store";
 
 export type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -1028,6 +1029,7 @@ export async function applyEventInTx(
   ev: EventEnvelope,
   serverNow: Date,
   scratch: BatchRuntimeScratch,
+  installationId: string,
 ): Promise<void> {
   const eventTime = clampEventTime(ev.occurred_at, serverNow);
 
@@ -1055,6 +1057,17 @@ export async function applyEventInTx(
       sinceMs: Number.isNaN(sinceParsed) ? eventTime.getTime() : sinceParsed,
       recordedAtMs: serverNow.getTime(),
     });
+    return;
+  }
+
+  if (ev.type === "usage.tokens") {
+    await ingestTokenUsageBuckets(
+      tx,
+      installationId,
+      machineId,
+      ev.payload.buckets,
+      serverNow,
+    );
     return;
   }
 

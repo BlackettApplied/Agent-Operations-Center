@@ -69,6 +69,11 @@ import {
 import { buildWallSnapshot } from "./wall/builder";
 import { cleanReadings, quotaHistory, recordQuotas } from "./quota/store";
 import {
+  getAccountsUsage,
+  parseWeeksParam,
+  validateUsageTokensPayload,
+} from "./usage/store";
+import {
   getSubscription as getPushSubscription,
   getVapid,
   removeSubscription as removePushSubscription,
@@ -113,6 +118,7 @@ const KNOWN_EVENT_TYPES = new Set<string>([
   "signal.cleared",
   "session.background",
   "session.context",
+  "usage.tokens",
 ]);
 
 const SESSION_REQUIRED_TYPES = new Set<string>([
@@ -143,6 +149,7 @@ async function resolveApprovedRegistration(
     .select({
       id: observerRegistrations.id,
       machineId: observerRegistrations.machineId,
+      installationId: observerRegistrations.installationId,
       pubkey: observerRegistrations.pubkey,
     })
     .from(observerRegistrations)
@@ -160,6 +167,7 @@ async function resolveApprovedRegistration(
   return {
     registrationId: row.id,
     machineId: row.machineId,
+    installationId: row.installationId,
     pubkey: row.pubkey,
   };
 }
@@ -237,6 +245,13 @@ function validateEventEnvelope(raw: unknown): {
       eventId,
       reason: `event type ${ev.type} requires session`,
     };
+  }
+
+  if (ev.type === "usage.tokens") {
+    const check = validateUsageTokensPayload(ev.payload);
+    if (!check.ok) {
+      return { ok: false, eventId, reason: check.reason };
+    }
   }
 
   return { ok: true, event: raw as EventEnvelope };
@@ -426,6 +441,14 @@ app.get("/api/v1/metrics/quotas", dashboardReadAuth, async (c) => {
   const range = parseRange(c.req.query("range"));
   if (!range) return c.json({ error: "BAD_REQUEST", message: "Unknown range" }, 400);
   return c.json(await quotaHistory(range));
+});
+
+app.get("/api/v1/usage/accounts", dashboardReadAuth, async (c) => {
+  const weeks = parseWeeksParam(c.req.query("weeks"));
+  if (weeks === null) {
+    return c.json({ error: "BAD_REQUEST", message: "weeks must be a positive integer" }, 400);
+  }
+  return c.json(await getAccountsUsage(weeks));
 });
 
 app.get("/api/v1/stream", dashboardReadAuth, (c) => {
@@ -946,7 +969,14 @@ app.post("/api/v1/telemetry/events", telemetryAuth, async (c) => {
         continue;
       }
 
-      await applyEventInTx(tx, reg.machineId, event, serverNow, scratch);
+      await applyEventInTx(
+        tx,
+        reg.machineId,
+        event,
+        serverNow,
+        scratch,
+        reg.installationId,
+      );
       acceptedCount += 1;
       results[index] = {
         event_id: event.event_id,

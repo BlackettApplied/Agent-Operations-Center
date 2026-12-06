@@ -407,6 +407,7 @@ export async function verifySignedRequest(
 export interface ResolvedRegistration {
   registrationId: string;
   machineId: string;
+  installationId: string;
   pubkey: string;
 }
 

@@ -598,6 +598,10 @@ fn describe_wire_event(event: &WireEvent) -> (&'static str, String) {
             "session.context",
             format!("title={:?}", p.title.as_deref().unwrap_or("")),
         ),
+        WireEvent::UsageTokens(p) => (
+            "usage.tokens",
+            format!("buckets={}", p.buckets.len()),
+        ),
     }
 }
 

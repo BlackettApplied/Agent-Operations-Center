@@ -118,6 +118,10 @@ pub enum WireEvent {
     SessionBackground(SessionBackgroundPayload),
     #[serde(rename = "session.context")]
     SessionContext(SessionContextPayload),
+    /// Per-minute token usage totals (absolute values, not deltas) per account/model/speed.
+    /// Machine-level event with no session id; re-sending is idempotent.
+    #[serde(rename = "usage.tokens")]
+    UsageTokens(UsageTokensPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -304,6 +308,60 @@ pub struct SessionContextPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_message_at: Option<String>,
+}
+
+/// Service speed tier recorded in provider transcripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum UsageSpeed {
+    Standard,
+    Fast,
+    Ultrafast,
+}
+
+impl UsageSpeed {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UsageSpeed::Standard => "standard",
+            UsageSpeed::Fast => "fast",
+            UsageSpeed::Ultrafast => "ultrafast",
+        }
+    }
+}
+
+/// One per-minute token usage bucket with absolute totals (not deltas).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TokenUsageBucket {
+    /// RFC3339 UTC timestamp floored to the minute of the records' own timestamps.
+    pub bucket_at: String,
+    pub provider: Provider,
+    /// Stable, opaque account key (empty string when unattributed).
+    pub account: String,
+    pub model: String,
+    pub speed: UsageSpeed,
+    #[ts(type = "number")]
+    pub uncached_input: u64,
+    #[ts(type = "number")]
+    pub cache_read: u64,
+    #[ts(type = "number")]
+    pub cache_write_5m: u64,
+    #[ts(type = "number")]
+    pub cache_write_1h: u64,
+    #[ts(type = "number")]
+    pub output: u64,
+    /// Informational subset of `output` (already included in `output`, never added or billed twice).
+    #[ts(type = "number")]
+    pub reasoning: u64,
+    pub requests: u32,
+}
+
+/// Batch of dirty per-minute token buckets reported by the observer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UsageTokensPayload {
+    pub buckets: Vec<TokenUsageBucket>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

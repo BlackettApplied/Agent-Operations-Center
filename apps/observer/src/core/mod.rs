@@ -13,6 +13,7 @@ pub mod quota;
 pub mod rustdesk;
 pub mod service;
 pub mod status;
+pub mod tokens;
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -39,7 +40,8 @@ use crate::core::status::print_status;
 use crate::outbox::api::default_data_dir;
 use crate::outbox::schema::{open_db, META_ENROLLMENT_STATE};
 use crate::outbox::store::{
-    ensure_installation_id, ensure_stream_id, meta_get, reset_enrollment_and_stream,
+    clear_and_bind_token_state_server, ensure_installation_id, ensure_stream_id, meta_get,
+    reset_enrollment_and_stream,
 };
 
 const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -182,6 +184,9 @@ async fn run_async(args: RunArgs) -> Result<(), String> {
     let signing_key = if args.re_enroll && prev_state.as_deref() == Some("revoked") {
         // Spec §5.6: replacing a revoked registration requires a fresh keypair.
         reset_enrollment_and_stream(&conn)?;
+        if switched_server {
+            clear_and_bind_token_state_server(&conn, &server_url)?;
+        }
         rotate_signing_key(&data_dir)?
     } else if args.re_enroll || switched_server {
         if switched_server {
@@ -192,6 +197,9 @@ async fn run_async(args: RunArgs) -> Result<(), String> {
             );
         }
         reset_enrollment_and_stream(&conn)?;
+        if switched_server {
+            clear_and_bind_token_state_server(&conn, &server_url)?;
+        }
         load_or_generate_signing_key(&data_dir)?
     } else {
         load_or_generate_signing_key(&data_dir)?

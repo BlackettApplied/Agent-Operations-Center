@@ -153,6 +153,8 @@ pub async fn run_telemetry_loop(
     }
 
     let mut background = crate::adapters::background::BackgroundScanner::new();
+    let _token_scanner =
+        crate::core::tokens::spawn_background_scanner(data_dir.to_path_buf(), server_url.to_string());
 
     let mut fast_interval = tokio::time::interval(Duration::from_millis(FAST_TICK_MS));
     fast_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);

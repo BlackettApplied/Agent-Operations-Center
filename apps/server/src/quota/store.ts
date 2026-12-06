@@ -127,6 +127,28 @@ export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
   return out;
 }
 
+/**
+ * Decide whether an `account_quota_minutes` history row should be written from the rows returned
+ * by the atomic `INSERT ... ON CONFLICT DO UPDATE ... WHERE <WINS> RETURNING` upsert.
+ *
+ * Returns the `used_pct` to record only when the upsert returned a row (inserted or actually
+ * updated by `WINS`), `used_pct` is non-null, and `resets_at` is in the future or null.
+ */
+export function quotaMinuteValueToRecord(
+  upsertedRows: readonly Row[],
+  reading: Pick<QuotaReading, "used_pct" | "resets_at">,
+  serverNow: Date,
+): number | null {
+  if (upsertedRows.length === 0) return null;
+  const used = upsertedRows[0]?.used_pct;
+  if (reading.used_pct === null || used === null || used === undefined) return null;
+  const resetsAtMs = reading.resets_at === null ? null : Date.parse(reading.resets_at);
+  const resetsInFutureOrNull =
+    resetsAtMs === null || (Number.isFinite(resetsAtMs) && resetsAtMs > serverNow.getTime());
+  if (!resetsInFutureOrNull) return null;
+  return Number(used);
+}
+
 /** Record one snapshot's readings (inside the ingest transaction). */
 export async function recordQuotas(
   tx: DbTx,
@@ -142,7 +164,8 @@ export async function recordQuotas(
       VALUES (${machineId}, ${r.provider}, ${pool}, ${r.account}, ${now})
       ON CONFLICT (machine_id, provider, pool) DO UPDATE SET account = EXCLUDED.account, seen_at = EXCLUDED.seen_at
     `);
-    // The account, and its figure when this one wins.
+    // Atomic upsert: inserts a new account or updates an existing row only when `WINS` holds
+    // against the locked row. `RETURNING` yields a row iff inserted or actually updated by `WINS`.
     const held = await rows(
       tx,
       sql`
@@ -152,26 +175,40 @@ export async function recordQuotas(
         label = COALESCE(EXCLUDED.label, q.label),
         plan = COALESCE(EXCLUDED.plan, q.plan),
         last_seen_at = EXCLUDED.last_seen_at,
-        used_pct = CASE WHEN ${WINS} THEN EXCLUDED.used_pct ELSE q.used_pct END,
-        resets_at = CASE
-          WHEN ${WINS} THEN COALESCE(EXCLUDED.resets_at, CASE WHEN q.resets_at > now() THEN q.resets_at END)
-          ELSE q.resets_at
-        END,
-        source = CASE WHEN ${WINS} THEN EXCLUDED.source ELSE q.source END,
-        observed_at = CASE
-          WHEN ${WINS} THEN EXCLUDED.observed_at
-          WHEN ${SAME} THEN GREATEST(q.observed_at, EXCLUDED.observed_at)
-          ELSE q.observed_at
-        END
+        used_pct = EXCLUDED.used_pct,
+        resets_at = COALESCE(EXCLUDED.resets_at, CASE WHEN q.resets_at > now() THEN q.resets_at END),
+        source = EXCLUDED.source,
+        observed_at = EXCLUDED.observed_at
+      WHERE ${WINS}
       RETURNING q.used_pct
     `,
     );
-    const used = held[0]?.used_pct;
-    if (r.used_pct === null || used === null || used === undefined) continue;
-    // History: the account's figure as of this minute (the highest held during it).
+    if (held.length === 0) {
+      // Non-winning reading on an existing account: refresh presence metadata and advance
+      // `observed_at` for `SAME` without overwriting the held figure or writing quota history.
+      await tx.execute(sql`
+        UPDATE account_quotas AS q
+        SET
+          label = COALESCE(${r.label}, q.label),
+          plan = COALESCE(${r.plan}, q.plan),
+          last_seen_at = ${now},
+          observed_at = CASE
+            WHEN ${SAME} THEN GREATEST(q.observed_at, EXCLUDED.observed_at)
+            ELSE q.observed_at
+          END
+        FROM (
+          VALUES (${r.used_pct}::real, ${r.resets_at}::timestamptz, ${r.observed_at}::timestamptz)
+        ) AS EXCLUDED (used_pct, resets_at, observed_at)
+        WHERE q.provider = ${r.provider} AND q.account = ${r.account} AND q.pool = ${pool}
+      `);
+      continue;
+    }
+    const used = quotaMinuteValueToRecord(held, r, serverNow);
+    if (used === null) continue;
+    // History: the account's figure as of this minute (the highest accepted during it).
     await tx.execute(sql`
       INSERT INTO account_quota_minutes AS m (provider, account, pool, bucket_at, used_pct_max)
-      VALUES (${r.provider}, ${r.account}, ${pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${Number(used)})
+      VALUES (${r.provider}, ${r.account}, ${pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${used})
       ON CONFLICT (provider, account, pool, bucket_at) DO UPDATE SET used_pct_max = EXCLUDED.used_pct_max
       WHERE EXCLUDED.used_pct_max > m.used_pct_max
     `);

@@ -48,6 +48,77 @@ const MAX_CONFIG: u64 = 64 * 1024 * 1024;
 const MAX_SMALL: u64 = 1024 * 1024;
 
 static CACHE: OnceLock<Mutex<Vec<QuotaReading>>> = OnceLock::new();
+/// Cached Claude account key paired with the `(size, mtime)` stamp of `~/.claude.json` and
+/// `.credentials.json` at the time it was resolved. When `.credentials.json` changes, the accessor
+/// reports [`ClaudeAccountState::Unverified`] until the quota module resolves the new credential
+/// generation (without the accessor ever reading the credentials file or token).
+static CLAUDE_ACCOUNT_CACHE: Mutex<Option<ClaudeAccountCacheEntry>> = Mutex::new(None);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClaudeAccountState {
+    /// Account identity is resolved (`None` when no Claude account is signed in).
+    Resolved(Option<String>),
+    /// `.credentials.json` changed and the quota module has not yet resolved the account for the
+    /// new credential generation. The token scanner pauses Claude transcripts (without advancing
+    /// cursors) until resolved.
+    Unverified,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClaudeAccountCacheEntry {
+    stamp: ClaudeAuthStamp,
+    account: Option<String>,
+    /// The usage endpoint confirmed `account` for the credential generation in `stamp`. Only a
+    /// verified entry is trusted while a credentials file exists; `~/.claude.json` may still name
+    /// the previous account after a credentials-only switch.
+    verified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStat {
+    size: u64,
+    mtime: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClaudeAuthStamp {
+    config_path: PathBuf,
+    config_stat: Option<FileStat>,
+    creds_path: PathBuf,
+    creds_stat: Option<FileStat>,
+}
+
+fn file_stat(path: &Path) -> Option<FileStat> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some(FileStat {
+        size: meta.len(),
+        mtime: meta.modified().ok(),
+    })
+}
+
+fn claude_auth_stamp(config_path: &Path, creds_path: &Path) -> ClaudeAuthStamp {
+    ClaudeAuthStamp {
+        config_path: config_path.to_path_buf(),
+        config_stat: file_stat(config_path),
+        creds_path: creds_path.to_path_buf(),
+        creds_stat: file_stat(creds_path),
+    }
+}
+
+fn claude_paths() -> Option<(PathBuf, PathBuf)> {
+    let home = home()?;
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let config_path = config_dir
+        .as_ref()
+        .map_or_else(|| home.join(".claude.json"), |d| d.join(".claude.json"));
+    let creds_dir = config_dir.unwrap_or_else(|| home.join(".claude"));
+    Some((config_path, creds_dir))
+}
 
 fn cache() -> &'static Mutex<Vec<QuotaReading>> {
     CACHE.get_or_init(|| {
@@ -77,8 +148,12 @@ pub fn readings() -> Vec<QuotaReading> {
     cache().lock().map(|c| c.clone()).unwrap_or_default()
 }
 
-fn home() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+fn home() -> Option<PathBuf> {
+    home_dir()
 }
 
 fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
@@ -108,9 +183,87 @@ fn rfc3339_ms(ms: i64) -> String {
 }
 
 /// Opaque, stable key for an account: never the provider's id itself.
-fn account_key(provider: &str, id: &str) -> String {
+pub(crate) fn account_key(provider: &str, id: &str) -> String {
     let h = Sha256::digest(format!("aoc-quota:{provider}:{id}").as_bytes());
     h.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Resolution state for the Claude Code account currently signed in on this machine.
+///
+/// Uses the cached identity while the `(size, mtime)` metadata of both `~/.claude.json` and
+/// `.credentials.json` is unchanged. If `.credentials.json` changes (or appears), returns
+/// [`ClaudeAccountState::Unverified`] until the quota module resolves the new credential
+/// generation, so a stale `~/.claude.json` can never misattribute new transcripts. Never reads,
+/// stores, sends, or logs the credentials file or token.
+pub(crate) fn current_claude_account_state() -> ClaudeAccountState {
+    let Some((config_path, creds_dir)) = claude_paths() else {
+        return ClaudeAccountState::Resolved(None);
+    };
+    let creds_path = creds_dir.join(".credentials.json");
+    resolve_claude_account_state(&CLAUDE_ACCOUNT_CACHE, &config_path, &creds_path)
+}
+
+fn record_claude_account_resolution(
+    cache: &Mutex<Option<ClaudeAccountCacheEntry>>,
+    stamp: ClaudeAuthStamp,
+    account: Option<String>,
+    verified: bool,
+) {
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(ClaudeAccountCacheEntry { stamp, account, verified });
+    }
+}
+
+fn resolve_claude_account_state(
+    cache: &Mutex<Option<ClaudeAccountCacheEntry>>,
+    config_path: &Path,
+    creds_path: &Path,
+) -> ClaudeAccountState {
+    let current_stamp = claude_auth_stamp(config_path, creds_path);
+    // With a credentials file, only the endpoint's answer for this exact credential generation
+    // counts: an unrelated `~/.claude.json` write or a refused token must not bring back the
+    // account the config file still names.
+    if current_stamp.creds_stat.is_some() {
+        let verified = cache.lock().ok().and_then(|guard| {
+            guard
+                .as_ref()
+                .filter(|c| {
+                    c.verified
+                        && c.stamp.creds_path == current_stamp.creds_path
+                        && c.stamp.creds_stat == current_stamp.creds_stat
+                })
+                .map(|c| c.account.clone())
+        });
+        return verified.map_or(ClaudeAccountState::Unverified, ClaudeAccountState::Resolved);
+    }
+
+    // No credentials file (a macOS Keychain login, or signed out): Claude Code's own record of
+    // who is signed in is the only source.
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.as_ref().filter(|c| c.stamp == current_stamp) {
+            return ClaudeAccountState::Resolved(cached.account.clone());
+        }
+    }
+    let account = read_json(config_path, MAX_CONFIG)
+        .and_then(|config| str_at(&config, "/oauthAccount/accountUuid").map(str::to_string))
+        .map(|id| account_key(QuotaProvider::ClaudeCode.as_str(), &id));
+    record_claude_account_resolution(cache, current_stamp, account.clone(), false);
+    ClaudeAccountState::Resolved(account)
+}
+
+/// Hashed account key for the Codex account currently signed in (`CODEX_HOME/auth.json` or
+/// `~/.codex/auth.json`). Used as a fallback for older rollouts without `creator_account_id`.
+pub(crate) fn current_codex_account_key() -> Option<String> {
+    let dir = codex_home_dir()?;
+    let who = codex_identity_from_auth(&dir.join("auth.json"))?;
+    Some(account_key(QuotaProvider::Codex.as_str(), &who.id))
+}
+
+pub(crate) fn codex_home_dir() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".codex")))
 }
 
 fn str_at<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
@@ -174,12 +327,23 @@ enum Answer {
     Nothing,
 }
 
+/// Result of querying Anthropic's OAuth endpoints for the current credentials file.
+enum AskOutcome {
+    /// Live profile endpoint resolved the token's account (with optional usage figure).
+    Resolved(Identity, Option<Figure>),
+    /// No usable token (no credentials file, expired, or refused): `~/.claude.json` is authoritative.
+    NoUsableToken,
+    /// Unexpired, unrefused token exists, but profile resolution could not complete (429 / network).
+    TemporarilyUnresolved,
+}
+
 impl ClaudeLive {
     fn read(&mut self) -> Option<QuotaReading> {
-        let home = home()?;
-        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-        let config_path = config_dir.as_ref().map_or_else(|| home.join(".claude.json"), |d| d.join(".claude.json"));
-        let creds_dir = config_dir.unwrap_or_else(|| home.join(".claude"));
+        let (config_path, creds_dir) = claude_paths()?;
+        let creds_path = creds_dir.join(".credentials.json");
+        // Capture file metadata before reading so any login switch during or after this poll
+        // produces a different stamp and leaves the accessor unverified until resolved.
+        let stamp = claude_auth_stamp(&config_path, &creds_path);
         let config = read_json(&config_path, MAX_CONFIG);
 
         let configured = config.as_ref().and_then(|c| {
@@ -193,12 +357,20 @@ impl ClaudeLive {
         });
 
         // The token's own account, and its figure this round when the endpoint answered.
-        let asked = self.ask(&creds_dir);
-        if let Some((who, Some(fig))) = &asked {
-            self.last = Some((who.id.clone(), fig.clone()));
-        }
-        // Signed in now: the login Claude Code is using; Claude Code's own record otherwise.
-        let who = asked.map(|(w, _)| w).or(configured)?;
+        // Only the endpoint's own answer verifies the account for this credential generation; a
+        // refused or unanswered token leaves it unverified (see `resolve_claude_account_state`).
+        let who = match self.ask(&creds_dir) {
+            AskOutcome::Resolved(who, fig) => {
+                if let Some(fig) = fig {
+                    self.last = Some((who.id.clone(), fig));
+                }
+                let key = account_key(QuotaProvider::ClaudeCode.as_str(), &who.id);
+                record_claude_account_resolution(&CLAUDE_ACCOUNT_CACHE, stamp, Some(key), true);
+                Some(who)
+            }
+            AskOutcome::NoUsableToken | AskOutcome::TemporarilyUnresolved => configured,
+        };
+        let who = who?;
 
         let live = self.last.as_ref().filter(|(id, _)| *id == who.id).map(|(_, f)| f.clone());
         // Claude Code's cached figure, when it is for this account.
@@ -222,34 +394,51 @@ impl ClaudeLive {
     }
 
     /// The account of the login in `creds_dir`, with its weekly figure when the usage endpoint
-    /// answered. `None` when there is no usable login here (none, expired or refused: Claude Code
-    /// is signing in again, so its own record says who is signed in) or its owner is unknown.
-    fn ask(&mut self, creds_dir: &Path) -> Option<(Identity, Option<Figure>)> {
-        let creds = read_json(&creds_dir.join(".credentials.json"), MAX_SMALL)?;
-        let token = str_at(&creds, "/claudeAiOauth/accessToken")?;
-        let expires = creds.pointer("/claudeAiOauth/expiresAt").and_then(Value::as_i64)?;
+    /// answered. Returns `NoUsableToken` when there is no usable login here (none, expired or
+    /// refused: Claude Code's own record says who is signed in), or `TemporarilyUnresolved` when
+    /// an unexpired token exists but Anthropic's profile endpoint could not be reached.
+    fn ask(&mut self, creds_dir: &Path) -> AskOutcome {
+        let Some(creds) = read_json(&creds_dir.join(".credentials.json"), MAX_SMALL) else {
+            return AskOutcome::NoUsableToken;
+        };
+        let Some(token) = str_at(&creds, "/claudeAiOauth/accessToken") else {
+            return AskOutcome::NoUsableToken;
+        };
+        let Some(expires) = creds.pointer("/claudeAiOauth/expiresAt").and_then(Value::as_i64) else {
+            return AskOutcome::NoUsableToken;
+        };
         let fingerprint: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         if expires <= now_ms() + 60_000 || self.refused == Some(fingerprint) {
-            return None;
+            return AskOutcome::NoUsableToken;
         }
         let known = self.profile.as_ref().filter(|(fp, _)| *fp == fingerprint).map(|(_, who)| who.clone());
         if self.quiet_until.is_some_and(|t| Instant::now() < t) {
-            return known.map(|who| (who, None));
+            return match known {
+                Some(who) => AskOutcome::Resolved(who, None),
+                None => AskOutcome::TemporarilyUnresolved,
+            };
         }
-        let client = reqwest::blocking::Client::builder()
+        let Ok(client) = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .ok()?;
+        else {
+            return AskOutcome::TemporarilyUnresolved;
+        };
 
         let who = match known {
             Some(who) => who,
             None => {
-                let Answer::Body(body) = self.get(&client, PROFILE_URL, token, fingerprint) else {
-                    return None;
+                let body = match self.get(&client, PROFILE_URL, token, fingerprint) {
+                    Answer::Body(body) => body,
+                    Answer::Refused => return AskOutcome::NoUsableToken,
+                    Answer::Nothing => return AskOutcome::TemporarilyUnresolved,
+                };
+                let Some(id) = str_at(&body, "/account/uuid") else {
+                    return AskOutcome::TemporarilyUnresolved;
                 };
                 let who = Identity {
-                    id: str_at(&body, "/account/uuid")?.to_string(),
+                    id: id.to_string(),
                     email: str_at(&body, "/account/email").map(str::to_string),
                     plan: str_at(&body, "/organization/plan_display_name")
                         .or_else(|| str_at(&body, "/organization/rate_limit_tier"))
@@ -270,10 +459,10 @@ impl ClaudeLive {
                 })
             }),
             // Refused: Claude Code is signing in again, so its own record says who is signed in.
-            Answer::Refused => return None,
+            Answer::Refused => return AskOutcome::NoUsableToken,
             Answer::Nothing => None,
         };
-        Some((who, fig))
+        AskOutcome::Resolved(who, fig)
     }
 
     fn get(&mut self, client: &reqwest::blocking::Client, url: &str, token: &str, fingerprint: [u8; 32]) -> Answer {
@@ -311,19 +500,23 @@ impl ClaudeLive {
 // Codex
 // ---------------------------------------------------------------------------
 
-fn codex() -> Option<QuotaReading> {
-    let dir = std::env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".codex")))?;
-    let auth_path = dir.join("auth.json");
-    let auth = read_json(&auth_path, MAX_SMALL)?;
+fn codex_identity_from_auth(auth_path: &Path) -> Option<Identity> {
+    let auth = read_json(auth_path, MAX_SMALL)?;
     let claims = str_at(&auth, "/tokens/id_token").and_then(jwt_claims);
     let claim = |k: &str| claims.as_ref().and_then(|c| str_at(c, k)).map(str::to_string);
-    let who = Identity {
+    Some(Identity {
         id: str_at(&auth, "/tokens/account_id")
             .map(str::to_string)
             .or_else(|| claim("/https:~1~1api.openai.com~1auth/chatgpt_account_id"))?,
         email: claim("/email"),
         plan: claim("/https:~1~1api.openai.com~1auth/chatgpt_plan_type"),
-    };
+    })
+}
+
+fn codex() -> Option<QuotaReading> {
+    let dir = codex_home_dir()?;
+    let auth_path = dir.join("auth.json");
+    let who = codex_identity_from_auth(&auth_path)?;
     // For transcripts that do not say which account created them: only sessions started after
     // this sign-in.
     let signed_in_ms = std::fs::metadata(&auth_path)
@@ -857,6 +1050,88 @@ mod tests {
         assert!(agy_hub(&serde_json::json!({"pid": 1, "httpPort": 2, "csrfToken": ""})).is_none());
         assert!(agy_hub(&serde_json::json!({"pid": 1, "httpPort": 70000, "csrfToken": "ok"})).is_none());
         assert!(agy_hub(&serde_json::json!({"pid": 0, "httpPort": 2, "csrfToken": "ok"})).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_account_accessor_marks_unverified_on_creds_change_until_quota_resolves() {
+        let dir = std::env::temp_dir().join(format!(
+            "aoc-quota-claude-cache-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join(".claude.json");
+        let creds_path = dir.join(".credentials.json");
+
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-A"}}"#).unwrap();
+        std::fs::write(&creds_path, r#"{"claudeAiOauth":{"accessToken":"tok1"}}"#).unwrap();
+
+        let cache = Mutex::new(None);
+        // Simulate the quota thread having resolved the initial generation.
+        let stamp_a = claude_auth_stamp(&config_path, &creds_path);
+        record_claude_account_resolution(&cache, stamp_a, Some("cached-from-quota-thread".to_string()), true);
+
+        // Unchanged files -> returns the resolved cached identity.
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Resolved(Some("cached-from-quota-thread".to_string()))
+        );
+
+        // Credentials-only change (different size/mtime, .claude.json untouched) ->
+        // MUST report `Unverified` (never repopulate from stale .claude.json, never read token).
+        std::fs::write(
+            &creds_path,
+            r#"{"claudeAiOauth":{"accessToken":"rotated-token-different-len"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Unverified
+        );
+        // Remains Unverified on repeated calls until quota resolves the new generation.
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Unverified
+        );
+
+        // Quota module resolves the new credential generation -> returns the new account.
+        let stamp_new_creds = claude_auth_stamp(&config_path, &creds_path);
+        let key_new = account_key("claude_code", "acct-from-live-profile");
+        record_claude_account_resolution(&cache, stamp_new_creds, Some(key_new.clone()), true);
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Resolved(Some(key_new.clone()))
+        );
+
+        // An unrelated `.claude.json` write that still names the old account must not bring it
+        // back while the verified credential generation is unchanged.
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-A"},"x":1}"#).unwrap();
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Resolved(Some(key_new))
+        );
+
+        // A refused or unanswered token for a new generation records nothing verified, so the
+        // stale config never resolves it; an unverified record is ignored too.
+        std::fs::write(&creds_path, r#"{"claudeAiOauth":{"accessToken":"third-generation-token"}}"#).unwrap();
+        let stamp_third = claude_auth_stamp(&config_path, &creds_path);
+        record_claude_account_resolution(&cache, stamp_third, Some("stale".to_string()), false);
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Unverified
+        );
+
+        // Config-only change with unchanged credentials (e.g. Keychain login where no creds file
+        // exists or only .claude.json updated) -> picks up updated config immediately.
+        std::fs::remove_file(&creds_path).unwrap();
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-B-longer"}}"#).unwrap();
+        let key_b = account_key("claude_code", "acct-B-longer");
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            ClaudeAccountState::Resolved(Some(key_b))
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -19,7 +19,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 
 /// Current local SQLite schema version.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Default SQLite busy timeout in milliseconds.
 /// Callers with stricter latency budgets (such as `aoc emit`) can use `open_db_with_timeout`.
@@ -49,6 +49,16 @@ pub const META_ENROLLMENT_FINGERPRINT: &str = "enrollment_key_fingerprint";
 pub const META_ENROLLMENT_EXPIRES_AT: &str = "enrollment_expires_at";
 pub const META_LAST_EVENT_AT_CLAUDE: &str = "last_event_at_claude_code";
 pub const META_LAST_EVENT_AT_CODEX: &str = "last_event_at_codex";
+/// Server URL that owns the local token usage state (cursors, dedupe ledger, buckets, backfill).
+/// Cleared only when the configured server URL changes, not on same-server re-enrollment.
+pub const META_TOKEN_STATE_SERVER: &str = "token_state_server_url";
+/// Persisted initial backfill cutoff (first-run start minus 8 days) held until the backlog finishes.
+pub const META_TOKEN_BACKFILL_CUTOFF_MS: &str = "token_backfill_cutoff_ms";
+/// Set to `"1"` once the initial 8-day token backfill has fully caught up.
+pub const META_TOKEN_BACKFILL_DONE: &str = "token_backfill_done";
+/// Path of the file deferred when a scan pass exhausted its byte budget, so the next pass starts
+/// with it first and large lines can never be starved by active newer files.
+pub const META_TOKEN_DEFERRED_FILE: &str = "token_deferred_file";
 
 /// V1 DDL migration for the observer local SQLite database (`protocol-v0.md` §9).
 pub const MIGRATION_V1: &str = r#"
@@ -112,6 +122,76 @@ CREATE INDEX IF NOT EXISTS idx_outbox_quarantine_time
 PRAGMA user_version = 2;
 "#;
 
+/// V3 additive migration: incremental token usage cursors, dedupe ledger, and per-minute buckets.
+pub const MIGRATION_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS token_file_cursors (
+    path TEXT PRIMARY KEY NOT NULL,
+    provider TEXT NOT NULL,
+    byte_offset INTEGER NOT NULL,
+    file_size INTEGER NOT NULL,
+    mtime_ms INTEGER NOT NULL,
+    head_hash TEXT,
+    head_len INTEGER NOT NULL DEFAULT 0,
+    tail_hash TEXT,
+    tail_len INTEGER NOT NULL DEFAULT 0,
+    caught_up INTEGER NOT NULL DEFAULT 0,
+    skipping_line INTEGER NOT NULL DEFAULT 0,
+    state_json TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS token_dedupe_keys (
+    dedupe_key TEXT PRIMARY KEY NOT NULL,
+    bucket_at_ms INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL,
+    model TEXT NOT NULL,
+    speed TEXT NOT NULL,
+    uncached_input INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL,
+    cache_creation_total INTEGER NOT NULL,
+    cache_creation_1h INTEGER NOT NULL,
+    output INTEGER NOT NULL,
+    reasoning INTEGER NOT NULL,
+    seen_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_dedupe_keys_bucket_at
+    ON token_dedupe_keys (bucket_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_token_dedupe_keys_seen_at
+    ON token_dedupe_keys (seen_at_ms);
+
+CREATE TABLE IF NOT EXISTS token_usage_buckets (
+    bucket_at_ms INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    account TEXT NOT NULL,
+    model TEXT NOT NULL,
+    speed TEXT NOT NULL,
+    uncached_input INTEGER NOT NULL DEFAULT 0,
+    cache_read INTEGER NOT NULL DEFAULT 0,
+    cache_write_5m INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    reasoning INTEGER NOT NULL DEFAULT 0,
+    requests INTEGER NOT NULL DEFAULT 0,
+    dirty INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 1,
+    in_flight_event_id TEXT,
+    in_flight_revision INTEGER NOT NULL DEFAULT 0,
+    next_retry_at_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket_at_ms, provider, account, model, speed)
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_usage_buckets_dirty
+    ON token_usage_buckets (dirty) WHERE dirty = 1;
+
+CREATE INDEX IF NOT EXISTS idx_token_usage_buckets_in_flight
+    ON token_usage_buckets (in_flight_event_id) WHERE in_flight_event_id IS NOT NULL;
+
+PRAGMA user_version = 3;
+"#;
+
 /// Open (or create) the observer SQLite database at `path`, enable WAL mode and the default
 /// busy timeout, and apply schema migrations idempotently.
 pub fn open_db(path: impl AsRef<Path>) -> rusqlite::Result<Connection> {
@@ -146,6 +226,9 @@ pub fn open_db_with_timeout(
         }
         if user_version < 2 {
             conn.execute_batch(MIGRATION_V2)?;
+        }
+        if user_version < 3 {
+            conn.execute_batch(MIGRATION_V3)?;
         }
     } else {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
