@@ -1479,6 +1479,22 @@
   white-space: nowrap;
 }
 
+/* Working but silent for 90+ minutes: the age breathes amber so a hung run gets noticed. */
+.wk > .act > .said-age.quiet {
+  color: var(--amber);
+  animation: quiet-age 3.2s ease-in-out infinite;
+}
+
+@keyframes quiet-age {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
 /* Said before the running turn began: old news, so it steps back. */
 .wk .said.prev q {
   color: var(--ink-3);
@@ -2551,6 +2567,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pulse,
+  .said-age.quiet,
   .stream .dot,
   .stream .dot.live::before,
   .stream .dot.live::after,

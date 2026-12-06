@@ -503,8 +503,8 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       branch: "m2-fleet",
       machineId: "m-mbp",
       state: "working",
-      stateSince: ago(9 * 60),
-      turnStartedAt: ago(9 * 60),
+      stateSince: ago(160 * 60),
+      turnStartedAt: ago(160 * 60),
       lastEventAt: ago(6),
       freshness: "live",
       lastReportedAt: null,
@@ -525,7 +525,8 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       lastPrompt: "Add the machine drawer Utilization section.",
       lastMessage:
         "History API is in and the drawer renders real data. Two reviewers are going over the diff now; next I'll wire the /metrics fleet page.",
-      lastMessageAt: ago(95),
+      // Silent past 90 min while Working: the age pulses amber (a reviewer may have hung).
+      lastMessageAt: ago(112 * 60),
     },
     {
       sessionId: "s-game-client",

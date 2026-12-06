@@ -527,9 +527,22 @@ function Said({
   );
 }
 
-function SaidAge({ at, boardNow }: { at: number; boardNow: number }) {
+/**
+ * How long a Working row's agent may stay silent before its message age pulses amber. A lead
+ * waiting on a hung shell or subagent still reads as Working; this is the hint to go look.
+ */
+const QUIET_WORKING_MS = 90 * 60_000;
+
+function SaidAge({ at, boardNow, quiet = false }: { at: number; boardNow: number; quiet?: boolean }) {
   return (
-    <span className="said-age" title="When the agent wrote this message">
+    <span
+      className={`said-age${quiet ? " quiet" : ""}`}
+      title={
+        quiet
+          ? "Working, but the agent hasn't written anything for over 90 minutes: it may be stuck"
+          : "When the agent wrote this message"
+      }
+    >
       {`${fmtAge((boardNow - at) / 1000)} ago`}
     </span>
   );
@@ -815,10 +828,17 @@ export function SessionRowView({
   const said = session.lastMessage ? (
     <Said key="said" text={session.lastMessage} boardNow={boardNow} prev={saidPrev} />
   ) : null;
+  // Working yet silent for a long while (counted from the later of the last message and the
+  // turn's start, so a fresh prompt after old news doesn't trip it): often a hung shell or agent.
+  const quiet =
+    !lk &&
+    session.state === "working" &&
+    saidAt !== null &&
+    boardNow - Math.max(saidAt, session.turnStartedAt ?? 0) >= QUIET_WORKING_MS;
   // The message's age has its own place at the right end, beside the state label.
   const saidAge =
     session.lastMessage && saidAt !== null && !saidAgeRepeatsRow ? (
-      <SaidAge at={saidAt} boardNow={boardNow} />
+      <SaidAge at={saidAt} boardNow={boardNow} quiet={quiet} />
     ) : null;
   // Confirmed is the unmarked default: the last-event age that vouched for it moves to the
   // state icon's tooltip, and the line keeps only what the agent is doing.
