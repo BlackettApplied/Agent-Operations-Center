@@ -14,6 +14,7 @@
  * An account can have several weekly quotas, each with its own week (Antigravity: `gemini`, and
  * `3p` for Claude and GPT models). Each is a pool: everything above is per (provider, account,
  * pool). The database spells "no pool" `''` (it is part of the keys); the wire spells it null.
+ * Antigravity's `3p` pool is not kept (see `IGNORED_POOLS`).
  */
 
 import {
@@ -42,6 +43,10 @@ const PROVIDERS = new Set<QuotaProvider>(["claude_code", "codex", "antigravity"]
 /** Readings per snapshot taken at most (Antigravity reports one per pool). */
 const MAX_READINGS = 16;
 const POOL_RE = /^[a-z0-9-]{1,32}$/;
+/** Pools not tracked. Antigravity's Claude + GPT pool (`3p`) is a small side allowance the owner
+ *  doesn't use (it ran out on first use); only its main Gemini pool is shown, like the one
+ *  quota of the other accounts. Migration 0013 removed what was already stored. */
+const IGNORED_POOLS = new Set(["antigravity:3p"]);
 
 type Row = Record<string, unknown>;
 
@@ -106,6 +111,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
     if (q.pool !== undefined && q.pool !== null && typeof q.pool !== "string") continue;
     const pool = poolOf(q.pool);
     if (pool !== null && !POOL_RE.test(pool)) continue;
+    if (pool !== null && IGNORED_POOLS.has(`${provider}:${pool}`)) continue;
     const observed = typeof q.observed_at === "string" ? Date.parse(q.observed_at) : NaN;
     const used = typeof q.used_pct === "number" ? q.used_pct : NaN;
     // Without a figure the account is still signed in.
