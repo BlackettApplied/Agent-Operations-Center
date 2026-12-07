@@ -1,7 +1,6 @@
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use tracing_subscriber::EnvFilter;
 
 use aoc_observer::{adapters, core};
 
@@ -77,11 +76,7 @@ fn main() -> ExitCode {
 }
 
 fn init_stderr_logging() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr) // never stdout: hook runners may interpret it
-        .try_init();
+    core::log::init_stderr();
 }
 
 fn report(cmd: &str, res: Result<(), String>) -> ExitCode {

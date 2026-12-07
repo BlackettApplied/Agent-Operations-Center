@@ -7,6 +7,7 @@
 //! - Enrollment challenge, registration request, pending response, and status polling
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 pub use crate::common::{Os, Provider, QuotaProvider};
@@ -18,9 +19,10 @@ pub const WIRE_VERSION: u32 = 1;
 // Envelope (§2)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum EventSourceKind {
     AgentHook,
     Observer,
@@ -28,8 +30,9 @@ pub enum EventSourceKind {
     System,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EventSource {
     pub kind: EventSourceKind,
     pub provider: Option<Provider>,
@@ -37,8 +40,9 @@ pub struct EventSource {
     pub adapter_version: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SessionRef {
     pub provider: Provider,
     pub id: String,
@@ -48,13 +52,14 @@ pub struct SessionRef {
 ///
 /// Serializes with `"type"` and `"payload"` flattened into the top-level object.
 /// Machine identity is never carried here; it comes solely from the authenticated registration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EventEnvelope {
     pub v: u32,
     pub event_id: String,
     pub stream_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub seq: u64,
     /// RFC3339 UTC timestamp from the observer clock (server also stamps `received_at`).
     pub occurred_at: String,
@@ -70,25 +75,28 @@ pub struct EventEnvelope {
 // ---------------------------------------------------------------------------
 
 /// Empty JSON object `{}` payload for events with no additional fields beyond the envelope.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EmptyPayload {}
 
 /// `turn.started`. A turn a person started has no fields; older observers always send `{}`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct TurnStartedPayload {
     /// The turn was started by an agent, not a person: a background task's notification, a
     /// message from another session, or a subagent writing to its lead. Such a turn is not the
     /// owner's answer, so it leaves the session's open signals up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub by_agent: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "type", content = "payload")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum WireEvent {
     #[serde(rename = "observer.started")]
     ObserverStarted(ObserverStartedPayload),
@@ -136,36 +144,40 @@ pub enum WireEvent {
     UsageTokens(UsageTokensPayload),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ObserverStartedPayload {
     pub observer_version: String,
     pub os: Os,
     pub arch: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum ObserverGapReason {
     InboxBusy,
     OutboxFull,
     Reset,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ObserverGapPayload {
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub dropped_count: u64,
     pub reason: ObserverGapReason,
     /// RFC3339 UTC timestamp marking the start of the gap window.
     pub since: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum HostApp {
     Cli,
     Vscode,
@@ -174,8 +186,9 @@ pub enum HostApp {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SessionStartedPayload {
     /// Repository or project name derived locally.
     pub project: String,
@@ -186,7 +199,7 @@ pub struct SessionStartedPayload {
     /// M2: `Some(false)` for headless runs (`claude -p`/SDK: `CLAUDE_CODE_ENTRYPOINT=sdk-*`
     /// or `CLAUDE_CODE_SESSION_ATTENDED=0`; `codex exec`). `None` = unknown, treated as attended.
     #[serde(default)]
-    #[ts(type = "boolean | null")]
+    #[cfg_attr(feature = "ts", ts(type = "boolean | null"))]
     pub attended: Option<bool>,
     /// M2: the session that started this run, when another agent launched it (a `codex exec`
     /// worker under Claude Code, `claude -p` under Codex, ...). From inherited agent env.
@@ -194,38 +207,43 @@ pub struct SessionStartedPayload {
     pub parent: Option<SessionRef>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SessionEndedPayload {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct TurnCompletedPayload {
     /// Null until the M4 local opt-in for excerpts.
     pub excerpt: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct TurnFailedPayload {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ToolStartedPayload {
     pub tool_use_id: String,
     /// Normalized tool label (e.g. `"Bash"`, `"Edit"`, `"Read"`, `"Agent"`, `"apply_patch"`).
     pub tool_label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ToolCompletedPayload {
     pub tool_use_id: String,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub duration_ms: Option<u64>,
     /// M2 (BL #6): opaque `request_id` of an unbound `permission.requested` matched
     /// unambiguously to this tool completion via local `(session, turn, corr_hash)`.
@@ -233,11 +251,12 @@ pub struct ToolCompletedPayload {
     pub resolved_request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ToolFailedPayload {
     pub tool_use_id: String,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub duration_ms: Option<u64>,
     /// M2 (BL #6): opaque `request_id` of an unbound `permission.requested` matched
     /// unambiguously to this tool failure via local `(session, turn, corr_hash)`.
@@ -245,8 +264,9 @@ pub struct ToolFailedPayload {
     pub resolved_request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ToolBatchCompletedPayload {
     pub tool_use_ids: Vec<String>,
     /// M2 (BL #6): opaque `request_id`s of unbound `permission.requested` entries matched
@@ -255,17 +275,19 @@ pub struct ToolBatchCompletedPayload {
     pub resolved_request_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum PermissionCorrelation {
     Exact,
     MatchedPreTool,
     Ambiguous,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct PermissionRequestedPayload {
     pub tool_label: String,
     pub tool_use_id: Option<String>,
@@ -275,16 +297,18 @@ pub struct PermissionRequestedPayload {
     pub request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SubagentPayload {
     pub agent_id: String,
     pub agent_type: String,
 }
 
 /// M2: one kind of background work a session is running (counts only; no command lines).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct BackgroundItem {
     /// `agy`, `codex`, `claude`, `gemini`, ... for agent CLIs; `shell` for background shells;
     /// `subagent` for open subagents.
@@ -295,16 +319,18 @@ pub struct BackgroundItem {
     pub oldest_started_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SessionBackgroundPayload {
     pub items: Vec<BackgroundItem>,
 }
 
 /// M2: what a session is about, one capped line each (owner opt-in: the wall is personal).
 /// Sent by the observer when any field changes; `null` means "unknown, keep what you have".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SessionContextPayload {
     /// The agent's own session title (Claude `ai-title`/rename, Codex thread title).
     #[serde(default)]
@@ -318,14 +344,15 @@ pub struct SessionContextPayload {
     pub last_message: Option<String>,
     /// When the agent wrote `last_message` (RFC 3339). Absent from older observers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub last_message_at: Option<String>,
 }
 
 /// Service speed tier recorded in provider transcripts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum UsageSpeed {
     Standard,
     Fast,
@@ -343,8 +370,9 @@ impl UsageSpeed {
 }
 
 /// One per-minute token usage bucket with absolute totals (not deltas).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct TokenUsageBucket {
     /// RFC3339 UTC timestamp floored to the minute of the records' own timestamps.
     pub bucket_at: String,
@@ -353,32 +381,34 @@ pub struct TokenUsageBucket {
     pub account: String,
     pub model: String,
     pub speed: UsageSpeed,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub uncached_input: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cache_read: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cache_write_5m: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cache_write_1h: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub output: u64,
     /// Informational subset of `output` (already included in `output`, never added or billed twice).
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub reasoning: u64,
     pub requests: u32,
 }
 
 /// Batch of dirty per-minute token buckets reported by the observer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct UsageTokensPayload {
     pub buckets: Vec<TokenUsageBucket>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum SignalKind {
     Playtest,
     Review,
@@ -386,8 +416,9 @@ pub enum SignalKind {
     Input,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SignalRaisedPayload {
     pub kind: SignalKind,
     /// <= 240 chars after local redaction.
@@ -395,15 +426,17 @@ pub struct SignalRaisedPayload {
     pub signal_id: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum SignalClearScope {
     Session,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SignalClearedPayload {
     pub scope: SignalClearScope,
 }
@@ -412,12 +445,13 @@ pub struct SignalClearedPayload {
 // Snapshot (`POST /api/v1/telemetry/snapshot`, §4)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct TelemetrySnapshot {
     pub v: u32,
     pub stream_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub reconciled_through_seq: u64,
     /// RFC3339 UTC timestamp when the observer took the snapshot.
     pub taken_at: String,
@@ -430,7 +464,7 @@ pub struct TelemetrySnapshot {
     /// This machine's RustDesk ID as the local RustDesk install reports it (`--get-id`).
     /// The server shows it when the owner hasn't entered one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub rustdesk_id: Option<String>,
     /// The agent accounts signed in on this machine, with each one's weekly usage quota as last
     /// read. An account appears as soon as it is signed in, before it has a figure.
@@ -440,8 +474,9 @@ pub struct TelemetrySnapshot {
 
 /// An agent account signed in on this machine, and its weekly (7-day) usage quota as the
 /// provider last reported it (`used_pct`/`observed_at` are `None` until there is a figure).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct QuotaReading {
     pub provider: QuotaProvider,
     /// Stable, opaque account key (a hash of the provider's account id).
@@ -465,79 +500,84 @@ pub struct QuotaReading {
     pub source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SnapshotHeartbeat {
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub uptime_s: u64,
     pub observer_version: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct HostMetrics {
     pub cpu_pct: f32,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub mem_used_mb: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub mem_total_mb: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub disk_free_mb: u64,
     /// Busiest single logical core (0-100). Global CPU hides one saturated core on a
     /// many-core machine. Absent from older observers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub core_max_pct: Option<f32>,
     /// Swap (pagefile on Windows) in use and its size, MiB. Swap growth is the clearest
     /// memory-pressure sign, especially on macOS. Absent from older observers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub swap_used_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub swap_total_mb: Option<u64>,
     /// Primary GPU utilization (0-100), where the machine exposes it (NVIDIA via NVML).
     /// Absent when there is no supported GPU.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub gpu_pct: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub vram_used_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub vram_total_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub gpu_name: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ProviderCoverage {
     pub provider: Provider,
     pub hooks_installed: bool,
     /// RFC3339 UTC timestamp of the last observed hook event, or `null` if none yet.
     pub last_event_at: Option<String>,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub inbox_dropped: u64,
     /// Hook events that missed the database lock and are still waiting in the spool after
     /// a minute (the daemon is not draining it). 0 when healthy; clears as soon as it drains.
     #[serde(default)]
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub spool_backlog: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SnapshotSessions {
     /// `false` is the v0 default; an incomplete snapshot never ends a session.
     pub complete: bool,
     pub items: Vec<SnapshotSessionItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SnapshotSessionItem {
     pub provider: Provider,
     pub id: String,
@@ -545,11 +585,12 @@ pub struct SnapshotSessionItem {
     pub last_event_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SnapshotOutbox {
     pub depth: u32,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub dropped_total: u64,
 }
 
@@ -557,8 +598,9 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SnapshotResponse {
     /// RFC3339 UTC server receipt timestamp.
     pub received_at: String,
@@ -572,32 +614,36 @@ pub struct SnapshotResponse {
 // Telemetry batch ingest (`POST /api/v1/telemetry/events`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EventBatchRequest {
     pub v: u32,
     pub events: Vec<EventEnvelope>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum EventIngestStatus {
     Accepted,
     Duplicate,
     Rejected,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EventIngestResult {
     pub event_id: String,
     pub status: EventIngestStatus,
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EventBatchResponse {
     /// RFC3339 UTC server receipt timestamp.
     pub received_at: String,
@@ -608,16 +654,18 @@ pub struct EventBatchResponse {
 // Enrollment DTOs (challenge, signed registration request, pending, status)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EnrollmentChallengeResponse {
     pub challenge: String,
     /// RFC3339 UTC expiry timestamp.
     pub expires_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct MinimalInventory {
     pub hostname: String,
     pub os: Os,
@@ -627,8 +675,9 @@ pub struct MinimalInventory {
     pub rustdesk_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EnrollmentRequest {
     pub v: u32,
     pub installation_id: String,
@@ -638,9 +687,10 @@ pub struct EnrollmentRequest {
     pub inventory: MinimalInventory,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum EnrollmentStatus {
     Pending,
     Approved,
@@ -649,8 +699,9 @@ pub enum EnrollmentStatus {
     Revoked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EnrollmentPendingResponse {
     pub request_id: String,
     pub status: EnrollmentStatus,
@@ -660,8 +711,9 @@ pub struct EnrollmentPendingResponse {
     pub expires_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct EnrollmentStatusResponse {
     pub request_id: String,
     pub status: EnrollmentStatus,

@@ -4,13 +4,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+ts = ["dep:ts-rs"]
+
 [dependencies]
 base64.workspace = true
 ed25519-dalek.workspace = true
 rand.workspace = true
 serde.workspace = true
 sha2.workspace = true
-ts-rs.workspace = true
+ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[[example]]
+name = "export_ts"
+required-features = ["ts"]

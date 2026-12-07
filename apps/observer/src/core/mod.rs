@@ -7,6 +7,7 @@ pub mod enroll;
 pub mod identity;
 pub mod install;
 pub mod lock;
+pub mod log;
 pub mod metrics;
 pub mod platform;
 pub mod quota;
@@ -17,11 +18,9 @@ pub mod tokens;
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use clap::Args;
-use tracing_subscriber::EnvFilter;
 
 pub use crate::core::install::InstallArgs;
 pub use crate::core::service::ServiceArgs;
@@ -94,12 +93,7 @@ pub fn init_file_logging(log_path: &Path) -> Result<(), String> {
         .open(log_path)
         .map_err(|e| format!("failed to open log file {}: {e}", log_path.display()))?;
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(false)
-        .with_writer(Mutex::new(file))
-        .try_init();
+    crate::core::log::init_file(file);
 
     Ok(())
 }

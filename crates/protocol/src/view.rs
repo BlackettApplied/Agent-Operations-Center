@@ -4,6 +4,7 @@
 //! exported to TypeScript as `number`).
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 pub use crate::common::{Os, Provider, QuotaProvider};
@@ -16,14 +17,15 @@ pub type Ts = u64;
 // ---------------------------------------------------------------------------
 
 /// Full wall view-model sent on SSE `snapshot` events and the read route.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct WallSnapshot {
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub server_time: Ts,
     pub stream_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub seq: u64,
     pub header: Header,
     pub attention: Vec<AttentionItem>,
@@ -39,11 +41,11 @@ pub struct WallSnapshot {
     /// M6.5: open Backplane Exchange consultations, held in server memory only. Absent when the
     /// server has no Exchange configured (the wall is then exactly as before M6.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub consultations: Option<Vec<ConsultationItem>>,
     /// M6.5: whether the server can reach Exchange. Absent when Exchange is not configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub exchange: Option<ExchangeStatus>,
 }
 
@@ -53,9 +55,10 @@ pub struct WallSnapshot {
 
 /// A question from the Backplane Exchange router to the owner. Not bound to an AOC session or
 /// machine, so it is not an `AttentionItem`. Exchange owns it; the AOC only displays it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ConsultationItem {
     /// Exchange consultation id (the answer route's `:id`).
     pub id: String,
@@ -78,20 +81,21 @@ pub struct ConsultationItem {
     pub origin: Option<String>,
     pub candidates: Vec<ConsultationCandidate>,
     /// Exchange's revision of the consultation; the answer must carry it.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub revision: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub expires_at: Ts,
     /// When Exchange opened it (or when this server first saw it, if Exchange did not say).
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub since: Ts,
     /// True while Exchange is unreachable: shown, but it cannot be answered.
     pub stale: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ConsultationOption {
     pub key: String,
     pub label: String,
@@ -100,9 +104,10 @@ pub struct ConsultationOption {
 }
 
 /// One candidate workspace and the evidence the router used about it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ConsultationCandidate {
     /// Machine or workspace name.
     pub label: String,
@@ -120,24 +125,26 @@ pub struct ConsultationCandidate {
 }
 
 /// The server's view of its Exchange connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ExchangeStatus {
     /// The last poll succeeded.
     pub reachable: bool,
     /// When a poll last succeeded (null: not since this server started).
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_ok_at: Option<Ts>,
     /// When polls started failing (null while reachable).
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub unreachable_since: Option<Ts>,
 }
 
 /// One agent account's weekly usage quota on the wall (one per pool, for an account with several).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AccountQuota {
     pub provider: QuotaProvider,
     pub account: String,
@@ -149,10 +156,10 @@ pub struct AccountQuota {
     pub plan: Option<String>,
     /// Share of the weekly quota used, whole percent (0-100); `None` until there is a figure.
     pub used_pct: Option<u8>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub resets_at: Option<Ts>,
     /// When the provider reported this figure.
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub observed_at: Option<Ts>,
     pub source: String,
     /// Machines whose latest reading is this account (signed in there now).
@@ -160,13 +167,14 @@ pub struct AccountQuota {
 }
 
 /// Payload for SSE `heartbeat` events (emitted every ~2 s).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SseHeartbeat {
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub server_time: Ts,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub seq: u64,
 }
 
@@ -174,18 +182,19 @@ pub struct SseHeartbeat {
 // Header (§2)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Header {
     pub session_count: u32,
     pub waiting_count: u32,
     pub needs_you_count: u32,
     pub your_move_count: u32,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub longest_wait_since: Option<Ts>,
     pub working_count: u32,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub longest_turn_since: Option<Ts>,
     pub last_known_count: u32,
     pub unobserved_count: u32,
@@ -209,9 +218,10 @@ pub struct Header {
 // SessionRow (§3)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum SessionState {
     Working,
     NeedsYou,
@@ -223,33 +233,37 @@ pub enum SessionState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum Freshness {
     Live,
     LastKnown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum Confidence {
     Confirmed,
     Inferred,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum SessionCoverage {
     Full,
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct SessionRow {
     pub session_id: String,
     pub provider: Provider,
@@ -257,21 +271,21 @@ pub struct SessionRow {
     pub branch: Option<String>,
     pub machine_id: String,
     pub state: SessionState,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub state_since: Ts,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub turn_started_at: Option<Ts>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_event_at: Option<Ts>,
     pub freshness: Freshness,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_reported_at: Option<Ts>,
     pub confidence: Confidence,
     pub evidence: Vec<Evidence>,
     pub subagents_active: u32,
     pub facts: Vec<Fact>,
     /// Agent events per 30 s bucket, oldest first, last 15 min.
-    #[ts(type = "number[] | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number[] | null"))]
     pub activity: Option<[u8; 30]>,
     pub coverage: SessionCoverage,
     pub activity_label: Option<String>,
@@ -283,7 +297,7 @@ pub struct SessionRow {
     pub host_app: Option<crate::wire::HostApp>,
     /// M2: set for `Finished` rows.
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub ended_at: Option<Ts>,
     /// M2: what the session is about: its title, else its first prompt.
     #[serde(default)]
@@ -296,7 +310,7 @@ pub struct SessionRow {
     pub last_message: Option<String>,
     /// When the agent wrote `last_message`; null when unknown (older observer).
     #[serde(default)]
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_message_at: Option<Ts>,
 }
 
@@ -308,17 +322,19 @@ fn default_true() -> bool {
 // AttentionItem (§4 + protocol-v0.md §8)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum AttentionTier {
     NeedsYou,
     YourMove,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum AttentionKind {
     Permission,
     Playtest,
@@ -328,17 +344,19 @@ pub enum AttentionKind {
     TurnDone,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum AttentionStatus {
     Open,
     Stale,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct AttentionItem {
     pub id: String,
     pub tier: AttentionTier,
@@ -351,7 +369,7 @@ pub struct AttentionItem {
     pub provider: Provider,
     pub branch: Option<String>,
     pub machine_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub since: Ts,
     pub confidence: Confidence,
     pub source_label: String,
@@ -359,7 +377,7 @@ pub struct AttentionItem {
     pub clears_on: Option<String>,
     pub status: AttentionStatus,
     pub freshness: Freshness,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub acknowledged_at: Option<Ts>,
     /// Count of other open attention items on the same session (`protocol-v0.md` §8).
     pub also_open: u32,
@@ -369,18 +387,20 @@ pub struct AttentionItem {
 // Machine (§5)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum MachineConnectivity {
     Online,
     Stale,
     Unreachable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Machine {
     pub machine_id: String,
     pub name: String,
@@ -389,7 +409,7 @@ pub struct Machine {
     /// Whether to suppress missing-machine alerts while this machine is offline.
     #[serde(default)]
     pub offline_silenced: bool,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub last_heartbeat_at: Ts,
     pub rustdesk_id: Option<String>,
     /// M1: active (non-ended) sessions on this machine, server-computed.
@@ -406,49 +426,51 @@ pub struct Machine {
     pub observer_version: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct MachineMetrics {
     /// Whole-percent CPU (0–100).
     pub cpu_pct: u8,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub mem_used_mb: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub mem_total_mb: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub disk_free_mb: u64,
     /// Busiest single core, whole percent. Null from observers that don't report it.
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub core_max_pct: Option<u8>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub swap_used_mb: Option<u64>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub swap_total_mb: Option<u64>,
     /// Primary GPU, whole percent. Null when the machine reports no supported GPU.
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub gpu_pct: Option<u8>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub vram_used_mb: Option<u64>,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub vram_total_mb: Option<u64>,
     pub gpu_name: Option<String>,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub at: Ts,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct MachineCoverage {
     pub provider: Provider,
     pub hooks_installed: bool,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_event_at: Option<Ts>,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub inbox_dropped: u64,
     /// Hook events stuck in the observer's spool for over a minute (0 when healthy).
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub spool_backlog: u64,
 }
 
@@ -457,16 +479,17 @@ pub struct MachineCoverage {
 // ---------------------------------------------------------------------------
 
 /// Attention not bound to an agent session. Never counted as an agent/session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct MachineAttentionItem {
     pub id: String,
     pub machine_id: String,
     pub kind: AttentionKind,
     pub title: String,
     pub detail: Option<String>,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub since: Ts,
     pub confidence: Confidence,
     pub source_label: String,
@@ -479,9 +502,10 @@ pub struct MachineAttentionItem {
 // Admin: pending enrollment (M1, additive)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum EnrollmentState {
     Pending,
     Approved,
@@ -491,9 +515,10 @@ pub enum EnrollmentState {
 }
 
 /// One row on the Pending Machines page. Claimed identity is self-reported and unverified.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct PendingEnrollment {
     pub request_id: String,
     pub status: EnrollmentState,
@@ -504,11 +529,11 @@ pub struct PendingEnrollment {
     pub observer_version: String,
     pub key_fingerprint: String,
     pub verification_code: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub first_seen_at: Ts,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub expires_at: Ts,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub decided_at: Option<Ts>,
 }
 
@@ -516,16 +541,17 @@ pub struct PendingEnrollment {
 // CoverageGap (§6)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct CoverageGap {
     pub id: String,
     pub machine_id: String,
     pub provider: Option<Provider>,
     pub session_id: Option<String>,
     pub text: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub since: Ts,
 }
 
@@ -533,34 +559,37 @@ pub struct CoverageGap {
 // Shared view types: Evidence & Fact (§7)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum EvidenceAtStyle {
     #[default]
     Ago,
     Duration,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Evidence {
     pub code: String,
     pub text: String,
-    #[ts(type = "number | null")]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub at: Option<Ts>,
     #[serde(default)]
     pub at_style: EvidenceAtStyle,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Fact {
     pub code: String,
     pub text: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub since: Ts,
     pub confidence: Confidence,
 }

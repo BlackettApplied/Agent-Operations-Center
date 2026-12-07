@@ -3,16 +3,19 @@ pub mod signing;
 pub mod view;
 pub mod wire;
 
+#[cfg(feature = "ts")]
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 pub use common::{Os, Provider, QuotaProvider};
 
 /// Protocol metadata version for health checks and handshake diagnostics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct ProtocolVersion {
     pub major: u32,
     pub minor: u32,
@@ -21,6 +24,7 @@ pub struct ProtocolVersion {
 pub const CURRENT_PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 
 /// Export all ts-rs protocol types into `out_dir`.
+#[cfg(feature = "ts")]
 pub fn export_ts_types(out_dir: impl AsRef<Path>) -> Result<(), ts_rs::ExportError> {
     let dir = out_dir.as_ref();
 

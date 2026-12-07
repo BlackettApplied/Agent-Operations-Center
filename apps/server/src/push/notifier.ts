@@ -10,7 +10,7 @@
  */
 import type { AccountQuota, ConsultationItem, QuotaProvider, WallSnapshot } from "@aoc/protocol";
 import { eq, sql as dsql } from "drizzle-orm";
-import webpush from "web-push";
+import { generateVapidKeys, sendNotification } from "./webpush";
 import { db } from "../db";
 import { pushSubscriptions, serverSettings } from "../db/schema";
 import { runtime } from "../state/runtime";
@@ -58,7 +58,7 @@ export async function getVapid(): Promise<Vapid> {
   if (stored?.publicKey && stored?.privateKey) {
     vapid = stored;
   } else {
-    const keys = webpush.generateVAPIDKeys();
+    const keys = await generateVapidKeys();
     await db
       .insert(serverSettings)
       .values({ key: VAPID_KEY, value: keys })
@@ -463,7 +463,7 @@ async function send(sub: SubRow, alert: Alert, hooks?: SendHooks): Promise<boole
   // caller may have given up on this attempt (deadline) and retried.
   if (hooks && !hooks.proceed()) return false;
   try {
-    await webpush.sendNotification(
+    await sendNotification(
       { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
       payload,
       {

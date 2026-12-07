@@ -22,15 +22,14 @@ clap.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "blocking"] }
 rusqlite.workspace = true
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
-toml = "0.8"
 tracing.workspace = true
-tracing-subscriber.workspace = true
 
 rand.workspace = true
 serde.workspace = true
 # preserve_order keeps ~/.claude/settings.json key order on hook install
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2.workspace = true
+log = "0.4"
 sysinfo = { version = "0.33", default-features = false, features = ["system", "disk"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
