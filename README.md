@@ -43,7 +43,7 @@ You need Tailscale on every machine, Docker on the server, RustDesk on the machi
 mkdir -p ~/.ssh && curl -fsS https://github.com/<you>.keys >> ~/.ssh/authorized_keys
 ```
 
-On Windows, turn on OpenSSH Server first; [Onboarding a machine](docs/onboarding-a-machine.md) has the details. The repo is public, so cloning it needs no key.
+On Windows, turn on OpenSSH Server first ([how](docs/onboarding-a-machine.md#working-over-ssh)). The repo is public, so cloning it needs no key.
 
 1. **Server.** On an always-on machine in your tailnet, follow [deploy/server](deploy/server/README.md). Note the wall's address, `http://<tailscale-ip>:3001`.
 2. **Each machine.** Clone the repo and build the observer:
@@ -72,7 +72,17 @@ bun install && bun run dev                             # API on :3001, wall on :
 cargo build                                            # observer and simulator
 ```
 
-`?fixture=attention` (and the other demo scenes) shows the wall with made-up data, no server needed. The spec, protocol and design notes are in [plans/](plans/). Coding agents working on AOC should start with [AGENTS.md](AGENTS.md).
+`?fixture=attention` (and the other demo scenes) shows the wall with made-up data, no server needed. The spec, protocol and design notes are in [plans/](plans/).
+
+## Contributing
+
+Fixes and improvements are welcome, especially the ones your agents make while running AOC. Open a pull request against `dev`. [AGENTS.md](AGENTS.md) has the build, the tests and the ground rules, for you and your agents. To report a security problem privately, use *Report a vulnerability* on the Security tab.
+
+**Keeping your setup private.** Nothing personal needs to live in tracked files:
+- Server settings go in `<data>/aoc.env`, and each machine's observer settings in `~/.aoc`.
+- Your agents' notes go in `.claude/` or `CLAUDE.local.md`, and your own scripts in `.aoc-dev/`. All of these are gitignored.
+
+A GitHub fork of a public repo is always public. If you want a private copy, clone the repo and push it to a private repository of your own. When you have something to send back, push that branch to a public fork and open the pull request from there. Check the diff for anything personal first.
 
 ## License
 
