@@ -348,6 +348,8 @@ export const pushSubscriptions = pgTable(
     yourMove: boolean("your_move").notNull().default(false),
     /** Alert when a machine stops reporting (laptops going to sleep count too). */
     missing: boolean("missing").notNull().default(true),
+    /** Alert when an agent account's weekly quota runs out. */
+    quota: boolean("quota").notNull().default(true),
     userAgent: text("user_agent"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()

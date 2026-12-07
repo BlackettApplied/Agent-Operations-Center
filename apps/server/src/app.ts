@@ -514,6 +514,7 @@ app.post("/api/v1/push/subscribe", adminAuth, async (c) => {
     subscription?: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
     yourMove?: unknown;
     missing?: unknown;
+    quota?: unknown;
   };
   try {
     body = await c.req.json();
@@ -531,6 +532,7 @@ app.post("/api/v1/push/subscribe", adminAuth, async (c) => {
     keys: { p256dh, auth },
     yourMove: body.yourMove === true,
     missing: body.missing !== false,
+    quota: body.quota !== false,
     userAgent: c.req.header("user-agent") ?? null,
   });
   return c.json({ ok: true });
@@ -540,7 +542,12 @@ app.post("/api/v1/push/status", adminAuth, async (c) => {
   const endpoint = pushEndpointOf(await c.req.json().catch(() => null));
   if (!endpoint) return c.json({ error: "BAD_REQUEST", message: "Missing endpoint" }, 400);
   const sub = await getPushSubscription(endpoint);
-  return c.json({ subscribed: sub !== null, yourMove: sub?.yourMove ?? false, missing: sub?.missing ?? true });
+  return c.json({
+    subscribed: sub !== null,
+    yourMove: sub?.yourMove ?? false,
+    missing: sub?.missing ?? true,
+    quota: sub?.quota ?? true,
+  });
 });
 
 app.post("/api/v1/push/unsubscribe", adminAuth, async (c) => {

@@ -14,9 +14,10 @@ export type PushState = "hidden" | "install" | "unsupported" | "denied" | "off" 
 export interface PushPrefs {
   yourMove: boolean;
   missing: boolean;
+  quota: boolean;
 }
 
-const DEFAULT_PREFS: PushPrefs = { yourMove: false, missing: true };
+const DEFAULT_PREFS: PushPrefs = { yourMove: false, missing: true, quota: true };
 
 function isIos(): boolean {
   const ua = navigator.userAgent;
@@ -86,7 +87,11 @@ export function usePushNotifications() {
           if (!cancelled) setState("on");
           return;
         }
-        setPrefsState({ yourMove: status.yourMove, missing: status.missing });
+        setPrefsState({
+          yourMove: status.yourMove,
+          missing: status.missing,
+          quota: status.quota ?? true,
+        });
         setState("on");
       } catch {
         // Leave the control in its initial state; enabling will surface any error.

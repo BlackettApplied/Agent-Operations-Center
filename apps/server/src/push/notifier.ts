@@ -8,7 +8,7 @@
  * cannot read them. The server only needs outbound internet; the phone does not need to reach
  * the server to receive an alert.
  */
-import type { ConsultationItem, WallSnapshot } from "@aoc/protocol";
+import type { AccountQuota, ConsultationItem, QuotaProvider, WallSnapshot } from "@aoc/protocol";
 import { eq, sql as dsql } from "drizzle-orm";
 import webpush from "web-push";
 import { db } from "../db";
@@ -34,7 +34,7 @@ const MAX_INDIVIDUAL = 3;
 const MAX_FAILURES = 5;
 const BODY_MAX = 160;
 
-type Category = "needs_you" | "your_move" | "missing";
+type Category = "needs_you" | "your_move" | "missing" | "quota";
 
 export interface Alert {
   key: string;
@@ -75,6 +75,7 @@ export interface SubscribeInput {
   keys: { p256dh: string; auth: string };
   yourMove?: boolean;
   missing?: boolean;
+  quota?: boolean;
   userAgent?: string | null;
 }
 
@@ -85,6 +86,7 @@ export async function saveSubscription(input: SubscribeInput): Promise<void> {
     auth: input.keys.auth,
     yourMove: input.yourMove ?? false,
     missing: input.missing ?? true,
+    quota: input.quota ?? true,
     userAgent: input.userAgent?.slice(0, 300) ?? null,
     failures: 0,
   };
@@ -98,6 +100,7 @@ export async function saveSubscription(input: SubscribeInput): Promise<void> {
         auth: values.auth,
         yourMove: values.yourMove,
         missing: values.missing,
+        quota: values.quota,
         userAgent: values.userAgent,
         failures: 0,
       },
@@ -107,7 +110,11 @@ export async function saveSubscription(input: SubscribeInput): Promise<void> {
 
 export async function getSubscription(endpoint: string) {
   const rows = await db
-    .select({ yourMove: pushSubscriptions.yourMove, missing: pushSubscriptions.missing })
+    .select({
+      yourMove: pushSubscriptions.yourMove,
+      missing: pushSubscriptions.missing,
+      quota: pushSubscriptions.quota,
+    })
     .from(pushSubscriptions)
     .where(eq(pushSubscriptions.endpoint, endpoint));
   return rows[0] ?? null;
@@ -136,6 +143,9 @@ export async function sendTest(endpoint: string): Promise<boolean> {
 
 /** Keys of alertable items seen on the previous pass; null until the first (seeding) pass. */
 let seen: Set<string> | null = null;
+/** Quota pools currently latched as out, with the reset time of the week they ran out in; null
+ *  until the first (seeding) pass. */
+let quotaOut: Map<string, number | null> | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let polling = false;
 
@@ -205,6 +215,77 @@ export function selectFresh(
 ): { fresh: Alert[]; seen: Set<string> } {
   const fresh = seen ? current.filter((a) => !seen.has(a.key)) : [];
   return { fresh, seen: new Set(current.map((a) => a.key)) };
+}
+
+/** Usage at or below this re-arms a quota pool after it ran out (ignores 100 -> 99 -> 100 flap). */
+const QUOTA_REARM_PCT = 95;
+
+const QUOTA_PROVIDER_LABEL: Record<QuotaProvider, string> = {
+  claude_code: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
+
+const QUOTA_POOL_LABEL: Record<string, string> = {
+  gemini: "Gemini",
+  "3p": "Claude + GPT",
+};
+
+function fmtResetsIn(ms: number): string {
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 1) return "<1m";
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) {
+    const m = mins % 60;
+    return m > 0 ? `${hours}h ${m}m` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const h = hours % 24;
+  return h > 0 ? `${days}d ${h}h` : `${days}d`;
+}
+
+/**
+ * Alerts for agent account pools whose weekly quota just ran out (0% left), and the next set of
+ * latched-out pools, each with the reset time of the week it ran out in. The first pass (`out`
+ * null, after a restart or a first subscriber) only seeds pools that are already out without
+ * alerting. A pool stays latched until its usage drops to <= 95%, the week it ran out in ends
+ * (even when the next reading already belongs to a new, nearly used week), or it leaves the wall.
+ */
+export function quotaOutAlerts(
+  quotas: readonly AccountQuota[],
+  now: number,
+  out: ReadonlyMap<string, number | null> | null,
+): { alerts: Alert[]; out: Map<string, number | null> } {
+  const alerts: Alert[] = [];
+  const next = new Map<string, number | null>();
+  for (const q of quotas) {
+    const poolKey = `${q.provider}:${q.account}:${q.pool ?? ""}`;
+    const latchedReset = out?.get(poolKey) ?? null;
+    const latched = out !== null && out.has(poolKey) && !(latchedReset !== null && latchedReset <= now);
+    const weekOver = q.resetsAt !== null && q.resetsAt <= now;
+    const isOut = q.usedPct !== null && q.usedPct >= 100 && q.observedAt !== null && !weekOver;
+    if (isOut) {
+      const newlyOut = out !== null && !latched && !next.has(poolKey);
+      next.set(poolKey, q.resetsAt);
+      if (newlyOut) {
+        const providerLabel = QUOTA_PROVIDER_LABEL[q.provider] ?? q.provider;
+        const baseName = q.label ?? `${providerLabel} account`;
+        const poolLabel = q.pool ? (QUOTA_POOL_LABEL[q.pool] ?? q.pool) : null;
+        const name = poolLabel ? `${baseName} (${poolLabel})` : baseName;
+        const resets = q.resetsAt !== null ? ` · resets in ${fmtResetsIn(q.resetsAt - now)}` : "";
+        alerts.push({
+          key: `q:${poolKey}:${now}`,
+          category: "quota",
+          title: `Quota out · ${name}`,
+          body: clip(`${providerLabel} weekly quota used up${resets}`),
+        });
+      }
+    } else if (latched && !weekOver && !(q.usedPct !== null && q.usedPct <= QUOTA_REARM_PCT)) {
+      next.set(poolKey, latchedReset);
+    }
+  }
+  return { alerts, out: next };
 }
 
 /** One consultation's alert: the question only, never request content (spec 02 §6). */
@@ -317,13 +398,16 @@ async function poll(): Promise<void> {
     if (subs.length === 0) {
       // Nothing to notify; forget state so a new subscriber does not get a backlog.
       seen = null;
+      quotaOut = null;
       stop();
       return;
     }
     const snapshot = await buildWallSnapshot(runtime.currentSeq());
     const next = selectFresh(seen, alertsFrom(snapshot));
-    const fresh = next.fresh;
+    const quota = quotaOutAlerts(snapshot.quotas ?? [], Date.now(), quotaOut);
+    const fresh = [...next.fresh, ...quota.alerts];
     seen = next.seen;
+    quotaOut = quota.out;
     if (fresh.length === 0) return;
 
     await Promise.all(
@@ -332,7 +416,8 @@ async function poll(): Promise<void> {
           (a) =>
             a.category === "needs_you" ||
             (a.category === "your_move" && sub.yourMove) ||
-            (a.category === "missing" && sub.missing),
+            (a.category === "missing" && sub.missing) ||
+            (a.category === "quota" && sub.quota),
         );
         if (wanted.length === 0) return;
         if (wanted.length > MAX_INDIVIDUAL) {

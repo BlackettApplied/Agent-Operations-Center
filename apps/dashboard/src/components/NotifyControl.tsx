@@ -76,6 +76,14 @@ export function NotifyControl() {
               <label className="notify-opt">
                 <input
                   type="checkbox"
+                  checked={push.prefs.quota}
+                  onChange={(e) => void push.setPrefs({ ...push.prefs, quota: e.target.checked })}
+                />
+                Account quota runs out
+              </label>
+              <label className="notify-opt">
+                <input
+                  type="checkbox"
                   checked={push.prefs.yourMove}
                   onChange={(e) => void push.setPrefs({ ...push.prefs, yourMove: e.target.checked })}
                 />

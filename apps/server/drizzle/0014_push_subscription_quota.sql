@@ -1,0 +1,1 @@
+ALTER TABLE "push_subscriptions" ADD COLUMN "quota" boolean DEFAULT true NOT NULL;
