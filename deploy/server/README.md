@@ -28,7 +28,7 @@ cp deploy/server/*.sh <data>/scripts/
 cp deploy/server/aoc.env.example <data>/aoc.env && chmod 600 <data>/aoc.env
 ```
 
-Edit `<data>/aoc.env`: your server's Tailscale IP (`AOC_BIND_IP`) and the address observers will use (`AOC_AUDIENCE`, `http://<tailscale-ip>:3001`). The rest is optional.
+Edit `<data>/aoc.env`: your server's Tailscale IP (`AOC_BIND_IP`) and the address observers will use (`AOC_AUDIENCE`, `http://<tailscale-ip>:3001`). The rest is optional: a LAN address for devices without Tailscale, the HTTPS address for phone alerts (see below), and `AOC_QUOTA=off` to stop every machine looking up its weekly quota (those lookups are [unofficial](../../README.md#unofficial-parts)).
 
 ## 3. Set up and choose a password
 

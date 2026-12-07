@@ -13,3 +13,4 @@ apps/dashboard/.screens/
 .playwright-cli/
 crates/protocol/bindings/
 .claude/
+CLAUDE.local.md

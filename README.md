@@ -72,7 +72,7 @@ bun install && bun run dev                             # API on :3001, wall on :
 cargo build                                            # observer and simulator
 ```
 
-`?fixture=attention` (and the other demo scenes) shows the wall with made-up data, no server needed. The spec, protocol and design notes are in [plans/](plans/).
+`?fixture=attention` (and the other demo scenes) shows the wall with made-up data, no server needed. The spec, protocol and design notes are in [plans/](plans/). Coding agents working on AOC should start with [AGENTS.md](AGENTS.md).
 
 ## License
 
