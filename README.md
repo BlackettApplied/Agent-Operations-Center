@@ -62,7 +62,7 @@ More detail: [Onboarding a machine](docs/onboarding-a-machine.md).
 
 ## Unofficial parts
 
-Weekly quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time.
+Weekly quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time. To turn quota collection off on every machine, set `AOC_QUOTA=off` in the server's `aoc.env` ([deploy/server](deploy/server/README.md)) and restart the server; the account cards disappear, and token usage keeps working.
 
 ## Development
 

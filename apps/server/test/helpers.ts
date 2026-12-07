@@ -20,6 +20,7 @@ delete process.env.AOC_EXCHANGE_URL;
 delete process.env.AOC_EXCHANGE_CONSULT_TOKEN_FILE;
 delete process.env.AOC_SERVICE_TOKEN;
 delete process.env.AOC_SERVICE_TOKEN_FILE;
+delete process.env.AOC_QUOTA;
 
 export const OWNER_COOKIE = "aoc_session=test-owner-session-cookie";
 

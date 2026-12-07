@@ -36,6 +36,7 @@ AUDIENCE="${AOC_AUDIENCE:-}"
 # Apple rejects pushes whose contact is not a real https: or mailto: address.
 PUBLIC_URL="${AOC_PUBLIC_URL:-}"
 EXCHANGE_URL="${AOC_EXCHANGE_URL:-}"
+QUOTA="${AOC_QUOTA:-}"
 
 if [[ -z "${BIND_IP}" ]]; then
   echo "[aoc-server] Missing required AOC_BIND_IP. Set it in ${ENV_FILE} (see aoc.env.example) or in the environment." >&2
@@ -80,6 +81,9 @@ docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 EXTRA_ENV=()
 if [[ -n "${PUBLIC_URL}" ]]; then
   EXTRA_ENV+=(-e AOC_PUBLIC_URL="${PUBLIC_URL}")
+fi
+if [[ -n "${QUOTA}" ]]; then
+  EXTRA_ENV+=(-e AOC_QUOTA="${QUOTA}")
 fi
 if [[ -f "${SECRETS_DIR}/exchange_consult_token" ]]; then
   EXTRA_ENV+=(-e AOC_EXCHANGE_URL="${EXCHANGE_URL}" -e AOC_EXCHANGE_CONSULT_TOKEN_FILE=/run/secrets/exchange_consult_token)

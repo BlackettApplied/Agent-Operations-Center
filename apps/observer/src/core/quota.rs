@@ -23,7 +23,8 @@
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aoc_protocol::wire::QuotaReading;
@@ -47,11 +48,247 @@ const CODEX_DAY_DIRS: usize = 14;
 const MAX_CONFIG: u64 = 64 * 1024 * 1024;
 const MAX_SMALL: u64 = 1024 * 1024;
 
-static CACHE: OnceLock<Mutex<Vec<QuotaReading>>> = OnceLock::new();
+const POLICY_UNKNOWN: u8 = 0;
+const POLICY_DISABLED: u8 = 1;
+const POLICY_ENABLED: u8 = 2;
+
+/// Server-driven quota collection policy for this observer process.
+/// Starts as [`QuotaPolicy::Unknown`] until the first `SnapshotResponse` arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuotaPolicy {
+    Unknown,
+    Disabled,
+    Enabled,
+}
+
+impl QuotaPolicy {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            POLICY_DISABLED => Self::Disabled,
+            POLICY_ENABLED => Self::Enabled,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PassAborted;
+
+struct QuotaGate {
+    policy: AtomicU8,
+    cache: Mutex<Vec<QuotaReading>>,
+    wake: (Mutex<u64>, Condvar),
+    started: AtomicBool,
+}
+
+impl QuotaGate {
+    const fn new() -> Self {
+        Self {
+            policy: AtomicU8::new(POLICY_UNKNOWN),
+            cache: Mutex::new(Vec::new()),
+            wake: (Mutex::new(0), Condvar::new()),
+            started: AtomicBool::new(false),
+        }
+    }
+
+    fn policy(&self) -> QuotaPolicy {
+        QuotaPolicy::from_u8(self.policy.load(Ordering::Acquire))
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.policy() == QuotaPolicy::Enabled
+    }
+
+    /// Gate check called immediately before and after every individual provider step or sleep.
+    fn ensure_enabled(&self) -> Result<(), PassAborted> {
+        if self.is_enabled() {
+            Ok(())
+        } else {
+            Err(PassAborted)
+        }
+    }
+
+    /// Sleep for `duration` while enabled, waking immediately if disabled.
+    fn sleep_while_enabled(&self, duration: Duration) -> Result<(), PassAborted> {
+        self.ensure_enabled()?;
+        let deadline = Instant::now() + duration;
+        {
+            let (lock, cvar) = &self.wake;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            while self.is_enabled() {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                guard = match cvar.wait_timeout(guard, remaining) {
+                    Ok((g, result)) => {
+                        if result.timed_out() {
+                            break;
+                        }
+                        g
+                    }
+                    Err(p) => p.into_inner().0,
+                };
+            }
+        }
+        self.ensure_enabled()
+    }
+
+    fn set_enabled(&self, enabled: bool, spawn_worker: impl FnOnce()) {
+        let next = if enabled { POLICY_ENABLED } else { POLICY_DISABLED };
+        let should_spawn = {
+            let (lock, cvar) = &self.wake;
+            let mut generation = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            let prev = self.policy.swap(next, Ordering::AcqRel);
+            if !enabled {
+                if let Ok(mut c) = self.cache.lock() {
+                    c.clear();
+                }
+            }
+            if prev != next {
+                *generation = generation.wrapping_add(1);
+                cvar.notify_all();
+                enabled && !self.started.swap(true, Ordering::AcqRel)
+            } else {
+                false
+            }
+        };
+        if should_spawn {
+            spawn_worker();
+        }
+    }
+
+    fn readings(&self) -> Vec<QuotaReading> {
+        if !self.is_enabled() {
+            return Vec::new();
+        }
+        self.cache.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    fn poll_once(
+        &self,
+        collect: &mut impl FnMut() -> Result<Vec<QuotaReading>, PassAborted>,
+    ) -> bool {
+        if !self.is_enabled() {
+            if let Ok(mut c) = self.cache.lock() {
+                c.clear();
+            }
+            return false;
+        }
+        let Ok(out) = collect() else {
+            if !self.is_enabled() {
+                if let Ok(mut c) = self.cache.lock() {
+                    c.clear();
+                }
+            }
+            return false;
+        };
+        if let Ok(mut c) = self.cache.lock() {
+            if self.is_enabled() {
+                *c = out;
+                return true;
+            }
+            c.clear();
+        }
+        false
+    }
+
+    fn wait_until_enabled(&self, stop: &AtomicBool) -> Option<u64> {
+        let (lock, cvar) = &self.wake;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
+            if self.is_enabled() {
+                return Some(*guard);
+            }
+            drop(guard);
+            if let Ok(mut c) = self.cache.lock() {
+                c.clear();
+            }
+            guard = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if stop.load(Ordering::Acquire) {
+                return None;
+            }
+            if self.is_enabled() {
+                return Some(*guard);
+            }
+            guard = match cvar.wait(guard) {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+        }
+    }
+
+    fn wait_refresh(&self, seen_gen: u64, interval: Duration, stop: &AtomicBool) {
+        let deadline = Instant::now() + interval;
+        let (lock, cvar) = &self.wake;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        while *guard == seen_gen && !stop.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            guard = match cvar.wait_timeout(guard, remaining) {
+                Ok((g, result)) => {
+                    if result.timed_out() {
+                        break;
+                    }
+                    g
+                }
+                Err(p) => p.into_inner().0,
+            };
+        }
+    }
+
+    fn run_loop(
+        &self,
+        refresh: Duration,
+        stop: &AtomicBool,
+        mut collect: impl FnMut() -> Result<Vec<QuotaReading>, PassAborted>,
+    ) {
+        loop {
+            let Some(seen_gen) = self.wait_until_enabled(stop) else {
+                return;
+            };
+            self.poll_once(&mut collect);
+            self.wait_refresh(seen_gen, refresh, stop);
+        }
+    }
+}
+
+static GATE: QuotaGate = QuotaGate::new();
+static NEVER_STOP: AtomicBool = AtomicBool::new(false);
+
 /// Cached Claude account key paired with the `(size, mtime)` stamp of `~/.claude.json` and
-/// `.credentials.json` at the time it was resolved. When `.credentials.json` changes, the accessor
-/// reports [`ClaudeAccountState::Unverified`] until the quota module resolves the new credential
-/// generation (without the accessor ever reading the credentials file or token).
+/// `.credentials.json` at the time it was resolved. When `.credentials.json` changes while quota
+/// collection is enabled, the accessor reports [`ClaudeAccountState::Unverified`] until the quota
+/// module resolves the new credential generation (without the accessor ever reading the
+/// credentials file or token). When quota collection is disabled, a verified cache entry matching
+/// the current credentials file is still used, logins without `.credentials.json` read
+/// `~/.claude.json`, and an unverified credentials file resolves to
+/// [`ClaudeAccountState::Resolved(None)`] (unattributed) rather than guessing from
+/// `~/.claude.json`.
 static CLAUDE_ACCOUNT_CACHE: Mutex<Option<ClaudeAccountCacheEntry>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,32 +357,49 @@ fn claude_paths() -> Option<(PathBuf, PathBuf)> {
     Some((config_path, creds_dir))
 }
 
-fn cache() -> &'static Mutex<Vec<QuotaReading>> {
-    CACHE.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("quota".into())
-            .spawn(|| {
-                let mut claude = ClaudeLive::default();
-                let mut agy = AgyLive::default();
-                loop {
-                    let mut out = Vec::new();
-                    out.extend(claude.read());
-                    out.extend(codex());
-                    out.extend(agy.read());
-                    if let Ok(mut c) = cache().lock() {
-                        *c = out;
-                    }
-                    std::thread::sleep(REFRESH);
-                }
-            })
-            .ok();
-        Mutex::new(Vec::new())
-    })
+fn collect_providers(
+    gate: &QuotaGate,
+    claude: &mut ClaudeLive,
+    agy: &mut AgyLive,
+) -> Result<Vec<QuotaReading>, PassAborted> {
+    let mut out = Vec::new();
+    gate.ensure_enabled()?;
+    if let Some(r) = claude.read(gate)? {
+        out.push(r);
+    }
+    gate.ensure_enabled()?;
+    if let Some(r) = codex(gate)? {
+        out.push(r);
+    }
+    gate.ensure_enabled()?;
+    out.extend(agy.read(gate)?);
+    gate.ensure_enabled()?;
+    Ok(out)
 }
 
-/// The latest readings. Starts the reader thread on first use.
+fn spawn_quota_thread() {
+    let _ = std::thread::Builder::new()
+        .name("quota".into())
+        .spawn(|| {
+            let mut claude = ClaudeLive::default();
+            let mut agy = AgyLive;
+            GATE.run_loop(REFRESH, &NEVER_STOP, || collect_providers(&GATE, &mut claude, &mut agy));
+        });
+}
+
+/// Record the server's `quota_enabled` flag from a `SnapshotResponse`.
+///
+/// The background reader thread is never spawned and makes no provider calls until this is first
+/// called with `true`. Calling with `false` immediately empties cached readings and pauses the
+/// reader thread; calling with `true` again resumes it on the next wake without restarting.
+pub fn set_enabled(enabled: bool) {
+    GATE.set_enabled(enabled, spawn_quota_thread);
+}
+
+/// The latest readings. Empty until the server reports `quota_enabled: true`, and empty while
+/// disabled.
 pub fn readings() -> Vec<QuotaReading> {
-    cache().lock().map(|c| c.clone()).unwrap_or_default()
+    GATE.readings()
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
@@ -200,7 +454,7 @@ pub(crate) fn current_claude_account_state() -> ClaudeAccountState {
         return ClaudeAccountState::Resolved(None);
     };
     let creds_path = creds_dir.join(".credentials.json");
-    resolve_claude_account_state(&CLAUDE_ACCOUNT_CACHE, &config_path, &creds_path)
+    resolve_claude_account_state(&CLAUDE_ACCOUNT_CACHE, &config_path, &creds_path, GATE.policy())
 }
 
 fn record_claude_account_resolution(
@@ -218,11 +472,14 @@ fn resolve_claude_account_state(
     cache: &Mutex<Option<ClaudeAccountCacheEntry>>,
     config_path: &Path,
     creds_path: &Path,
+    policy: QuotaPolicy,
 ) -> ClaudeAccountState {
     let current_stamp = claude_auth_stamp(config_path, creds_path);
-    // With a credentials file, only the endpoint's answer for this exact credential generation
-    // counts: an unrelated `~/.claude.json` write or a refused token must not bring back the
-    // account the config file still names.
+    // With a credentials file, only the endpoint's verified answer for this exact credential
+    // generation counts: an unrelated `~/.claude.json` write or a refused token must not bring
+    // back the account the config file still names. While disabled, reuse a matching verified
+    // entry if one is cached (without discarding it), and otherwise resolve to unattributed
+    // (`Resolved(None)`) rather than risking attribution to a stale `~/.claude.json` account.
     if current_stamp.creds_stat.is_some() {
         let verified = cache.lock().ok().and_then(|guard| {
             guard
@@ -234,13 +491,21 @@ fn resolve_claude_account_state(
                 })
                 .map(|c| c.account.clone())
         });
-        return verified.map_or(ClaudeAccountState::Unverified, ClaudeAccountState::Resolved);
+        return match (verified, policy) {
+            (Some(account), _) => ClaudeAccountState::Resolved(account),
+            (None, QuotaPolicy::Disabled) => ClaudeAccountState::Resolved(None),
+            (None, QuotaPolicy::Unknown | QuotaPolicy::Enabled) => ClaudeAccountState::Unverified,
+        };
     }
 
-    // No credentials file (a macOS Keychain login, or signed out): Claude Code's own record of
-    // who is signed in is the only source.
+    // No credentials file (a macOS Keychain login, or signed out):
+    // Claude Code's own local record in `~/.claude.json` is the only source.
     if let Ok(guard) = cache.lock() {
-        if let Some(cached) = guard.as_ref().filter(|c| c.stamp == current_stamp) {
+        if let Some(cached) = guard.as_ref().filter(|c| {
+            !c.verified
+                && c.stamp.config_path == current_stamp.config_path
+                && c.stamp.config_stat == current_stamp.config_stat
+        }) {
             return ClaudeAccountState::Resolved(cached.account.clone());
         }
     }
@@ -338,13 +603,46 @@ enum AskOutcome {
 }
 
 impl ClaudeLive {
-    fn read(&mut self) -> Option<QuotaReading> {
-        let (config_path, creds_dir) = claude_paths()?;
+    fn read(&mut self, gate: &QuotaGate) -> Result<Option<QuotaReading>, PassAborted> {
+        gate.ensure_enabled()?;
+        let Some((config_path, creds_dir)) = claude_paths() else {
+            return Ok(None);
+        };
+        let mut client: Option<reqwest::blocking::Client> = None;
+        self.read_with(&config_path, &creds_dir, &CLAUDE_ACCOUNT_CACHE, gate, |live, url, token, fp| {
+            let client = match client.as_ref() {
+                Some(c) => c,
+                None => {
+                    let Ok(c) = reqwest::blocking::Client::builder()
+                        .timeout(Duration::from_secs(10))
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                    else {
+                        return Ok(Answer::Nothing);
+                    };
+                    client.insert(c)
+                }
+            };
+            live.get(client, url, token, fp, gate)
+        })
+    }
+
+    fn read_with(
+        &mut self,
+        config_path: &Path,
+        creds_dir: &Path,
+        account_cache: &Mutex<Option<ClaudeAccountCacheEntry>>,
+        gate: &QuotaGate,
+        fetch: impl FnMut(&mut Self, &str, &str, [u8; 32]) -> Result<Answer, PassAborted>,
+    ) -> Result<Option<QuotaReading>, PassAborted> {
+        gate.ensure_enabled()?;
         let creds_path = creds_dir.join(".credentials.json");
         // Capture file metadata before reading so any login switch during or after this poll
         // produces a different stamp and leaves the accessor unverified until resolved.
-        let stamp = claude_auth_stamp(&config_path, &creds_path);
-        let config = read_json(&config_path, MAX_CONFIG);
+        let stamp = claude_auth_stamp(config_path, &creds_path);
+        gate.ensure_enabled()?;
+        let config = read_json(config_path, MAX_CONFIG);
+        gate.ensure_enabled()?;
 
         let configured = config.as_ref().and_then(|c| {
             Some(Identity {
@@ -359,18 +657,24 @@ impl ClaudeLive {
         // The token's own account, and its figure this round when the endpoint answered.
         // Only the endpoint's own answer verifies the account for this credential generation; a
         // refused or unanswered token leaves it unverified (see `resolve_claude_account_state`).
-        let who = match self.ask(&creds_dir) {
+        let who = match self.ask_with(creds_dir, gate, fetch)? {
             AskOutcome::Resolved(who, fig) => {
+                gate.ensure_enabled()?;
                 if let Some(fig) = fig {
                     self.last = Some((who.id.clone(), fig));
                 }
                 let key = account_key(QuotaProvider::ClaudeCode.as_str(), &who.id);
-                record_claude_account_resolution(&CLAUDE_ACCOUNT_CACHE, stamp, Some(key), true);
+                record_claude_account_resolution(account_cache, stamp, Some(key), true);
                 Some(who)
             }
-            AskOutcome::NoUsableToken | AskOutcome::TemporarilyUnresolved => configured,
+            AskOutcome::NoUsableToken | AskOutcome::TemporarilyUnresolved => {
+                gate.ensure_enabled()?;
+                configured
+            }
         };
-        let who = who?;
+        let Some(who) = who else {
+            return Ok(None);
+        };
 
         let live = self.last.as_ref().filter(|(id, _)| *id == who.id).map(|(_, f)| f.clone());
         // Claude Code's cached figure, when it is for this account.
@@ -390,52 +694,63 @@ impl ClaudeLive {
             (Some(l), Some(c)) => Some(if c.at_ms > l.at_ms { c } else { l }),
             (l, c) => l.or(c),
         };
-        Some(reading(QuotaProvider::ClaudeCode, &who, None, fig.as_ref()))
+        gate.ensure_enabled()?;
+        Ok(Some(reading(QuotaProvider::ClaudeCode, &who, None, fig.as_ref())))
     }
 
     /// The account of the login in `creds_dir`, with its weekly figure when the usage endpoint
     /// answered. Returns `NoUsableToken` when there is no usable login here (none, expired or
     /// refused: Claude Code's own record says who is signed in), or `TemporarilyUnresolved` when
     /// an unexpired token exists but Anthropic's profile endpoint could not be reached.
-    fn ask(&mut self, creds_dir: &Path) -> AskOutcome {
+    fn ask_with(
+        &mut self,
+        creds_dir: &Path,
+        gate: &QuotaGate,
+        mut fetch: impl FnMut(&mut Self, &str, &str, [u8; 32]) -> Result<Answer, PassAborted>,
+    ) -> Result<AskOutcome, PassAborted> {
+        gate.ensure_enabled()?;
         let Some(creds) = read_json(&creds_dir.join(".credentials.json"), MAX_SMALL) else {
-            return AskOutcome::NoUsableToken;
+            gate.ensure_enabled()?;
+            return Ok(AskOutcome::NoUsableToken);
         };
         let Some(token) = str_at(&creds, "/claudeAiOauth/accessToken") else {
-            return AskOutcome::NoUsableToken;
+            return Ok(AskOutcome::NoUsableToken);
         };
         let Some(expires) = creds.pointer("/claudeAiOauth/expiresAt").and_then(Value::as_i64) else {
-            return AskOutcome::NoUsableToken;
+            return Ok(AskOutcome::NoUsableToken);
         };
         let fingerprint: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         if expires <= now_ms() + 60_000 || self.refused == Some(fingerprint) {
-            return AskOutcome::NoUsableToken;
+            return Ok(AskOutcome::NoUsableToken);
         }
         let known = self.profile.as_ref().filter(|(fp, _)| *fp == fingerprint).map(|(_, who)| who.clone());
         if self.quiet_until.is_some_and(|t| Instant::now() < t) {
-            return match known {
+            gate.ensure_enabled()?;
+            return Ok(match known {
                 Some(who) => AskOutcome::Resolved(who, None),
                 None => AskOutcome::TemporarilyUnresolved,
-            };
+            });
         }
-        let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-        else {
-            return AskOutcome::TemporarilyUnresolved;
-        };
 
+        let mut new_profile = None;
         let who = match known {
             Some(who) => who,
             None => {
-                let body = match self.get(&client, PROFILE_URL, token, fingerprint) {
+                gate.ensure_enabled()?;
+                let body = match fetch(self, PROFILE_URL, token, fingerprint)? {
                     Answer::Body(body) => body,
-                    Answer::Refused => return AskOutcome::NoUsableToken,
-                    Answer::Nothing => return AskOutcome::TemporarilyUnresolved,
+                    Answer::Refused => {
+                        gate.ensure_enabled()?;
+                        return Ok(AskOutcome::NoUsableToken);
+                    }
+                    Answer::Nothing => {
+                        gate.ensure_enabled()?;
+                        return Ok(AskOutcome::TemporarilyUnresolved);
+                    }
                 };
+                gate.ensure_enabled()?;
                 let Some(id) = str_at(&body, "/account/uuid") else {
-                    return AskOutcome::TemporarilyUnresolved;
+                    return Ok(AskOutcome::TemporarilyUnresolved);
                 };
                 let who = Identity {
                     id: id.to_string(),
@@ -444,28 +759,50 @@ impl ClaudeLive {
                         .or_else(|| str_at(&body, "/organization/rate_limit_tier"))
                         .map(str::to_string),
                 };
-                self.profile = Some((fingerprint, who.clone()));
+                new_profile = Some((fingerprint, who.clone()));
                 who
             }
         };
 
-        let fig = match self.get(&client, USAGE_URL, token, fingerprint) {
-            Answer::Body(body) => body.get("seven_day").filter(|w| !w.is_null()).and_then(|week| {
-                Some(Figure {
-                    used: week.get("utilization")?.as_f64()?,
-                    resets_at: week.get("resets_at").and_then(Value::as_str).map(str::to_string),
-                    at_ms: now_ms(),
-                    source: "live",
+        gate.ensure_enabled()?;
+        let fig = match fetch(self, USAGE_URL, token, fingerprint)? {
+            Answer::Body(body) => {
+                gate.ensure_enabled()?;
+                body.get("seven_day").filter(|w| !w.is_null()).and_then(|week| {
+                    Some(Figure {
+                        used: week.get("utilization")?.as_f64()?,
+                        resets_at: week.get("resets_at").and_then(Value::as_str).map(str::to_string),
+                        at_ms: now_ms(),
+                        source: "live",
+                    })
                 })
-            }),
+            }
             // Refused: Claude Code is signing in again, so its own record says who is signed in.
-            Answer::Refused => return AskOutcome::NoUsableToken,
-            Answer::Nothing => None,
+            Answer::Refused => {
+                gate.ensure_enabled()?;
+                return Ok(AskOutcome::NoUsableToken);
+            }
+            Answer::Nothing => {
+                gate.ensure_enabled()?;
+                None
+            }
         };
-        AskOutcome::Resolved(who, fig)
+        gate.ensure_enabled()?;
+        if let Some(profile) = new_profile {
+            self.profile = Some(profile);
+        }
+        Ok(AskOutcome::Resolved(who, fig))
     }
 
-    fn get(&mut self, client: &reqwest::blocking::Client, url: &str, token: &str, fingerprint: [u8; 32]) -> Answer {
+    fn get(
+        &mut self,
+        client: &reqwest::blocking::Client,
+        url: &str,
+        token: &str,
+        fingerprint: [u8; 32],
+        gate: &QuotaGate,
+    ) -> Result<Answer, PassAborted> {
+        gate.ensure_enabled()?;
         let resp = match client
             .get(url)
             .bearer_auth(token)
@@ -474,25 +811,31 @@ impl ClaudeLive {
             .send()
         {
             Ok(r) => r,
-            Err(_) => return Answer::Nothing,
+            Err(_) => {
+                gate.ensure_enabled()?;
+                return Ok(Answer::Nothing);
+            }
         };
+        gate.ensure_enabled()?;
         let status = resp.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             self.quiet_until = Some(Instant::now() + BACKOFF);
-            return Answer::Nothing;
+            return Ok(Answer::Nothing);
         }
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             self.refused = Some(fingerprint);
-            return Answer::Refused;
+            return Ok(Answer::Refused);
         }
         if !status.is_success() {
-            return Answer::Nothing;
+            return Ok(Answer::Nothing);
         }
         let mut buf = Vec::new();
         if resp.take(MAX_SMALL).read_to_end(&mut buf).is_err() {
-            return Answer::Nothing;
+            gate.ensure_enabled()?;
+            return Ok(Answer::Nothing);
         }
-        serde_json::from_slice(&buf).map_or(Answer::Nothing, Answer::Body)
+        gate.ensure_enabled()?;
+        Ok(serde_json::from_slice(&buf).map_or(Answer::Nothing, Answer::Body))
     }
 }
 
@@ -513,10 +856,27 @@ fn codex_identity_from_auth(auth_path: &Path) -> Option<Identity> {
     })
 }
 
-fn codex() -> Option<QuotaReading> {
-    let dir = codex_home_dir()?;
+fn codex(gate: &QuotaGate) -> Result<Option<QuotaReading>, PassAborted> {
+    gate.ensure_enabled()?;
+    let Some(dir) = codex_home_dir() else {
+        return Ok(None);
+    };
+    codex_with(&dir, gate, session_meta, last_weekly)
+}
+
+fn codex_with(
+    dir: &Path,
+    gate: &QuotaGate,
+    mut read_meta: impl FnMut(&Path) -> Option<Session>,
+    mut read_weekly: impl FnMut(&Path) -> Option<(Figure, Option<String>)>,
+) -> Result<Option<QuotaReading>, PassAborted> {
+    gate.ensure_enabled()?;
     let auth_path = dir.join("auth.json");
-    let who = codex_identity_from_auth(&auth_path)?;
+    let Some(who) = codex_identity_from_auth(&auth_path) else {
+        gate.ensure_enabled()?;
+        return Ok(None);
+    };
+    gate.ensure_enabled()?;
     // For transcripts that do not say which account created them: only sessions started after
     // this sign-in.
     let signed_in_ms = std::fs::metadata(&auth_path)
@@ -525,43 +885,71 @@ fn codex() -> Option<QuotaReading> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64);
 
-    let fig = recent_rollouts(&dir.join("sessions"))
-        .iter()
-        .filter(|p| match session_meta(p) {
+    let rollouts = recent_rollouts(&dir.join("sessions"), gate)?;
+    let mut fig: Option<(Figure, Option<String>)> = None;
+    for p in &rollouts {
+        gate.ensure_enabled()?;
+        let matches = match read_meta(p) {
             Some(Session { creator: Some(c), .. }) => c == who.id,
-            Some(Session { creator: None, started_ms: Some(at) }) => signed_in_ms.is_some_and(|s| at >= s),
+            Some(Session { creator: None, started_ms: Some(at) }) => {
+                signed_in_ms.is_some_and(|s| at >= s)
+            }
             // Unreadable, or no way to tell when it started: whose it is is unknown.
             _ => false,
-        })
-        .filter_map(|p| last_weekly(p))
-        .max_by_key(|(f, _)| f.at_ms);
+        };
+        gate.ensure_enabled()?;
+        if !matches {
+            continue;
+        }
+        if let Some(candidate) = read_weekly(p) {
+            gate.ensure_enabled()?;
+            if fig.as_ref().is_none_or(|(best, _)| candidate.0.at_ms >= best.at_ms) {
+                fig = Some(candidate);
+            }
+        }
+    }
+    gate.ensure_enabled()?;
     let mut who = who;
     if let Some((_, Some(plan))) = &fig {
         who.plan = Some(plan.clone());
     }
-    Some(reading(QuotaProvider::Codex, &who, None, fig.as_ref().map(|(f, _)| f)))
+    Ok(Some(reading(QuotaProvider::Codex, &who, None, fig.as_ref().map(|(f, _)| f))))
 }
 
 /// The most recently written transcripts (`sessions/YYYY/MM/DD/*.jsonl`) from the newest day
 /// folders, newest first. A long session keeps writing into the folder of the day it started.
-fn recent_rollouts(sessions: &Path) -> Vec<PathBuf> {
-    fn sorted_dirs(p: &Path) -> Vec<PathBuf> {
+fn recent_rollouts(sessions: &Path, gate: &QuotaGate) -> Result<Vec<PathBuf>, PassAborted> {
+    fn sorted_dirs(p: &Path, gate: &QuotaGate) -> Result<Vec<PathBuf>, PassAborted> {
+        gate.ensure_enabled()?;
         let mut v: Vec<PathBuf> = std::fs::read_dir(p)
             .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
             .unwrap_or_default();
         v.sort();
         v.reverse();
-        v
+        Ok(v)
     }
+    gate.ensure_enabled()?;
     let week_ago = SystemTime::now() - Duration::from_secs(WEEK_MINS * 60);
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-    let days = sorted_dirs(sessions)
-        .into_iter()
-        .flat_map(|y| sorted_dirs(&y))
-        .flat_map(|m| sorted_dirs(&m))
-        .take(CODEX_DAY_DIRS);
+    let mut days = Vec::new();
+    'outer: for y in sorted_dirs(sessions, gate)? {
+        for m in sorted_dirs(&y, gate)? {
+            for d in sorted_dirs(&m, gate)? {
+                days.push(d);
+                if days.len() >= CODEX_DAY_DIRS {
+                    break 'outer;
+                }
+            }
+        }
+    }
     for day in days {
-        for f in std::fs::read_dir(&day).into_iter().flatten().flatten() {
+        gate.ensure_enabled()?;
+        let entries = match std::fs::read_dir(&day) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for f in entries.flatten() {
+            gate.ensure_enabled()?;
             let p = f.path();
             if p.extension().is_some_and(|e| e == "jsonl") {
                 if let Ok(t) = f.metadata().and_then(|m| m.modified()) {
@@ -572,8 +960,9 @@ fn recent_rollouts(sessions: &Path) -> Vec<PathBuf> {
             }
         }
     }
+    gate.ensure_enabled()?;
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.into_iter().take(CODEX_FILES).map(|(_, p)| p).collect()
+    Ok(files.into_iter().take(CODEX_FILES).map(|(_, p)| p).collect())
 }
 
 /// A Codex session's first line (`session_meta`): the account that created it, when it says
@@ -705,36 +1094,97 @@ impl std::fmt::Debug for Hub {
 impl AgyLive {
     /// The signed-in account's weekly quotas, one reading per pool, from the newest hub that
     /// answers. Nothing while no `agy` is running.
-    fn read(&mut self) -> Vec<QuotaReading> {
-        let Some(home) = home() else { return Vec::new() };
+    fn read(&mut self, gate: &QuotaGate) -> Result<Vec<QuotaReading>, PassAborted> {
+        gate.ensure_enabled()?;
+        let Some(home) = home() else { return Ok(Vec::new()) };
         let mut sys = sysinfo::System::new();
-        let hubs = agy_hubs(&agy_dir(&home), |pid| pid_alive(&mut sys, pid));
-        let Some(client) = agy_client() else { return Vec::new() };
-        hubs.iter().find_map(|hub| self.ask(&client, hub)).unwrap_or_default()
+        let hubs = agy_hubs(&agy_dir(&home), gate, |pid| pid_alive(&mut sys, pid))?;
+        gate.ensure_enabled()?;
+        let Some(client) = agy_client() else { return Ok(Vec::new()) };
+        self.read_hubs_with(
+            &hubs,
+            gate,
+            |hub, method| agy_call(&client, hub, method, gate),
+            |d| gate.sleep_while_enabled(d),
+        )
     }
 
-    /// `None` when this hub did not answer (the next one is tried).
+    fn read_hubs_with(
+        &mut self,
+        hubs: &[Hub],
+        gate: &QuotaGate,
+        mut call: impl FnMut(&Hub, &str) -> Result<Option<Value>, PassAborted>,
+        mut sleep: impl FnMut(Duration) -> Result<(), PassAborted>,
+    ) -> Result<Vec<QuotaReading>, PassAborted> {
+        gate.ensure_enabled()?;
+        for hub in hubs {
+            gate.ensure_enabled()?;
+            if let Some(readings) = self.ask_with(hub, gate, &mut call, &mut sleep)? {
+                gate.ensure_enabled()?;
+                return Ok(readings);
+            }
+        }
+        gate.ensure_enabled()?;
+        Ok(Vec::new())
+    }
+
+    /// `Ok(None)` when this hub did not answer (the next one is tried), `Err(PassAborted)` when
+    /// quota collection was disabled mid-pass.
     ///
     /// Whose account it is is asked on every pass, before and after the figures, and the figures
     /// are used only if both answers name the same account: a hub that changed account (or a
     /// new hub on a reused pid or port) mid-pass is skipped rather than credited to the wrong one.
-    fn ask(&mut self, client: &reqwest::blocking::Client, hub: &Hub) -> Option<Vec<QuotaReading>> {
-        let who = agy_identity(&agy_call(client, hub, "GetUserStatus")?)?;
+    fn ask_with(
+        &mut self,
+        hub: &Hub,
+        gate: &QuotaGate,
+        call: &mut impl FnMut(&Hub, &str) -> Result<Option<Value>, PassAborted>,
+        sleep: &mut impl FnMut(Duration) -> Result<(), PassAborted>,
+    ) -> Result<Option<Vec<QuotaReading>>, PassAborted> {
+        gate.ensure_enabled()?;
+        let Some(status_before) = call(hub, "GetUserStatus")? else {
+            gate.ensure_enabled()?;
+            return Ok(None);
+        };
+        gate.ensure_enabled()?;
+        let Some(who) = agy_identity(&status_before) else {
+            return Ok(None);
+        };
         // The first answer may be the hub's stale cache; asking starts its refresh.
-        agy_call(client, hub, "RetrieveUserQuotaSummary")?;
-        std::thread::sleep(AGY_SETTLE);
-        let summary = agy_call(client, hub, "RetrieveUserQuotaSummary")?;
-        let after = agy_identity(&agy_call(client, hub, "GetUserStatus")?)?;
-        if after.id != who.id {
-            return None;
+        gate.ensure_enabled()?;
+        if call(hub, "RetrieveUserQuotaSummary")?.is_none() {
+            gate.ensure_enabled()?;
+            return Ok(None);
         }
-        let pools = agy_pools(&summary, now_ms())?;
-        Some(
+        gate.ensure_enabled()?;
+        sleep(AGY_SETTLE)?;
+        gate.ensure_enabled()?;
+        let Some(summary) = call(hub, "RetrieveUserQuotaSummary")? else {
+            gate.ensure_enabled()?;
+            return Ok(None);
+        };
+        gate.ensure_enabled()?;
+        let Some(status_after) = call(hub, "GetUserStatus")? else {
+            gate.ensure_enabled()?;
+            return Ok(None);
+        };
+        gate.ensure_enabled()?;
+        let Some(after) = agy_identity(&status_after) else {
+            return Ok(None);
+        };
+        if after.id != who.id {
+            return Ok(None);
+        }
+        let Some(pools) = agy_pools(&summary, now_ms()) else {
+            return Ok(None);
+        };
+        gate.ensure_enabled()?;
+        Ok(Some(
             pools
                 .iter()
                 .map(|(pool, fig)| reading(QuotaProvider::Antigravity, &who, Some(pool), fig.as_ref()))
                 .collect(),
-        )
+        ))
     }
 }
 
@@ -765,9 +1215,15 @@ fn agy_client() -> Option<reqwest::blocking::Client> {
 
 /// The live hubs announced in `dir`, newest first. A file stays behind after its `agy` exits, so
 /// one whose process is gone is skipped, as is one that does not read as a hub.
-fn agy_hubs(dir: &Path, mut alive: impl FnMut(u32) -> bool) -> Vec<Hub> {
+fn agy_hubs(
+    dir: &Path,
+    gate: &QuotaGate,
+    mut alive: impl FnMut(u32) -> bool,
+) -> Result<Vec<Hub>, PassAborted> {
+    gate.ensure_enabled()?;
     let mut found: Vec<(SystemTime, Hub)> = Vec::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        gate.ensure_enabled()?;
         let name = e.file_name();
         if !name.to_str().is_some_and(|n| n.starts_with("hub_") && n.ends_with(".json")) {
             continue;
@@ -775,12 +1231,14 @@ fn agy_hubs(dir: &Path, mut alive: impl FnMut(u32) -> bool) -> Vec<Hub> {
         let Some(hub) = read_json(&e.path(), MAX_SMALL).as_ref().and_then(agy_hub) else {
             continue;
         };
+        gate.ensure_enabled()?;
         if alive(hub.pid) {
             found.push((e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), hub));
         }
     }
+    gate.ensure_enabled()?;
     found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-    found.into_iter().map(|(_, h)| h).collect()
+    Ok(found.into_iter().map(|(_, h)| h).collect())
 }
 
 /// A hub file's process, port and token; `None` unless all three are of the expected form (the
@@ -797,25 +1255,42 @@ fn agy_hub(v: &Value) -> Option<Hub> {
     })
 }
 
-/// One call to a hub; `None` when it fails, is refused, or the answer is too large or not JSON.
-fn agy_call(client: &reqwest::blocking::Client, hub: &Hub, method: &str) -> Option<Value> {
-    let resp = client
+/// One call to a hub; `Ok(None)` when it fails, is refused, or the answer is too large or not JSON.
+fn agy_call(
+    client: &reqwest::blocking::Client,
+    hub: &Hub,
+    method: &str,
+    gate: &QuotaGate,
+) -> Result<Option<Value>, PassAborted> {
+    gate.ensure_enabled()?;
+    let resp = match client
         .post(format!("http://127.0.0.1:{}/{AGY_SERVICE}/{method}", hub.port))
         .header("Content-Type", "application/json")
         .header("X-Codeium-Csrf-Token", &hub.csrf)
         .header("Connect-Protocol-Version", "1")
         .body(AGY_BODY)
         .send()
-        .ok()?;
+    {
+        Ok(r) => r,
+        Err(_) => {
+            gate.ensure_enabled()?;
+            return Ok(None);
+        }
+    };
+    gate.ensure_enabled()?;
     if !resp.status().is_success() {
-        return None;
+        return Ok(None);
     }
     let mut buf = Vec::new();
-    resp.take(MAX_SMALL + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > MAX_SMALL {
-        return None;
+    if resp.take(MAX_SMALL + 1).read_to_end(&mut buf).is_err() {
+        gate.ensure_enabled()?;
+        return Ok(None);
     }
-    serde_json::from_slice(&buf).ok()
+    gate.ensure_enabled()?;
+    if buf.len() as u64 > MAX_SMALL {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice(&buf).ok())
 }
 
 /// Whose account a hub is signed in to. The email is the only id it gives, so it is the key
@@ -899,9 +1374,11 @@ mod tests {
     #[test]
     #[ignore]
     fn quota_probe() {
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
         let mut live = ClaudeLive::default();
-        println!("claude: {:?}", live.read());
-        println!("codex:  {:?}", codex());
+        println!("claude: {:?}", live.read(&gate));
+        println!("codex:  {:?}", codex(&gate));
     }
 
     #[test]
@@ -1041,7 +1518,9 @@ mod tests {
         hub("hub_1004.json", 14, 1004, "bad token\r\nX-Other: 1", 0);
         hub("hub_1005.json", 15, 1005, "bad$token", 0);
         hub("other_1006.json", 16, 1006, "9c9c", 0);
-        let hubs = agy_hubs(&dir, |pid| pid != 11);
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let hubs = agy_hubs(&dir, &gate, |pid| pid != 11).unwrap();
         let ports: Vec<u16> = hubs.iter().map(|h| h.port).collect();
         assert_eq!(ports, [1003, 1002], "live hubs, newest first");
         assert_eq!(hubs[0].csrf, "5e6f-7a8b");
@@ -1074,7 +1553,7 @@ mod tests {
 
         // Unchanged files -> returns the resolved cached identity.
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Resolved(Some("cached-from-quota-thread".to_string()))
         );
 
@@ -1086,12 +1565,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Unverified
         );
         // Remains Unverified on repeated calls until quota resolves the new generation.
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Unverified
         );
 
@@ -1100,7 +1579,7 @@ mod tests {
         let key_new = account_key("claude_code", "acct-from-live-profile");
         record_claude_account_resolution(&cache, stamp_new_creds, Some(key_new.clone()), true);
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Resolved(Some(key_new.clone()))
         );
 
@@ -1108,7 +1587,7 @@ mod tests {
         // back while the verified credential generation is unchanged.
         std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-A"},"x":1}"#).unwrap();
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Resolved(Some(key_new))
         );
 
@@ -1118,7 +1597,7 @@ mod tests {
         let stamp_third = claude_auth_stamp(&config_path, &creds_path);
         record_claude_account_resolution(&cache, stamp_third, Some("stale".to_string()), false);
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Unverified
         );
 
@@ -1128,11 +1607,490 @@ mod tests {
         std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-B-longer"}}"#).unwrap();
         let key_b = account_key("claude_code", "acct-B-longer");
         assert_eq!(
-            resolve_claude_account_state(&cache, &config_path, &creds_path),
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
             ClaudeAccountState::Resolved(Some(key_b))
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_account_accessor_disabled_preserves_verified_and_avoids_guessing() {
+        let dir = std::env::temp_dir().join(format!(
+            "aoc-quota-claude-disabled-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join(".claude.json");
+        let creds_path = dir.join(".credentials.json");
+
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-A"}}"#).unwrap();
+        std::fs::write(&creds_path, r#"{"claudeAiOauth":{"accessToken":"tok-B"}}"#).unwrap();
+
+        let cache = Mutex::new(None);
+
+        // Unknown policy with an unverified credentials file waits for the first snapshot response.
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Unknown),
+            ClaudeAccountState::Unverified
+        );
+
+        // (c) Disabled with an unverified credentials file and stale ~/.claude.json naming A:
+        // must NOT guess A; resolves to unattributed (`Resolved(None)`).
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(None)
+        );
+
+        // (a) Verified cache entry for B matching the current credentials file (path + stat):
+        // Disabled uses B even though ~/.claude.json still names stale A, and preserves the
+        // verified cache entry across Disabled -> Enabled transitions.
+        let stamp_b = claude_auth_stamp(&config_path, &creds_path);
+        let key_b = account_key("claude_code", "acct-B");
+        record_claude_account_resolution(&cache, stamp_b, Some(key_b.clone()), true);
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(Some(key_b.clone()))
+        );
+        // Unrelated ~/.claude.json write still does not override verified B while Disabled.
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-A"},"x":1}"#).unwrap();
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(Some(key_b.clone()))
+        );
+        // Verified cache entry was not discarded by Disabled mode, so Enabled immediately sees B.
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
+            ClaudeAccountState::Resolved(Some(key_b))
+        );
+
+        // (c) Rotating .credentials.json while Disabled invalidates the stat match: must resolve
+        // to unattributed (`Resolved(None)`) rather than falling back to stale ~/.claude.json (A).
+        std::fs::write(&creds_path, r#"{"claudeAiOauth":{"accessToken":"tok-C-rotated"}}"#).unwrap();
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(None)
+        );
+        // Re-enabling quota with the new unverified .credentials.json requires verification again.
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Enabled),
+            ClaudeAccountState::Unverified
+        );
+
+        // (b) No .credentials.json (e.g. Keychain login): Disabled uses ~/.claude.json's account.
+        std::fs::remove_file(&creds_path).unwrap();
+        let key_a = account_key("claude_code", "acct-A");
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(Some(key_a))
+        );
+        // Updates to ~/.claude.json are picked up immediately while disabled with no creds file.
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-local-2-longer"}}"#)
+            .unwrap();
+        let key_local_2 = account_key("claude_code", "acct-local-2-longer");
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(Some(key_local_2))
+        );
+        // Missing oauthAccount resolves to `None` cleanly.
+        std::fs::write(&config_path, r#"{}"#).unwrap();
+        assert_eq!(
+            resolve_claude_account_state(&cache, &config_path, &creds_path, QuotaPolicy::Disabled),
+            ClaudeAccountState::Resolved(None)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quota_gate_blocks_calls_until_enabled_and_clears_when_disabled() {
+        use std::cell::Cell;
+
+        let gate = QuotaGate::new();
+        let mut spawns = 0usize;
+        let calls = Cell::new(0usize);
+        let sample = || {
+            let who = Identity { id: "u1".into(), email: Some("a@b.test".into()), plan: None };
+            vec![reading(QuotaProvider::Codex, &who, None, None)]
+        };
+        let mut collect = || {
+            calls.set(calls.get() + 1);
+            Ok(sample())
+        };
+
+        // Initially Unknown: no calls, empty readings.
+        assert_eq!(gate.policy(), QuotaPolicy::Unknown);
+        assert!(gate.readings().is_empty());
+        assert!(!gate.poll_once(&mut collect));
+        assert_eq!(calls.get(), 0);
+
+        // Disabled by server: worker is never spawned, no calls, empty readings.
+        gate.set_enabled(false, || spawns += 1);
+        assert_eq!(gate.policy(), QuotaPolicy::Disabled);
+        assert_eq!(spawns, 0);
+        assert!(gate.readings().is_empty());
+        assert!(!gate.poll_once(&mut collect));
+        assert_eq!(calls.get(), 0);
+
+        // Enabled by server: worker spawns once and polls populate readings.
+        gate.set_enabled(true, || spawns += 1);
+        assert_eq!(gate.policy(), QuotaPolicy::Enabled);
+        assert_eq!(spawns, 1);
+        assert!(gate.poll_once(&mut collect));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(gate.readings().len(), 1);
+
+        // Repeated enabled responses do not re-spawn the worker.
+        gate.set_enabled(true, || spawns += 1);
+        assert_eq!(spawns, 1);
+
+        // Disabled again: readings clear immediately and polling stops.
+        gate.set_enabled(false, || spawns += 1);
+        assert_eq!(gate.policy(), QuotaPolicy::Disabled);
+        assert!(gate.readings().is_empty());
+        assert!(!gate.poll_once(&mut collect));
+        assert_eq!(calls.get(), 1);
+
+        // Re-enabled: existing worker is reused and polling resumes.
+        gate.set_enabled(true, || spawns += 1);
+        assert_eq!(spawns, 1);
+        assert!(gate.poll_once(&mut collect));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(gate.readings().len(), 1);
+    }
+
+    #[test]
+    fn quota_gate_worker_thread_waits_while_unknown_or_disabled_and_wakes_on_enable() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let gate = Arc::new(QuotaGate::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let g = Arc::clone(&gate);
+        let s = Arc::clone(&stop);
+        let c = Arc::clone(&calls);
+        let handle = std::thread::spawn(move || {
+            g.run_loop(Duration::from_secs(60), &s, move || {
+                c.fetch_add(1, Ordering::SeqCst);
+                let who = Identity { id: "u1".into(), email: None, plan: None };
+                Ok(vec![reading(QuotaProvider::Codex, &who, None, None)])
+            });
+        });
+
+        // Unknown -> zero provider calls.
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(gate.readings().is_empty());
+
+        // Disabled -> still zero provider calls.
+        gate.set_enabled(false, || {});
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(gate.readings().is_empty());
+
+        // Enabled -> wakes immediately without waiting 60s and populates readings.
+        gate.set_enabled(true, || {});
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while gate.readings().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.readings().len(), 1);
+
+        // Disabled again -> readings empty immediately.
+        gate.set_enabled(false, || {});
+        assert!(gate.readings().is_empty());
+
+        // Clean shutdown of test thread.
+        stop.store(true, Ordering::Release);
+        {
+            let (lock, cvar) = &gate.wake;
+            let mut generation = lock.lock().unwrap();
+            *generation = generation.wrapping_add(1);
+            cvar.notify_all();
+        }
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn quota_gate_first_enable_polls_once_and_reenable_wakes_once() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        let gate = Arc::new(QuotaGate::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut handle: Option<std::thread::JoinHandle<()>> = None;
+
+        // First enable spawns the worker via `spawn_worker`. Even if the worker completes its
+        // first poll before `spawn_worker` returns, generation was already bumped before spawn so
+        // the worker must sleep for the full 60s cadence instead of polling a second time.
+        gate.set_enabled(true, || {
+            let g = Arc::clone(&gate);
+            let s = Arc::clone(&stop);
+            let c = Arc::clone(&calls);
+            handle = Some(std::thread::spawn(move || {
+                g.run_loop(Duration::from_secs(60), &s, move || {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    let who = Identity { id: "u1".into(), email: None, plan: None };
+                    Ok(vec![reading(QuotaProvider::Codex, &who, None, None)])
+                });
+            }));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while calls.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "first enable must poll exactly once");
+        assert_eq!(gate.readings().len(), 1);
+
+        // Redundant enabled notifications must not trigger another poll or re-spawn.
+        let mut respawned = false;
+        gate.set_enabled(true, || respawned = true);
+        assert!(!respawned);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Disable, then re-enable: must wake immediately for exactly one more poll.
+        gate.set_enabled(false, || {});
+        assert!(gate.readings().is_empty());
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        gate.set_enabled(true, || respawned = true);
+        assert!(!respawned);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while calls.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "re-enable must wake once");
+        assert_eq!(gate.readings().len(), 1);
+
+        stop.store(true, Ordering::Release);
+        {
+            let (lock, cvar) = &gate.wake;
+            let mut generation = lock.lock().unwrap();
+            *generation = generation.wrapping_add(1);
+            cvar.notify_all();
+        }
+        handle.expect("worker spawned").join().unwrap();
+    }
+
+    #[test]
+    fn claude_aborts_before_usage_and_discards_results_when_disabled_mid_pass() {
+        let dir = std::env::temp_dir().join(format!(
+            "aoc-quota-claude-abort-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join(".claude.json");
+        let creds_path = dir.join(".credentials.json");
+        let future_ms = now_ms() + 3_600_000;
+        std::fs::write(&config_path, r#"{"oauthAccount":{"accountUuid":"acct-A"}}"#).unwrap();
+        std::fs::write(
+            &creds_path,
+            format!(r#"{{"claudeAiOauth":{{"accessToken":"tok-live","expiresAt":{future_ms}}}}}"#),
+        )
+        .unwrap();
+
+        // Case 1: Disabled arrives while `/profile` is in flight -> `/usage` never runs, nothing cached.
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let account_cache = Mutex::new(None);
+        let mut live = ClaudeLive::default();
+        let mut urls = Vec::new();
+        let res = live.read_with(&config_path, &dir, &account_cache, &gate, |_live, url, _tok, _fp| {
+            urls.push(url.to_string());
+            gate.set_enabled(false, || {});
+            Ok(Answer::Body(serde_json::json!({
+                "account": { "uuid": "acct-B", "email": "b@example.test" }
+            })))
+        });
+        assert_eq!(res, Err(PassAborted));
+        assert_eq!(urls, vec![PROFILE_URL]);
+        assert!(live.profile.is_none());
+        assert!(live.last.is_none());
+        assert!(account_cache.lock().unwrap().is_none());
+
+        // Case 2: Disabled arrives while `/usage` is in flight -> nothing stored or reported.
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let account_cache = Mutex::new(None);
+        let mut live = ClaudeLive::default();
+        let mut urls = Vec::new();
+        let res = live.read_with(&config_path, &dir, &account_cache, &gate, |_live, url, _tok, _fp| {
+            urls.push(url.to_string());
+            if url == PROFILE_URL {
+                Ok(Answer::Body(serde_json::json!({
+                    "account": { "uuid": "acct-B", "email": "b@example.test" }
+                })))
+            } else {
+                gate.set_enabled(false, || {});
+                Ok(Answer::Body(serde_json::json!({
+                    "seven_day": { "utilization": 42.0 }
+                })))
+            }
+        });
+        assert_eq!(res, Err(PassAborted));
+        assert_eq!(urls, vec![PROFILE_URL, USAGE_URL]);
+        assert!(live.profile.is_none());
+        assert!(live.last.is_none());
+        assert!(account_cache.lock().unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_aborts_after_settle_sleep_and_skips_subsequent_hub_calls_when_disabled() {
+        let hubs = vec![
+            Hub { pid: 101, port: 41001, csrf: "tok-1".into() },
+            Hub { pid: 102, port: 41002, csrf: "tok-2".into() },
+        ];
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let mut agy = AgyLive;
+        let mut calls = Vec::new();
+        let status = serde_json::json!({"userStatus": {"email": "u@example.test"}});
+        let summary: Value = serde_json::from_str(AGY_SUMMARY).unwrap();
+
+        let res = agy.read_hubs_with(
+            &hubs,
+            &gate,
+            |hub, method| {
+                calls.push((hub.port, method.to_string()));
+                if method == "GetUserStatus" {
+                    Ok(Some(status.clone()))
+                } else {
+                    Ok(Some(summary.clone()))
+                }
+            },
+            |_duration| {
+                // Simulate disable arriving during settle sleep.
+                gate.set_enabled(false, || {});
+                Ok(())
+            },
+        );
+        assert_eq!(res, Err(PassAborted));
+        assert_eq!(
+            calls,
+            vec![
+                (41001, "GetUserStatus".to_string()),
+                (41001, "RetrieveUserQuotaSummary".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn agy_sleep_while_enabled_wakes_immediately_when_disabled() {
+        use std::sync::Arc;
+
+        let gate = Arc::new(QuotaGate::new());
+        gate.set_enabled(true, || {});
+        let g = Arc::clone(&gate);
+        let disabler = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            g.set_enabled(false, || {});
+        });
+        let started = Instant::now();
+        let res = gate.sleep_while_enabled(Duration::from_secs(30));
+        disabler.join().unwrap();
+        assert_eq!(res, Err(PassAborted));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn codex_aborts_between_transcript_steps_when_disabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "aoc-quota-codex-abort-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let day_dir = dir.join("sessions").join("2026").join("12").join("07");
+        std::fs::create_dir_all(&day_dir).unwrap();
+        std::fs::write(dir.join("auth.json"), r#"{"tokens":{"account_id":"acct-1"}}"#).unwrap();
+        std::fs::write(day_dir.join("r1.jsonl"), "{}\n").unwrap();
+        std::fs::write(day_dir.join("r2.jsonl"), "{}\n").unwrap();
+
+        // Case 1: Disabled during `session_meta` of first rollout -> `last_weekly` and 2nd file never run.
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let mut meta_calls = 0usize;
+        let mut weekly_calls = 0usize;
+        let res = codex_with(
+            &dir,
+            &gate,
+            |_p| {
+                meta_calls += 1;
+                gate.set_enabled(false, || {});
+                Some(Session { creator: Some("acct-1".into()), started_ms: Some(1) })
+            },
+            |_p| {
+                weekly_calls += 1;
+                None
+            },
+        );
+        assert_eq!(res, Err(PassAborted));
+        assert_eq!(meta_calls, 1);
+        assert_eq!(weekly_calls, 0);
+
+        // Case 2: Disabled during `last_weekly` of first rollout -> 2nd rollout never scanned, result discarded.
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let mut meta_calls = 0usize;
+        let mut weekly_calls = 0usize;
+        let res = codex_with(
+            &dir,
+            &gate,
+            |_p| {
+                meta_calls += 1;
+                Some(Session { creator: Some("acct-1".into()), started_ms: Some(1) })
+            },
+            |_p| {
+                weekly_calls += 1;
+                gate.set_enabled(false, || {});
+                Some((
+                    Figure { used: 50.0, resets_at: None, at_ms: 1000, source: "transcript" },
+                    Some("pro".into()),
+                ))
+            },
+        );
+        assert_eq!(res, Err(PassAborted));
+        assert_eq!(meta_calls, 1);
+        assert_eq!(weekly_calls, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_once_abandons_pass_without_caching_partial_results_when_disabled() {
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let mut step2_ran = false;
+
+        let ok = gate.poll_once(&mut || {
+            let mut partial = Vec::new();
+            gate.ensure_enabled()?;
+            let who = Identity { id: "u1".into(), email: None, plan: None };
+            partial.push(reading(QuotaProvider::ClaudeCode, &who, None, None));
+            gate.set_enabled(false, || {});
+            gate.ensure_enabled()?;
+            step2_ran = true;
+            Ok(partial)
+        });
+
+        assert!(!ok);
+        assert!(!step2_ran);
+        assert!(gate.readings().is_empty());
+        // Even if re-enabled before the next poll runs, the abandoned partial reading is not in cache.
+        gate.set_enabled(true, || {});
+        assert!(gate.readings().is_empty());
     }
 
     #[test]
@@ -1147,8 +2105,10 @@ mod tests {
     #[test]
     #[ignore]
     fn agy_probe() {
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
         let mut sys = sysinfo::System::new();
-        let hubs = agy_hubs(&agy_dir(&home().unwrap()), |pid| pid_alive(&mut sys, pid));
+        let hubs = agy_hubs(&agy_dir(&home().unwrap()), &gate, |pid| pid_alive(&mut sys, pid)).unwrap();
         println!("live hubs: {}", hubs.len());
         let client = agy_client().unwrap();
         let show = |label: &str, v: &Value| {
@@ -1165,20 +2125,20 @@ mod tests {
             }
         };
         for hub in &hubs {
-            let Some(first) = agy_call(&client, hub, "RetrieveUserQuotaSummary") else {
+            let Ok(Some(first)) = agy_call(&client, hub, "RetrieveUserQuotaSummary", &gate) else {
                 println!("hub pid {}: no answer", hub.pid);
                 continue;
             };
             std::thread::sleep(AGY_SETTLE);
-            let Some(second) = agy_call(&client, hub, "RetrieveUserQuotaSummary") else { continue };
+            let Ok(Some(second)) = agy_call(&client, hub, "RetrieveUserQuotaSummary", &gate) else { continue };
             println!("hub pid {}:", hub.pid);
             show("first ", &first);
             show("second", &second);
-            let status = agy_call(&client, hub, "GetUserStatus");
+            let status = agy_call(&client, hub, "GetUserStatus", &gate).ok().flatten();
             println!("  identity found: {}", status.as_ref().and_then(agy_identity).is_some());
             break;
         }
-        for r in AgyLive::default().read() {
+        for r in AgyLive::default().read(&gate).unwrap_or_default() {
             println!(
                 "reading: pool={:?} plan={:?} used_pct={:?} resets_at={:?} source={}",
                 r.pool, r.plan, r.used_pct, r.resets_at, r.source

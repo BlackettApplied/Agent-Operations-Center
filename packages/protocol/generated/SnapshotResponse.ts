@@ -4,4 +4,9 @@ export type SnapshotResponse = {
 /**
  * RFC3339 UTC server receipt timestamp.
  */
-received_at: string, };
+received_at: string, 
+/**
+ * Whether the server wants observers to collect weekly usage quotas.
+ * Older servers omit this field, which defaults to `true`.
+ */
+quota_enabled: boolean, };

@@ -553,11 +553,19 @@ pub struct SnapshotOutbox {
     pub dropped_total: u64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SnapshotResponse {
     /// RFC3339 UTC server receipt timestamp.
     pub received_at: String,
+    /// Whether the server wants observers to collect weekly usage quotas.
+    /// Older servers omit this field, which defaults to `true`.
+    #[serde(default = "default_true")]
+    pub quota_enabled: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -662,4 +670,28 @@ pub struct EnrollmentStatusResponse {
     pub verification_code: Option<String>,
     pub key_fingerprint: String,
     pub expires_at: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_response_defaults_quota_enabled_to_true_when_omitted() {
+        let older: SnapshotResponse =
+            serde_json::from_str(r#"{"received_at":"2026-12-07T00:00:00Z"}"#).unwrap();
+        assert!(older.quota_enabled);
+
+        let disabled: SnapshotResponse = serde_json::from_str(
+            r#"{"received_at":"2026-12-07T00:00:00Z","quota_enabled":false}"#,
+        )
+        .unwrap();
+        assert!(!disabled.quota_enabled);
+
+        let enabled: SnapshotResponse = serde_json::from_str(
+            r#"{"received_at":"2026-12-07T00:00:00Z","quota_enabled":true}"#,
+        )
+        .unwrap();
+        assert!(enabled.quota_enabled);
+    }
 }

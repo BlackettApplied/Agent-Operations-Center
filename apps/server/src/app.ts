@@ -67,6 +67,7 @@ import {
   recordSnapshotSample,
 } from "./metrics/store";
 import { buildWallSnapshot } from "./wall/builder";
+import { quotaEnabled } from "./quota/config";
 import { cleanReadings, quotaHistory, recordQuotas } from "./quota/store";
 import {
   getAccountsUsage,
@@ -1037,6 +1038,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   // Agent counts to pair with this snapshot's utilization sample (cached, seconds old).
   const agents = await agentCountsFor(reg.machineId);
   const serverNow = new Date();
+  const quotasOn = quotaEnabled();
   await db.transaction(async (tx) => {
     await applySnapshotInTx(
       tx,
@@ -1051,12 +1053,14 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
     } catch (err) {
       console.error("[aoc-server] Recording utilization sample failed:", err);
     }
-    const quotas = cleanReadings(body.quotas, serverNow);
-    if (quotas.length > 0) {
-      try {
-        await tx.transaction((sp) => recordQuotas(sp, reg.machineId, quotas, serverNow));
-      } catch (err) {
-        console.error("[aoc-server] Recording quota readings failed:", err);
+    if (quotasOn) {
+      const quotas = cleanReadings(body.quotas, serverNow);
+      if (quotas.length > 0) {
+        try {
+          await tx.transaction((sp) => recordQuotas(sp, reg.machineId, quotas, serverNow));
+        } catch (err) {
+          console.error("[aoc-server] Recording quota readings failed:", err);
+        }
       }
     }
   });
@@ -1065,6 +1069,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
 
   const response: SnapshotResponse = {
     received_at: serverNow.toISOString(),
+    quota_enabled: quotasOn,
   };
   return c.json(response);
 });

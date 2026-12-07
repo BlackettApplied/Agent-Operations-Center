@@ -18,6 +18,7 @@ import type {
 } from "@aoc/protocol";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
+import { quotaEnabled } from "../quota/config";
 import { loadModelPrices, lookupModelPrice, priceBucketUsd, type PriceTable } from "./pricing";
 
 export const DEFAULT_USAGE_WEEKS = 8;
@@ -562,20 +563,25 @@ export async function getAccountsUsage(
   const nowMs = now.getTime();
   // Two extra weeks of lookback buffer guarantees coverage for any quota-reset alignment offset.
   const lookbackIso = new Date(nowMs - (weeks + 2) * WEEK_MS).toISOString();
+  const quotasOn = quotaEnabled();
 
   const [{ table: prices, fetchedAtMs: pricesFetchedAtMs }, rawQuotas, rawQuotaMins, rawTokens] =
     await Promise.all([
       loadModelPrices(),
-      queryRows(sql`
-        SELECT provider, account, pool, label, plan, resets_at
-        FROM account_quotas
-        WHERE provider IN ('claude_code', 'codex') AND pool = ''
-      `),
-      queryRows(sql`
-        SELECT provider, account, pool, bucket_at, used_pct_max
-        FROM account_quota_minutes
-        WHERE provider IN ('claude_code', 'codex') AND pool = '' AND bucket_at >= ${lookbackIso}::timestamptz
-      `),
+      quotasOn
+        ? queryRows(sql`
+            SELECT provider, account, pool, label, plan, resets_at
+            FROM account_quotas
+            WHERE provider IN ('claude_code', 'codex') AND pool = ''
+          `)
+        : Promise.resolve([] as RawRow[]),
+      quotasOn
+        ? queryRows(sql`
+            SELECT provider, account, pool, bucket_at, used_pct_max
+            FROM account_quota_minutes
+            WHERE provider IN ('claude_code', 'codex') AND pool = '' AND bucket_at >= ${lookbackIso}::timestamptz
+          `)
+        : Promise.resolve([] as RawRow[]),
       queryRows(sql`
         SELECT provider, account, model, speed, bucket_at,
           SUM(uncached_input)::bigint AS uncached_input,

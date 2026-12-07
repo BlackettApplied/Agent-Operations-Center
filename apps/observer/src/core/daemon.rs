@@ -570,9 +570,13 @@ async fn send_snapshot(
         let now = now_rfc3339_utc();
         let _ = meta_set(conn, META_LAST_SEND_AT, &now);
         let _ = meta_set(conn, META_LAST_SNAPSHOT_AT, &now);
-        let received_at = serde_json::from_str::<SnapshotResponse>(&resp_text)
-            .map(|r| r.received_at)
-            .unwrap_or_else(|_| "-".to_string());
+        let (received_at, quota_enabled) = match serde_json::from_str::<SnapshotResponse>(&resp_text) {
+            Ok(r) => {
+                crate::core::quota::set_enabled(r.quota_enabled);
+                (r.received_at, Some(r.quota_enabled))
+            }
+            Err(_) => ("-".to_string(), None),
+        };
         tracing::debug!(
             reconciled_through_seq = snapshot.reconciled_through_seq,
             outbox_depth = snapshot.outbox.depth,
@@ -589,6 +593,7 @@ async fn send_snapshot(
             vram_total_mb = ?host_metrics.vram_total_mb,
             gpu_name = ?host_metrics.gpu_name,
             coverage_count = snapshot.coverage.len(),
+            quota_enabled = ?quota_enabled,
             server_received_at = %received_at,
             "sent telemetry snapshot"
         );

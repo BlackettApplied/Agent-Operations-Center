@@ -11,6 +11,7 @@ import { startMetrics } from "./metrics/store";
 import { startPriceRefresher } from "./usage/pricing";
 import { runConnectivityAndAgingSweep } from "./projection/engine";
 import { createConsultationPusher, ensureRunning as ensurePushNotifier } from "./push/notifier";
+import { quotaEnabled } from "./quota/config";
 import { runtime } from "./state/runtime";
 import { wallBroadcaster } from "./wall/sse";
 
@@ -43,7 +44,7 @@ setInterval(async () => {
 }, 1_000);
 
 console.log(
-  `[aoc-server] listening on http://${hostname}:${port} (audience=${audience}, streamId=${runtime.streamId}, devNoAuth=${isDevNoAuthEnabled()}, dashboard=${existsSync(dashboardIndexPath) ? dashboardDir : "disabled"}, exchange=${exchangeOn ? "on" : "off"})`,
+  `[aoc-server] listening on http://${hostname}:${port} (audience=${audience}, streamId=${runtime.streamId}, devNoAuth=${isDevNoAuthEnabled()}, dashboard=${existsSync(dashboardIndexPath) ? dashboardDir : "disabled"}, exchange=${exchangeOn ? "on" : "off"}, quota=${quotaEnabled() ? "on" : "off"})`,
 );
 
 export default {

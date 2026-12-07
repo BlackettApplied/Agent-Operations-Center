@@ -30,6 +30,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import type { DbTx } from "../projection/engine";
+import { quotaEnabled } from "./config";
 
 /** A machine's account counts as signed in while its snapshots keep reporting it. */
 const SIGNED_IN_MS = 10 * 60_000;
@@ -162,6 +163,7 @@ export async function recordQuotas(
   readings: QuotaReading[],
   serverNow: Date,
 ): Promise<void> {
+  if (!quotaEnabled()) return;
   const now = serverNow.toISOString();
   for (const r of readings) {
     const pool = poolKey(r.pool);
@@ -223,6 +225,7 @@ export async function recordQuotas(
 
 /** Every account (and pool) heard of recently, with the machines signed in to it now. */
 export async function wallQuotas(): Promise<AccountQuota[]> {
+  if (!quotaEnabled()) return [];
   const list = await rows(
     db,
     sql`
@@ -256,6 +259,7 @@ export async function wallQuotas(): Promise<AccountQuota[]> {
 /** Weekly share used over time, per account and pool (the highest reading in each bucket). */
 export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
   const step = METRICS_RANGE_STEP_SEC[range];
+  if (!quotaEnabled()) return { range, stepSec: step, accounts: [] };
   const since = new Date(Date.now() - METRICS_RANGE_MS[range]).toISOString();
   const list = await rows(
     db,
@@ -290,6 +294,7 @@ export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
 }
 
 export async function pruneQuotas(): Promise<void> {
+  if (!quotaEnabled()) return;
   await db.execute(
     sql`DELETE FROM account_quota_minutes WHERE bucket_at < now() - make_interval(days => ${RETENTION_DAYS})`,
   );
