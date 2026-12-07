@@ -29,7 +29,7 @@ pub const EMIT_BUSY_TIMEOUT_MS: u64 = 150;
 /// Strict allowlisted fields stored in `hook_inbox.fields_json`.
 ///
 /// Raw `tool_input`, `tool_response`, `cwd`, and `permission_suggestions` are NEVER kept
-/// here. `prompt` and `last_assistant_message` are kept only as one capped, scrubbed line
+/// here. `prompt` and `last_assistant_message` are kept only as one capped line
 /// (`adapters::context`); `transcript_path` is local-only (the daemon reads the title).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AllowlistedHookFields {
@@ -102,13 +102,13 @@ pub struct AllowlistedHookFields {
     /// Local-only: background task ids a Claude wake-up prompt reports as finished.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finished_task_ids: Vec<String>,
-    /// Latest user prompt as one capped, scrubbed line (`session.context`).
+    /// Latest user prompt as one capped line (`session.context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_preview: Option<String>,
     /// `UserPromptSubmit` whose "prompt" an agent wrote (see `context::is_agent_wake`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_wake: bool,
-    /// First paragraph of the agent's last reply, capped and scrubbed (`session.context`).
+    /// First paragraph of the agent's last reply, capped (`session.context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<String>,
     /// Local-only: the Claude transcript, read by the daemon for the session title.

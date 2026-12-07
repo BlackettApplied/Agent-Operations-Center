@@ -421,7 +421,7 @@ pub enum SignalKind {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct SignalRaisedPayload {
     pub kind: SignalKind,
-    /// <= 240 chars after local redaction.
+    /// <= 240 chars.
     pub message: String,
     pub signal_id: String,
 }

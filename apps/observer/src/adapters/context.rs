@@ -14,8 +14,7 @@
 //! newest bytes are searched first and a message there lets the read jump to the end. Claude
 //! re-writes its title record every few dozen lines, so titles come from the bytes read anyway.
 //!
-//! Text is collapsed to one line, capped, and scrubbed of secret-looking tokens here, on the
-//! machine. Full prompts, replies and transcripts never leave it.
+//! Text is collapsed to one line and capped here, on the machine. Full prompts, replies and transcripts never leave it.
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
@@ -115,10 +114,10 @@ pub fn title_line(title: &str) -> Option<String> {
     one_line(title, TITLE_MAX)
 }
 
-/// Collapse whitespace, scrub secret-looking tokens, cap at `max` chars.
+/// Collapse whitespace and cap at `max` chars. Nothing is redacted: it goes to the owner's
+/// own server.
 fn one_line(text: &str, max: usize) -> Option<String> {
-    let words: Vec<String> = text.split_whitespace().map(scrub).collect();
-    let line = words.join(" ");
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return None;
     }
@@ -132,28 +131,6 @@ fn one_line(text: &str, max: usize) -> Option<String> {
         _ => cut,
     };
     Some(format!("{}…", cut.trim_end()))
-}
-
-/// Replace a token that looks like a credential with `[redacted]`.
-fn scrub(word: &str) -> String {
-    let core = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    let lower = core.to_ascii_lowercase();
-    let prefixed = ["sk-", "sk_", "ghp_", "gho_", "ghs_", "github_pat_", "xox", "akia", "eyj", "glpat-", "npm_"]
-        .iter()
-        .any(|p| lower.starts_with(p) && core.len() >= 16);
-    // `password=hunter2`, `token: abc…`
-    let assignment = ["password=", "passwd=", "secret=", "token=", "apikey=", "api_key="]
-        .iter()
-        .any(|p| word.to_ascii_lowercase().contains(p));
-    let long_random = core.len() >= 32
-        && core.chars().all(|c| c.is_ascii_alphanumeric() || "-_+/=".contains(c))
-        && core.chars().any(|c| c.is_ascii_digit())
-        && core.chars().any(|c| c.is_ascii_alphabetic());
-    if prefixed || assignment || long_random {
-        "[redacted]".to_string()
-    } else {
-        word.to_string()
-    }
 }
 
 fn home() -> Option<PathBuf> {
@@ -1298,10 +1275,10 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_scrubbed() {
-        let p = prompt_preview("use sk-ant-REDACTEDkeyvalue12345 and password=hunter2 for a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6 ok").unwrap();
-        assert_eq!(p, "use [redacted] and [redacted] for [redacted] ok");
-        assert_eq!(prompt_preview("fix the 2026-11-28 build"), Some("fix the 2026-11-28 build".into()));
+    fn text_passes_through_unredacted() {
+        // Long branch names and hashes used to trip a secret heuristic.
+        let p = "committed ee343a345e3 on codex/fix-5358-shoreline-foam-normals-2026";
+        assert_eq!(prompt_preview(p), Some(p.into()));
     }
 
 

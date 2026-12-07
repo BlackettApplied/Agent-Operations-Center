@@ -69,7 +69,7 @@ pub struct SignalArgs {
     /// Optional override for the observer local data directory (also reads `AOC_DATA_DIR`).
     #[arg(long)]
     pub data_dir: Option<PathBuf>,
-    /// Short message describing what needs attention (<= 240 chars after redaction).
+    /// Short message describing what needs attention (<= 240 chars).
     #[arg(trailing_var_arg = true)]
     pub message: Vec<String>,
 }

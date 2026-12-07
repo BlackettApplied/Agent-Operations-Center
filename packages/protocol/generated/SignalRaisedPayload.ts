@@ -3,6 +3,6 @@ import type { SignalKind } from "./SignalKind";
 
 export type SignalRaisedPayload = { kind: SignalKind, 
 /**
- * <= 240 chars after local redaction.
+ * <= 240 chars.
  */
 message: string, signal_id: string, };
