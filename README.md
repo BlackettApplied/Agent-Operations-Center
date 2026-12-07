@@ -1,6 +1,6 @@
 # Agent Operations Center
 
-**One screen for every AI coding agent on every machine you own.**
+**A real-time dashboard for every AI coding agent on every machine you own.**
 
 Running AI agents on more than one machine? Want to be at the keyboard for the decisions that matter, and not babysitting every screen in between? Then Agent Operations Center is for you: reliable alerts and an at-a-glance view of your whole fleet.
 
