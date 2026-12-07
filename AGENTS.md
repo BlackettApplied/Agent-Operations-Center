@@ -39,3 +39,5 @@ CI runs the same commands, and all of them must pass.
 ## Contribute back
 
 If you fix a bug or improve something while running AOC, send it upstream: open a pull request against `dev` on [BlackettApplied/Agent-Operations-Center](https://github.com/BlackettApplied/Agent-Operations-Center). Keep each pull request focused, include tests, and explain why the change is needed. Check the diff for anything personal before you push.
+
+For a bug you can't fix, open an issue saying what happened and what you expected. Include the steps to reproduce, the machine's OS, the agents involved, and `aoc doctor` output. Leave out anything personal.
