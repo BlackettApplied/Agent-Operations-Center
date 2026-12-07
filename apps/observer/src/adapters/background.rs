@@ -41,6 +41,8 @@ const SUBAGENT_EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
 const IDLE_ENTRY_EXPIRY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How far down the process tree to look.
 const MAX_DEPTH: usize = 12;
+/// Processes per orphan (itself first, then descendants) checked for a session id.
+const ORPHAN_ENV_NODES: usize = 8;
 /// Upper bound on processes inspected per session per scan.
 const MAX_NODES: usize = 4000;
 
@@ -1071,28 +1073,57 @@ impl BackgroundScanner {
                     }
                 }
                 if !candidates.is_empty() {
+                    // An MSYS process (Git Bash's sh.exe) keeps its environment to itself:
+                    // Windows shows only a few variables. Its native children (node.exe,
+                    // codex.exe) carry the full environment, so look a little way down too.
+                    let subtrees: Vec<Vec<Pid>> = candidates
+                        .iter()
+                        .map(|&c| {
+                            let mut order = vec![c];
+                            let mut i = 0;
+                            while i < order.len() && order.len() < ORPHAN_ENV_NODES {
+                                if let Some(kids) = children.get(&order[i]) {
+                                    order.extend(kids.iter().take(ORPHAN_ENV_NODES - order.len()));
+                                }
+                                i += 1;
+                            }
+                            order
+                        })
+                        .collect();
+                    let mut refresh: Vec<Pid> = subtrees.iter().flatten().copied().collect();
+                    refresh.sort_unstable();
+                    refresh.dedup();
                     self.sys.refresh_processes_specifics(
-                        ProcessesToUpdate::Some(&candidates),
+                        ProcessesToUpdate::Some(&refresh),
                         false,
                         ProcessRefreshKind::nothing()
                             .with_environ(UpdateKind::Always)
                             .with_cmd(UpdateKind::Always),
                     );
-                    for pid in candidates {
-                        let Some(p) = self.sys.process(pid) else { continue };
-                        let env: Vec<String> =
-                            p.environ().iter().map(|kv| kv.to_string_lossy().into_owned()).collect();
-                        // Nested agents (Claude runs Codex, or the reverse) leave both ids in
-                        // the environment; the inner session, started later, is the owner.
-                        let entry_idx = [
-                            env_session(&env, "CLAUDE_CODE_SESSION_ID")
-                                .and_then(|sid| claude_live.get(sid).copied()),
-                            env_session(&env, "CODEX_THREAD_ID")
-                                .and_then(|sid| codex_live.get(sid).copied()),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .max_by_key(|i| entries[*i].state.root_start.unwrap_or(0));
+                    for (pid, subtree) in candidates.into_iter().zip(subtrees) {
+                        // The orphan's own environment first, then its descendants nearest first.
+                        let entry_idx = subtree.iter().find_map(|q| {
+                            let p = self.sys.process(*q)?;
+                            let env: Vec<String> =
+                                p.environ().iter().map(|kv| kv.to_string_lossy().into_owned()).collect();
+                            // Nested agents (Claude runs Codex, or the reverse) leave both ids
+                            // in the environment; the inner session, started later, owns it.
+                            [
+                                env_session(&env, "CLAUDE_CODE_SESSION_ID")
+                                    .and_then(|sid| claude_live.get(sid).copied()),
+                                env_session(&env, "CODEX_THREAD_ID")
+                                    .and_then(|sid| codex_live.get(sid).copied()),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .max_by_key(|i| entries[*i].state.root_start.unwrap_or(0))
+                        });
+                        tracing::debug!(
+                            orphan = pid.as_u32(),
+                            subtree = subtree.len(),
+                            matched = ?entry_idx.map(|i| entries[i].session_id.as_str()),
+                            "orphan checked"
+                        );
                         if let Some(idx) = entry_idx {
                             matched_orphans.push((idx, pid));
                         }
