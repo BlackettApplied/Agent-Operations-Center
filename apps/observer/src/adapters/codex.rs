@@ -17,7 +17,7 @@
 //! - `Interrupt`         -> `turn.interrupted` (retires turn & permissions with outcome `unknown`)
 
 use aoc_protocol::wire::{
-    EmptyPayload, PermissionCorrelation, PermissionRequestedPayload, SessionEndedPayload,
+    EmptyPayload, TurnStartedPayload, PermissionCorrelation, PermissionRequestedPayload, SessionEndedPayload,
     SessionStartedPayload,
     SubagentPayload, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
 };
@@ -217,7 +217,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             state.open_permissions.clear();
             state_dirty = true;
 
-            emitted.push((WireEvent::TurnStarted(EmptyPayload {}), turn_id));
+            emitted.push((WireEvent::TurnStarted(TurnStartedPayload::default()), turn_id));
         }
 
         "PreToolUse" => {

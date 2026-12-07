@@ -909,6 +909,42 @@ async function main() {
   );
   console.log("[verify-m2] PASS: replay reconciliation #2 (turn, tool, and signal clear-before-raise tombstones)");
 
+  // 8. A turn an agent started (by_agent) leaves the owner's signal up; the owner's next prompt clears it.
+  const wakeSess = { provider: "claude_code", id: `wake-${crypto.randomUUID()}` };
+  const tw = Date.now() - 30_000;
+  const wakeEv = (dt: number, turn_id: string | null, type: string, payload: unknown) => ({
+    v: 1,
+    event_id: crypto.randomUUID(),
+    stream_id: streamId,
+    seq: ++seq,
+    occurred_at: new Date(tw + dt).toISOString(),
+    source: type === "signal.raised" ? sigSrc : hookSrc,
+    session: wakeSess,
+    turn_id,
+    type,
+    payload,
+  });
+  await sendEvents([
+    wakeEv(0, null, "session.started", { project: "wake-test", branch: "main", host_app: "vscode", source: "startup", attended: true }),
+    wakeEv(1_000, "w-1", "turn.started", {}),
+    wakeEv(2_000, "w-1", "signal.raised", { kind: "review", message: "Paused: approve the plan", signal_id: "wsig-1" }),
+    wakeEv(3_000, "w-1", "turn.completed", { excerpt: null }),
+    wakeEv(4_000, "w-2", "turn.started", { by_agent: true }),
+    wakeEv(5_000, "w-2", "turn.completed", { excerpt: null }),
+  ]);
+  const wallW1 = await getWall();
+  assert(
+    wallW1.attention.some((a: any) => a.project === "wake-test" && a.kind === "review"),
+    "a turn an agent started leaves the session's signal up",
+  );
+  await sendEvents([wakeEv(6_000, "w-3", "turn.started", {})]);
+  const wallW2 = await getWall();
+  assert(
+    !wallW2.attention.some((a: any) => a.project === "wake-test" && a.kind === "review"),
+    "the owner's next prompt clears the signal",
+  );
+  console.log("[verify-m2] PASS: agent-started turns keep signals; the owner's prompt clears them");
+
   console.log("\n[verify-m2] ALL CHECKS PASSED!");
 }
 

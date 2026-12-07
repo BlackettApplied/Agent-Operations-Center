@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use aoc_protocol::wire::{
-    EmptyPayload, HostApp, PermissionCorrelation, PermissionRequestedPayload, SessionEndedPayload,
+    TurnStartedPayload, HostApp, PermissionCorrelation, PermissionRequestedPayload, SessionEndedPayload,
     SessionStartedPayload, SubagentPayload, ToolBatchCompletedPayload, ToolCompletedPayload,
     ToolFailedPayload, ToolStartedPayload, TurnCompletedPayload, TurnFailedPayload, WireEvent,
 };
@@ -219,7 +219,8 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             state.open_permissions.clear();
             state_dirty = true;
 
-            emitted.push((WireEvent::TurnStarted(EmptyPayload {}), turn_id));
+            let by_agent = fields.agent_wake.then_some(true);
+            emitted.push((WireEvent::TurnStarted(TurnStartedPayload { by_agent }), turn_id));
         }
 
         "Stop" => {

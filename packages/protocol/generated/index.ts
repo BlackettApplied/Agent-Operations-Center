@@ -81,6 +81,7 @@ export type { ToolFailedPayload } from "./ToolFailedPayload";
 export type { ToolStartedPayload } from "./ToolStartedPayload";
 export type { TurnCompletedPayload } from "./TurnCompletedPayload";
 export type { TurnFailedPayload } from "./TurnFailedPayload";
+export type { TurnStartedPayload } from "./TurnStartedPayload";
 export type { UsageSpeed } from "./UsageSpeed";
 export type { UsageTokensPayload } from "./UsageTokensPayload";
 export type { WallSnapshot } from "./WallSnapshot";

@@ -7,7 +7,7 @@ use aoc_protocol::view::{
     SessionCoverage, SessionRow, SessionState, Ts, WallSnapshot,
 };
 use aoc_protocol::wire::{
-    EmptyPayload, EventBatchRequest, EventEnvelope, EventSource, EventSourceKind, HostApp,
+    TurnStartedPayload, EventBatchRequest, EventEnvelope, EventSource, EventSourceKind, HostApp,
     HostMetrics, ObserverGapPayload, ObserverGapReason, ObserverStartedPayload,
     PermissionCorrelation, PermissionRequestedPayload, ProviderCoverage, SessionRef,
     SessionStartedPayload, SignalClearScope, SignalClearedPayload, SignalKind, SignalRaisedPayload,
@@ -127,7 +127,7 @@ fn build_wire_batch() -> EventBatchRequest {
                 source: claude_source.clone(),
                 session: session.clone(),
                 turn_id: turn_id.clone(),
-                event: WireEvent::TurnStarted(EmptyPayload {}),
+                event: WireEvent::TurnStarted(TurnStartedPayload::default()),
             },
             EventEnvelope {
                 v: WIRE_VERSION,

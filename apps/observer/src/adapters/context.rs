@@ -35,6 +35,15 @@ const LINE_MAX: usize = 1024 * 1024;
 /// this much, and a forward read at least this much, so every read makes progress.
 pub const MIN_SCAN: u64 = LINE_MAX as u64 + 2 * CHUNK;
 
+/// Whether a "prompt" was written by an agent rather than typed by a person: Claude Code wakes
+/// a session with one when a background task finishes (`<task-notification>`), another session
+/// messages it (`<cross-session-message …>`), or a subagent writes to its lead (`<agent-message …>`).
+pub fn is_agent_wake(prompt: &str) -> bool {
+    const AGENT_TAGS: [&str; 3] = ["<task-notification>", "<cross-session-message", "<agent-message"];
+    let t = prompt.trim_start();
+    AGENT_TAGS.iter().any(|tag| t.starts_with(tag))
+}
+
 /// Latest user prompt as one capped line. Claude's wake-up prompts for finished background
 /// tasks (`<task-notification>…`) are not asks and return `None`.
 pub fn prompt_preview(prompt: &str) -> Option<String> {
@@ -743,6 +752,25 @@ fn codex_state_db() -> Option<rusqlite::Connection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_wakes_are_told_from_typed_prompts() {
+        for p in [
+            "<task-notification>\n<task-id>b1</task-id></task-notification>",
+            "<cross-session-message from=\"bridge:session_01\" from-name=\"Mumu\">hi</cross-session-message>",
+            "  <agent-message from=\"ab0c\"> Interim heads-up</agent-message>",
+        ] {
+            assert!(is_agent_wake(p), "{p}");
+        }
+        for p in [
+            "signal me when done",
+            "<pasted>some log</pasted> why does this fail?",
+            "<ide_opened_file>The user opened a file</ide_opened_file> fix it",
+            "",
+        ] {
+            assert!(!is_agent_wake(p), "{p}");
+        }
+    }
 
     #[test]
     fn previews_are_one_capped_line() {

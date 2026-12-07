@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aoc_protocol::wire::{
-    EmptyPayload, ObserverStartedPayload, PermissionCorrelation, PermissionRequestedPayload,
+    TurnStartedPayload, ObserverStartedPayload, PermissionCorrelation, PermissionRequestedPayload,
     SessionRef, SessionStartedPayload, SignalClearScope, SignalClearedPayload, SignalKind,
     SignalRaisedPayload, SubagentPayload, ToolBatchCompletedPayload, ToolCompletedPayload,
     ToolFailedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
@@ -200,7 +200,7 @@ pub async fn boot_fleet(fleet: &Arc<FleetRuntime>) {
                     parent: None,
                 }),
             ),
-            s.hook_event(Some(turn_id.clone()), WireEvent::TurnStarted(EmptyPayload {})),
+            s.hook_event(Some(turn_id.clone()), WireEvent::TurnStarted(TurnStartedPayload::default())),
         ];
         for (agent_id, agent_type) in s.spec.initial_subagents {
             batch.push(s.hook_event(
@@ -497,7 +497,7 @@ async fn run_playtest_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                 let next_turn = s.next_turn().await;
                 s.machine
                     .send_event(
-                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(EmptyPayload {})),
+                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(TurnStartedPayload::default())),
                     )
                     .await;
             }
@@ -532,7 +532,7 @@ async fn run_playtest_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
                 let next_turn = s.next_turn().await;
                 s.machine
                     .send_event(
-                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(EmptyPayload {})),
+                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(TurnStartedPayload::default())),
                     )
                     .await;
             } else {
@@ -617,7 +617,7 @@ async fn run_your_move_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
             let next_turn = s.next_turn().await;
             s.machine
                 .send_event(
-                    s.hook_event(Some(next_turn), WireEvent::TurnStarted(EmptyPayload {})),
+                    s.hook_event(Some(next_turn), WireEvent::TurnStarted(TurnStartedPayload::default())),
                 )
                 .await;
             drop(guard);
@@ -695,7 +695,7 @@ async fn run_disconnect_loop(
                 let next_turn = s.next_turn().await;
                 s.machine
                     .send_event(
-                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(EmptyPayload {})),
+                        s.hook_event(Some(next_turn), WireEvent::TurnStarted(TurnStartedPayload::default())),
                     )
                     .await;
                 if prime_your_move && key == "game-client" {

@@ -74,6 +74,18 @@ pub struct EventEnvelope {
 #[ts(export)]
 pub struct EmptyPayload {}
 
+/// `turn.started`. A turn a person started has no fields; older observers always send `{}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TurnStartedPayload {
+    /// The turn was started by an agent, not a person: a background task's notification, a
+    /// message from another session, or a subagent writing to its lead. Such a turn is not the
+    /// owner's answer, so it leaves the session's open signals up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub by_agent: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", content = "payload")]
 #[ts(export)]
@@ -87,7 +99,7 @@ pub enum WireEvent {
     #[serde(rename = "session.ended")]
     SessionEnded(SessionEndedPayload),
     #[serde(rename = "turn.started")]
-    TurnStarted(EmptyPayload),
+    TurnStarted(TurnStartedPayload),
     #[serde(rename = "turn.completed")]
     TurnCompleted(TurnCompletedPayload),
     #[serde(rename = "turn.failed")]

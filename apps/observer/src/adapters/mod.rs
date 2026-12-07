@@ -222,6 +222,46 @@ mod context_ordering_tests {
         .unwrap();
     }
 
+    /// A turn an agent woke (task notification, another session's message, a subagent's note)
+    /// is marked `by_agent` so the server leaves the owner's signals up; a typed prompt is not.
+    #[test]
+    fn agent_woken_turns_are_marked() {
+        let dir = std::env::temp_dir().join(format!("aoc-agent-wake-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = open_db(dir.join("aoc.db")).unwrap();
+        let fields = |prompt: &str, prompt_id: &str| -> AllowlistedHookFields {
+            let obj = serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "11111111-2222-4333-8444-666666666666",
+                "prompt_id": prompt_id,
+                "prompt": prompt,
+            });
+            let rec = crate::adapters::emit::build_inbox_record(
+                "claude_code",
+                "UserPromptSubmit",
+                obj.as_object().unwrap(),
+                1_795_900_000_000,
+            );
+            serde_json::from_str(&rec.fields_json).unwrap()
+        };
+        let woke = fields("<cross-session-message from=\"bridge:s\">done</cross-session-message>", "t-agent");
+        assert!(woke.agent_wake);
+        assert!(!fields("ship it", "t-x").agent_wake);
+        hook(&conn, "UserPromptSubmit", woke);
+        hook(&conn, "UserPromptSubmit", fields("ship it", "t-owner"));
+        while process_inbox(&conn).unwrap() > 0 {}
+
+        let mut stmt = conn
+            .prepare("SELECT body FROM outbox WHERE type = 'turn.started' ORDER BY seq")
+            .unwrap();
+        let bodies: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(bodies[0].contains("\"by_agent\":true"), "{}", bodies[0]);
+        assert!(!bodies[1].contains("by_agent"), "{}", bodies[1]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn final_reply_context_follows_start_and_end() {
         let dir = std::env::temp_dir().join(format!("aoc-ctx-order-{}", std::process::id()));

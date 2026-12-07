@@ -1489,6 +1489,10 @@ export async function applyEventInTx(
     }
 
     case "turn.started": {
+      // A turn an agent started (a task notification, another session's message, a subagent
+      // writing to its lead) is not the owner's answer: the session's signals stay up until the
+      // owner's own next prompt, `aoc signal --clear`, or the session ending.
+      const byAgent = ev.payload.by_agent === true;
       // Clear tombstones for permissions (unknown), signals (next_turn), and your_move (next_turn)
       await recordTombstone(tx, {
         machineId,
@@ -1500,16 +1504,18 @@ export async function applyEventInTx(
         resolutionOutcome: "unknown",
         serverNow,
       });
-      await recordTombstone(tx, {
-        machineId,
-        dedupeKey: signalSessionTombstoneKey(session.id),
-        streamId: ev.stream_id,
-        seq: ev.seq,
-        resolvedAt: eventTime,
-        resolvedByEventId: ev.event_id,
-        resolutionOutcome: "next_turn",
-        serverNow,
-      });
+      if (!byAgent) {
+        await recordTombstone(tx, {
+          machineId,
+          dedupeKey: signalSessionTombstoneKey(session.id),
+          streamId: ev.stream_id,
+          seq: ev.seq,
+          resolvedAt: eventTime,
+          resolvedByEventId: ev.event_id,
+          resolutionOutcome: "next_turn",
+          serverNow,
+        });
+      }
       await recordTombstone(tx, {
         machineId,
         dedupeKey: yourMoveSessionTombstoneKey(session.id),
@@ -1532,6 +1538,7 @@ export async function applyEventInTx(
         );
       let resolvedAny = false;
       for (const cond of openConds) {
+        if (byAgent && SIGNAL_KIND_SET.has(cond.kind)) continue;
         const outcome = cond.kind === "permission" ? "unknown" : "next_turn";
         const didResolve = await resolveConditionIfNewer(
           tx,

@@ -105,6 +105,9 @@ pub struct AllowlistedHookFields {
     /// Latest user prompt as one capped, scrubbed line (`session.context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_preview: Option<String>,
+    /// `UserPromptSubmit` whose "prompt" an agent wrote (see `context::is_agent_wake`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_wake: bool,
     /// First paragraph of the agent's last reply, capped and scrubbed (`session.context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_message: Option<String>,
@@ -274,6 +277,8 @@ pub fn build_inbox_record(
         Vec::new()
     };
 
+    let agent_wake = event == "UserPromptSubmit"
+        && obj.get("prompt").and_then(Value::as_str).is_some_and(super::context::is_agent_wake);
     let prompt_preview = if event == "UserPromptSubmit" {
         obj.get("prompt").and_then(Value::as_str).and_then(super::context::prompt_preview)
     } else {
@@ -327,6 +332,7 @@ pub fn build_inbox_record(
         background_tasks,
         finished_task_ids,
         prompt_preview,
+        agent_wake,
         last_message,
         transcript_path,
     };
