@@ -1,6 +1,7 @@
 {
   "name": "agent-operations-center",
   "private": true,
+  "license": "Apache-2.0",
   "workspaces": [
     "apps/server",
     "apps/dashboard",

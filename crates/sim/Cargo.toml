@@ -2,6 +2,7 @@
 name = "aoc-sim"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "aoc-sim"

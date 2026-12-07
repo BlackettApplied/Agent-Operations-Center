@@ -38,14 +38,14 @@ ssh <server-host> "cd /tmp/aoc-build && docker build -f deploy/Dockerfile -t aoc
 
 ```bash
 ssh <server-host> "mkdir -p /mnt/user/appdata/aoc/scripts"
-scp deploy/unraid/*.sh <server-host>:/mnt/user/appdata/aoc/scripts/
+scp deploy/server/*.sh <server-host>:/mnt/user/appdata/aoc/scripts/
 ssh <server-host> "chmod +x /mnt/user/appdata/aoc/scripts/*.sh"
 ```
 
-Copy `deploy/unraid/aoc.env.example` to `/mnt/user/appdata/aoc/aoc.env` on the server and fill in your Tailscale IP, audience URL, and optional LAN / HTTPS / Exchange URLs:
+Copy `deploy/server/aoc.env.example` to `/mnt/user/appdata/aoc/aoc.env` on the server and fill in your Tailscale IP, audience URL, and optional LAN / HTTPS / Exchange URLs:
 
 ```bash
-scp deploy/unraid/aoc.env.example <server-host>:/mnt/user/appdata/aoc/aoc.env
+scp deploy/server/aoc.env.example <server-host>:/mnt/user/appdata/aoc/aoc.env
 ssh <server-host> "chmod 600 /mnt/user/appdata/aoc/aoc.env"
 # Edit /mnt/user/appdata/aoc/aoc.env on <server-host> before starting the server
 ```

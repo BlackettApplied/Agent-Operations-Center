@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Starts (or recreates) the AOC server + dashboard container on Unraid.
+# Starts (or recreates) the AOC server + dashboard container on the server.
 # Publishes on the Tailscale IP (AOC_BIND_IP) and optionally on a home LAN IP
 # (AOC_LAN_IP) so devices at home without Tailscale can open the wall.
 # Leave AOC_LAN_IP unset/empty to publish on Tailscale only. Observers always use
 # the Tailscale address (AOC_AUDIENCE); the LAN address is for the wall in a browser.
 # Migrations run automatically on startup.
 
-APPDATA_DIR="${AOC_APPDATA_DIR:-/mnt/user/appdata/aoc}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${AOC_APPDATA_DIR:-}" && "$(basename "$SCRIPT_DIR")" != "scripts" ]]; then
+  echo "[aoc-server] Refusing to derive data directory from '${SCRIPT_DIR}' (expected a 'scripts' directory)." >&2
+  echo "[aoc-server] Copy these scripts to <data dir>/scripts/ or set AOC_APPDATA_DIR." >&2
+  exit 1
+fi
+APPDATA_DIR="${AOC_APPDATA_DIR:-$(dirname "$SCRIPT_DIR")}"
 ENV_FILE="${AOC_ENV_FILE:-${APPDATA_DIR}/aoc.env}"
 if [[ -f "$ENV_FILE" ]]; then
   set -a

@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Starts (or recreates) the PostgreSQL 17 container for AOC on Unraid.
+# Starts (or recreates) the PostgreSQL 17 container for AOC on the server.
 # Postgres is NOT published on any host port; it is reachable only inside aoc-net.
 
-APPDATA_DIR="${AOC_APPDATA_DIR:-/mnt/user/appdata/aoc}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${AOC_APPDATA_DIR:-}" && "$(basename "$SCRIPT_DIR")" != "scripts" ]]; then
+  echo "[aoc-db] Refusing to derive data directory from '${SCRIPT_DIR}' (expected a 'scripts' directory)." >&2
+  echo "[aoc-db] Copy these scripts to <data dir>/scripts/ or set AOC_APPDATA_DIR." >&2
+  exit 1
+fi
+APPDATA_DIR="${AOC_APPDATA_DIR:-$(dirname "$SCRIPT_DIR")}"
 PGDATA_DIR="${APPDATA_DIR}/pgdata"
 SECRETS_DIR="${APPDATA_DIR}/secrets"
 NETWORK_NAME="${AOC_NETWORK:-aoc-net}"
