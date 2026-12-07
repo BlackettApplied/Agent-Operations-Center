@@ -8,7 +8,8 @@
 //!    nearest non-shell ancestor's pid and start time) and the subagents it has open.
 //! 2. Every few seconds (and right after a turn ends) walks each agent process's children
 //!    and counts agent CLIs, background shells (servers and watchers apart), and open
-//!    subagents.
+//!    subagents. Agent CLIs cut off from the tree (on Windows, an MSYS `exec` leaves the new
+//!    process with a dead parent) are found by the session id in their environment.
 //! 3. Sends `session.background` only when the counts change.
 //! 4. Ends a headless session when its recorded process is gone on consecutive scans.
 //!
@@ -981,9 +982,12 @@ impl BackgroundScanner {
         }
         let now_ms = now_epoch_ms();
 
+        // A parent that started after its child is a reused pid, not the real parent.
         let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
         for (pid, p) in self.sys.processes() {
-            if let Some(parent) = p.parent() {
+            let Some(parent) = p.parent() else { continue };
+            let Some(pp) = self.sys.process(parent) else { continue };
+            if !is_orphan(true, observed_start(pp), observed_start(p), parent.as_u32()) {
                 children.entry(parent).or_default().push(*pid);
             }
         }
@@ -1021,6 +1025,97 @@ impl BackgroundScanner {
             }
             roots.push(root);
         }
+
+        // Orphans whose parent link broke (e.g. Windows MSYS `exec` of a shim script, or
+        // Unix reparenting to pid 1) still carry the session id in their environment.
+        let from_roots: HashSet<Pid> = want_cmd.iter().copied().collect();
+        let mut matched_orphans: Vec<(usize, Pid)> = Vec::new();
+        {
+            let mut claude_live: HashMap<&str, usize> = HashMap::new();
+            let mut codex_live: HashMap<&str, usize> = HashMap::new();
+            for (i, e) in entries.iter().enumerate() {
+                if roots[i].is_none() {
+                    continue;
+                }
+                match e.provider.as_str() {
+                    "claude_code" => {
+                        claude_live.insert(e.session_id.as_str(), i);
+                    }
+                    "codex" => {
+                        codex_live.insert(e.session_id.as_str(), i);
+                    }
+                    _ => {}
+                }
+            }
+            if !claude_live.is_empty() || !codex_live.is_empty() {
+                let mut candidates: Vec<Pid> = Vec::new();
+                for (&pid, p) in self.sys.processes() {
+                    if from_roots.contains(&pid) || matches!(p.status(), ProcessStatus::Zombie) {
+                        continue;
+                    }
+                    if !is_orphan_candidate_name(&proc_name(p)) {
+                        continue;
+                    }
+                    let (parent_present, parent_start, parent_pid) = match p.parent() {
+                        Some(ppid) => match self.sys.process(ppid) {
+                            Some(parent) => (true, observed_start(parent), ppid.as_u32()),
+                            None => (false, 0, ppid.as_u32()),
+                        },
+                        None => (false, 0, 0),
+                    };
+                    if is_orphan(parent_present, parent_start, observed_start(p), parent_pid) {
+                        candidates.push(pid);
+                        if candidates.len() >= MAX_NODES {
+                            break;
+                        }
+                    }
+                }
+                if !candidates.is_empty() {
+                    self.sys.refresh_processes_specifics(
+                        ProcessesToUpdate::Some(&candidates),
+                        false,
+                        ProcessRefreshKind::nothing()
+                            .with_environ(UpdateKind::Always)
+                            .with_cmd(UpdateKind::Always),
+                    );
+                    for pid in candidates {
+                        let Some(p) = self.sys.process(pid) else { continue };
+                        let env: Vec<String> =
+                            p.environ().iter().map(|kv| kv.to_string_lossy().into_owned()).collect();
+                        // Nested agents (Claude runs Codex, or the reverse) leave both ids in
+                        // the environment; the inner session, started later, is the owner.
+                        let entry_idx = [
+                            env_session(&env, "CLAUDE_CODE_SESSION_ID")
+                                .and_then(|sid| claude_live.get(sid).copied()),
+                            env_session(&env, "CODEX_THREAD_ID")
+                                .and_then(|sid| codex_live.get(sid).copied()),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .max_by_key(|i| entries[*i].state.root_start.unwrap_or(0));
+                        if let Some(idx) = entry_idx {
+                            matched_orphans.push((idx, pid));
+                        }
+                    }
+                    for &(_, orphan) in &matched_orphans {
+                        let mut stack = vec![(orphan, 0usize)];
+                        let mut seen = HashSet::new();
+                        while let Some((pid, depth)) = stack.pop() {
+                            if depth >= MAX_DEPTH || seen.len() >= MAX_NODES || !seen.insert(pid) {
+                                continue;
+                            }
+                            if let Some(kids) = children.get(&pid) {
+                                for k in kids {
+                                    want_cmd.push(*k);
+                                    stack.push((*k, depth + 1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if !want_cmd.is_empty() {
             want_cmd.sort_unstable();
             want_cmd.dedup();
@@ -1077,18 +1172,42 @@ impl BackgroundScanner {
                 false,
                 ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
             );
-            let var = if claude_root { "CLAUDE_CODE_SESSION_ID=" } else { "CODEX_THREAD_ID=" };
+            let var = if claude_root { "CLAUDE_CODE_SESSION_ID" } else { "CODEX_THREAD_ID" };
             for (kind, start, pid) in &t.found {
                 let sid = self.sys.process(*pid).and_then(|p| {
-                    p.environ().iter().find_map(|kv| {
-                        kv.to_string_lossy().strip_prefix(var).map(|v| v.to_string())
-                    })
+                    let env: Vec<String> =
+                        p.environ().iter().map(|kv| kv.to_string_lossy().into_owned()).collect();
+                    env_session(&env, var).map(str::to_string)
                 });
                 let target = sid
                     .and_then(|sid| sharers.iter().copied().find(|j| entries[*j].session_id == sid))
                     .or(if is_app_server { None } else { owner.get(&r).copied() });
                 if let Some(j) = target {
-                    per_entry.entry(j).or_default().add(kind, *start);
+                    per_entry.entry(j).or_default().add_proc(kind, *start, *pid);
+                }
+            }
+        }
+
+        // Count agent CLIs in matched orphans as background work of their session, merging
+        // with the root walk. Only agents: an orphan carrying the session id may also be an
+        // MCP server, a terminal or another helper that never ends, and plain shells are only
+        // recognised by the Bash-tool marker the orphan has lost. Each process counts once
+        // (pid reuse can nest one orphan under another).
+        let mut counted: HashSet<Pid> =
+            per_entry.values().flat_map(|t| t.found.iter().map(|f| f.2)).collect();
+        for (entry_idx, orphan) in matched_orphans {
+            let Some(p) = self.sys.process(orphan) else { continue };
+            let mut found = Tally::default();
+            if let Some(kind) = agent_kind(p) {
+                found.add_proc(&kind, p.start_time(), orphan);
+            } else {
+                let claude_root = entries[entry_idx].provider == "claude_code";
+                walk(&self.sys, &children, orphan, 0, true, claude_root, &mut found, &mut 0);
+            }
+            let tally = per_entry.entry(entry_idx).or_default();
+            for (kind, start, pid) in found.found {
+                if counted.insert(pid) {
+                    tally.add_proc(&kind, start, pid);
                 }
             }
         }
@@ -1506,6 +1625,32 @@ fn is_bash_tool_shell(p: &Process) -> bool {
 fn is_bash_tool_argv(argv: &[String]) -> bool {
     argv.iter()
         .any(|a| a.contains("shell-snapshots") || a.contains("CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT"))
+}
+
+/// Whether a process is orphaned: parent missing, parent PID reused (started after this
+/// process, when both start times are non-zero), or reparented to pid 1 on Unix.
+fn is_orphan(parent_present: bool, parent_start: u64, own_start: u64, parent_pid: u32) -> bool {
+    !parent_present
+        || (cfg!(unix) && parent_pid == 1)
+        || (parent_start > 0 && own_start > 0 && parent_start > own_start)
+}
+
+fn is_orphan_candidate_name(name: &str) -> bool {
+    SHELLS.contains(&name)
+        || INTERPRETERS.contains(&name)
+        || AGENT_BINS.contains(&name)
+        // Versioned installs are named after the version (`2.1.337`); argv[0] says `claude`.
+        || (name.contains('.')
+            && name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// Value of `var` in `KEY=VALUE` environment entries, ignoring empty values.
+fn env_session<'a>(environ: &'a [String], var: &str) -> Option<&'a str> {
+    environ.iter().find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == var && !v.is_empty()).then_some(v)
+    })
 }
 
 #[cfg(test)]
@@ -1938,6 +2083,60 @@ mod tests {
         ] {
             assert!(!is_long_lived_argv(&v(cmd)), "{cmd}");
         }
+    }
+
+    #[test]
+    fn orphan_detection_handles_missing_reused_unknown_and_init_parents() {
+        // Parent missing from process table.
+        assert!(is_orphan(false, 0, 200, 22240));
+        assert!(is_orphan(false, 0, 0, 0));
+
+        // Normal live parent started before or at the same second as the child.
+        assert!(!is_orphan(true, 100, 200, 42));
+        assert!(!is_orphan(true, 200, 200, 42));
+
+        // Parent PID reused: current holder started after this process.
+        assert!(is_orphan(true, 201, 200, 42));
+
+        // Unknown start time (0) on either side does not trigger PID-reuse detection.
+        assert!(!is_orphan(true, 0, 200, 42));
+        assert!(!is_orphan(true, 200, 0, 42));
+        assert!(!is_orphan(true, 0, 0, 42));
+
+        // Reparented to pid 1 counts as orphaned on Unix only.
+        assert_eq!(is_orphan(true, 1, 200, 1), cfg!(unix));
+        assert_eq!(is_orphan(true, 0, 0, 1), cfg!(unix));
+    }
+
+    #[test]
+    fn orphan_candidate_names_cover_shells_interpreters_and_agents() {
+        for name in ["sh", "bash", "cmd", "powershell", "node", "python3", "codex", "claude", "agy", "2.1.337"] {
+            assert!(is_orphan_candidate_name(name), "{name}");
+        }
+        for name in ["sleep", "cargo", "rg", "launchd", "systemd", "conhost", "1234", "."] {
+            assert!(!is_orphan_candidate_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn env_session_extracts_exact_non_empty_value() {
+        let env: Vec<String> = [
+            "PATH=/usr/bin",
+            "CLAUDE_CODE_SESSION_ID_EXTRA=wrong",
+            "CLAUDE_CODE_SESSION_ID=sess-123",
+            "CODEX_THREAD_ID=thread=456",
+            "EMPTY_VAR=",
+            "MALFORMED",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        assert_eq!(env_session(&env, "CLAUDE_CODE_SESSION_ID"), Some("sess-123"));
+        assert_eq!(env_session(&env, "CODEX_THREAD_ID"), Some("thread=456"));
+        assert_eq!(env_session(&env, "EMPTY_VAR"), None);
+        assert_eq!(env_session(&env, "MALFORMED"), None);
+        assert_eq!(env_session(&env, "MISSING"), None);
     }
 }
 
