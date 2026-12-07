@@ -143,7 +143,7 @@
       "title": "Turn finished",
       "detail": null,
       "toolName": null,
-      "sessionId": "s-game-client",
+      "sessionId": "s-game",
       "project": "Game client",
       "provider": "claude_code",
       "branch": "ui-refresh",
@@ -582,7 +582,7 @@
       "lastMessageAt": null
     },
     {
-      "sessionId": "s-game-client",
+      "sessionId": "s-game",
       "provider": "claude_code",
       "project": "Game client",
       "branch": "ui-refresh",

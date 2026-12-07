@@ -1,5 +1,4 @@
-//! Codex native hook inbox normalization and local correlation (`plans/protocol-v0.md` §3, §10;
-//! `spikes/hooks/codex-findings.md`).
+//! Codex native hook inbox normalization and local correlation (`plans/protocol-v0.md` §3, §10).
 //!
 //! Normalizes the 9 Codex native hooks:
 //! - `SessionStart`      -> `session.started` (with `host_app` cli/vscode/desktop and `attended`)

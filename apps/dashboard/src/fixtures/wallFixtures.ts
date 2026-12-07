@@ -109,7 +109,7 @@ function makeTraces() {
     shader: trace(0.7, 5),
     metal: trace(0.9),
     aoc: trace(0.75),
-    game-client: trace(0.6),
+    gameClient: trace(0.6),
     terrain: trace(0.5, 8),
   };
 }
@@ -529,7 +529,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       lastMessageAt: ago(112 * 60),
     },
     {
-      sessionId: "s-game-client",
+      sessionId: "s-game",
       provider: "claude_code",
       project: "Game client",
       branch: "ui-refresh",
@@ -544,7 +544,7 @@ function baseSessions(ago: (s: number) => number): SessionRow[] {
       evidence: [ev("last_agent_event", "Last agent event", ago(1))],
       subagentsActive: 0,
       facts: [],
-      activity: tr.game-client,
+      activity: tr.gameClient,
       coverage: "full",
       activityLabel: null,
       attended: true,
@@ -641,7 +641,7 @@ function buildAttention(now: number): WallSnapshot {
   patch("s-foliage", { state: "needs_you", stateSince: ago(2 * 60 + 9) });
   patch("s-metal", { state: "needs_you", stateSince: ago(48) });
   patch("s-water", { state: "your_move", stateSince: ago(14 * 60 + 20) });
-  patch("s-game-client", { state: "your_move", stateSince: ago(3 * 60 + 31) });
+  patch("s-game", { state: "your_move", stateSince: ago(3 * 60 + 31) });
 
   // Server-ordered attention[]: note s-foliage has TWO open items (c-perm-1 + c-sig-foliage-2).
   // The dashboard renders ONE row per session using the first item (alsoOpen: 1), while the
@@ -745,7 +745,7 @@ function buildAttention(now: number): WallSnapshot {
       title: "Turn finished",
       detail: null,
       toolName: null,
-      sessionId: "s-game-client",
+      sessionId: "s-game",
       project: "Game client",
       provider: "claude_code",
       branch: "ui-refresh",
@@ -985,7 +985,7 @@ function buildOverflow(now: number): WallSnapshot {
     if (s) Object.assign(s, p);
   };
   patch("s-water", { state: "needs_you", stateSince: ago(6 * 60 + 15) });
-  patch("s-game-client", { state: "needs_you", stateSince: ago(4 * 60 + 5) });
+  patch("s-game", { state: "needs_you", stateSince: ago(4 * 60 + 5) });
 
   const extraNeedsYou: AttentionItem[] = [
     {
@@ -1017,7 +1017,7 @@ function buildOverflow(now: number): WallSnapshot {
       title: "Review requested",
       detail: "Confirm shader cache eviction strategy before migrating",
       toolName: null,
-      sessionId: "s-game-client",
+      sessionId: "s-game",
       project: "Game client",
       provider: "claude_code",
       branch: "ui-refresh",
@@ -1761,7 +1761,7 @@ function buildBusy(now: number): WallSnapshot {
   const ago = (s: number) => now - s * 1000;
   const calm = buildCalm(now);
   const tr = makeTraces();
-  const traces = [tr.foliage, tr.water, tr.metal, tr.aoc, tr.game-client];
+  const traces = [tr.foliage, tr.water, tr.metal, tr.aoc, tr.gameClient];
 
   type Extra = {
     id: string;
@@ -2079,7 +2079,7 @@ export function fixtureConsultations(now: number, stale = false): ConsultationIt
       recommendationReason: null,
       requestTitle: "Compare texture compression settings",
       requestStatus: "waiting",
-      origin: "build1 / game-client-tools",
+      origin: "build1 / game-tools",
       candidates: [],
       revision: 2,
       expiresAt: now + 48_000,
@@ -2210,7 +2210,7 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f8a4c2d1",
       status: "pending",
-      claimedHostname: "WORKSTATION",
+      claimedHostname: "workstation-win-01",
       os: "windows",
       osVersion: "Windows 10 Pro 22H2",
       arch: "x86_64",
@@ -2238,7 +2238,7 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f7120e44",
       status: "approved",
-      claimedHostname: "BUILDBOX",
+      claimedHostname: "buildbox-win-02",
       os: "windows",
       osVersion: "Windows 11 24H2",
       arch: "x86_64",

@@ -465,9 +465,9 @@ async fn send_event_batch(
     classify_http_failure(status.as_u16(), &resp_text)
 }
 
-/// Frozen C/D seam (`plans/milestones/M2.md`):
-/// - Production builds call Lane D's `adapters::provider_coverage(data_dir)` directly.
-/// - Pre-merge Lane C builds (`--features adapter-test-double`) use a minimal local fallback.
+/// Collect per-provider hook coverage:
+/// - Production builds call `adapters::provider_coverage(data_dir)` directly.
+/// - Test-double builds (`--features adapter-test-double`) use a minimal local fallback.
 #[cfg(not(feature = "adapter-test-double"))]
 fn collect_provider_coverage(
     _conn: &Connection,

@@ -31,8 +31,7 @@ use crate::outbox::schema::{META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX}
 
 const INBOX_BATCH_LIMIT: usize = 128;
 
-/// Frozen C/D seam (`plans/milestones/M2.md`): compute per-provider hook coverage for
-/// periodic `TelemetrySnapshot.coverage[]`.
+/// Compute per-provider hook coverage for periodic `TelemetrySnapshot.coverage[]`.
 ///
 /// Strictly read-only: checks Claude Code (`~/.claude/settings.json`) and Codex
 /// (`$CODEX_HOME/hooks.json` / `~/.codex/hooks.json`) against `data_dir` (so hooks

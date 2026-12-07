@@ -1089,11 +1089,11 @@ mod tests {
     fn the_newest_title_record_is_taken() {
         let t = Tmp::new("title");
         t.append("{\"type\":\"ai-title\",\"aiTitle\":\"Crash report triage\",\"sessionId\":\"s1\"}\n");
-        t.append("{\"type\":\"custom-title\",\"customTitle\":\"game crash tickets\",\"sessionId\":\"s1\"}\n");
+        t.append("{\"type\":\"custom-title\",\"customTitle\":\"Client crash tickets\",\"sessionId\":\"s1\"}\n");
         t.append(&claude_msg("s1", "2026-11-29T10:00:00.000Z", "Filing the tickets now."));
         let mut c = ReadCursor::default();
         let f = read(&t, &mut c);
-        assert_eq!(f.custom_title.as_deref(), Some("game crash tickets"));
+        assert_eq!(f.custom_title.as_deref(), Some("Client crash tickets"));
         // Also reported; the caller keeps the rename over it.
         assert_eq!(f.ai_title.as_deref(), Some("Crash report triage"));
     }

@@ -527,7 +527,7 @@ Mac Client      ONLINE    CPU 86%    RAM 24/32 GB
   ...
 
 Linux Dev       ONLINE    CPU 2%     RAM 12/64 GB
-  Claude Code · Telemetry service                   POSSIBLE STALL
+  Claude Code · Telemetry service                POSSIBLE STALL
     Active turn; no agent or associated process activity for 12m.
   ...
 ```

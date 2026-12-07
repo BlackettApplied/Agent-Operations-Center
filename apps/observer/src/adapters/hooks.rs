@@ -43,7 +43,7 @@ pub const CLAUDE_HOOK_EVENTS: &[&str] = &[
     "SubagentStop",
 ];
 
-/// All 9 Codex native hook events (`spikes/hooks/codex-findings.md`).
+/// All 9 Codex native hook events.
 pub const CODEX_HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",

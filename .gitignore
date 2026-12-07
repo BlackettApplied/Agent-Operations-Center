@@ -2,7 +2,6 @@ target/
 node_modules/
 dist/
 .DS_Store
-spikes/hooks/logs
 *.log
 .env
 .env.local
@@ -13,3 +12,4 @@ apps/dashboard/.screens/
 .codex-reviews/
 .playwright-cli/
 crates/protocol/bindings/
+.claude/

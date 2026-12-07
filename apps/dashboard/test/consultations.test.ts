@@ -151,9 +151,9 @@ describe("card text", () => {
   });
 
   test("candidate observations", () => {
-    const [build1, w2702] = fixtureConsultations(NOW)[0]!.candidates;
+    const [build1, workstation] = fixtureConsultations(NOW)[0]!.candidates;
     expect(candidateSummary(build1!)).toBe("current revision · CPU 85% · 3 active sessions · busy");
-    expect(candidateSummary(w2702!)).toBe("14 commits behind · CPU 4% · 0 active sessions · idle");
+    expect(candidateSummary(workstation!)).toBe("14 commits behind · CPU 4% · 0 active sessions · idle");
     expect(
       candidateSummary({ label: "x", optionKey: null, freshness: null, behindBy: null, revision: null, cpuPct: null, sessionCount: null, activity: null }),
     ).toBe("no observation");

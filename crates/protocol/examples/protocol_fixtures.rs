@@ -688,7 +688,7 @@ fn build_wall_attention() -> WallSnapshot {
             last_message_at: None,
         },
         SessionRow {
-            session_id: "s-game-client".to_string(),
+            session_id: "s-game".to_string(),
             provider: Provider::ClaudeCode,
             project: "Game client".to_string(),
             branch: Some("ui-refresh".to_string()),
@@ -872,7 +872,7 @@ fn build_wall_attention() -> WallSnapshot {
             title: "Turn finished".to_string(),
             detail: None,
             tool_name: None,
-            session_id: "s-game-client".to_string(),
+            session_id: "s-game".to_string(),
             project: "Game client".to_string(),
             provider: Provider::ClaudeCode,
             branch: Some("ui-refresh".to_string()),

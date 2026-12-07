@@ -232,10 +232,10 @@ pub fn fleet_sessions() -> Vec<SessionSpec> {
             initial_subagents: &[("sub-aoc-1", "Explore"), ("sub-aoc-2", "Plan")],
         },
         SessionSpec {
-            key: "game-client",
+            key: "game",
             machine_name: "air",
             provider: Provider::ClaudeCode,
-            provider_session_id: "sim-claude-game-client",
+            provider_session_id: "sim-claude-game",
             project: "Game client",
             branch: "ui-refresh",
             host_app: HostApp::Cli,

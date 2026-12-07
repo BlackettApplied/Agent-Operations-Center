@@ -362,11 +362,11 @@ async function main() {
 
   const goodPatch = await req("PATCH", `/api/v1/admin/machines/${machineId}`, {
     cookie,
-    body: JSON.stringify({ name: "desk2702", rustdeskId: "100200301" }),
+    body: JSON.stringify({ name: "workstation-renamed", rustdeskId: "100200301" }),
   });
   assert(
     goodPatch.status === 200 &&
-      goodPatch.json.name === "desk2702" &&
+      goodPatch.json.name === "workstation-renamed" &&
       goodPatch.json.rustdeskId === "100200301",
     "machine PATCH succeeded",
   );

@@ -561,11 +561,11 @@ async fn run_your_move_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
     loop {
         cycle += 1;
         println!(
-            "{} SCEN   [your-move #{cycle}] completing turns on water, terrain, game-client",
+            "{} SCEN   [your-move #{cycle}] completing turns on water, terrain, game",
             now_rfc3339_utc()
         );
 
-        let targets = ["water", "terrain", "game-client"];
+        let targets = ["water", "terrain", "game"];
         let target_sessions: Vec<Arc<SessionRuntime>> = targets
             .iter()
             .filter_map(|key| fleet.session(key))
@@ -647,17 +647,17 @@ async fn run_disconnect_loop(
         return;
     };
 
-    let game_session = fleet.session("game-client");
+    let game_session = fleet.session("game");
     let mut game_guard = None;
 
     if prime_your_move {
         sleep(fleet.scaled(3.0)).await;
-        if let Some(ref game-client) = game_session {
-            game_guard = Some(game-client.lock_activity().await);
-            let turn_id = game-client.current_turn().await;
-            game-client
+        if let Some(ref game) = game_session {
+            game_guard = Some(game.lock_activity().await);
+            let turn_id = game.current_turn().await;
+            game
                 .machine
-                .send_event(game-client.hook_event(
+                .send_event(game.hook_event(
                     Some(turn_id),
                     WireEvent::TurnCompleted(TurnCompletedPayload { excerpt: None }),
                 ))
@@ -690,7 +690,7 @@ async fn run_disconnect_loop(
         air.send_snapshot().await;
 
         // Emit fresh activity on air's sessions upon reconnect
-        for key in ["game-client", "terrain"] {
+        for key in ["game", "terrain"] {
             if let Some(s) = fleet.session(key) {
                 let next_turn = s.next_turn().await;
                 s.machine
@@ -698,7 +698,7 @@ async fn run_disconnect_loop(
                         s.hook_event(Some(next_turn), WireEvent::TurnStarted(TurnStartedPayload::default())),
                     )
                     .await;
-                if prime_your_move && key == "game-client" {
+                if prime_your_move && key == "game" {
                     drop(game_guard.take());
                 }
             }
@@ -707,12 +707,12 @@ async fn run_disconnect_loop(
         sleep(fleet.scaled(recovery_s)).await;
 
         if prime_your_move {
-            if let Some(ref game-client) = game_session {
-                let _ = game_guard.replace(game-client.lock_activity().await);
-                let turn_id = game-client.current_turn().await;
-                game-client
+            if let Some(ref game) = game_session {
+                let _ = game_guard.replace(game.lock_activity().await);
+                let turn_id = game.current_turn().await;
+                game
                     .machine
-                    .send_event(game-client.hook_event(
+                    .send_event(game.hook_event(
                         Some(turn_id),
                         WireEvent::TurnCompleted(TurnCompletedPayload { excerpt: None }),
                     ))

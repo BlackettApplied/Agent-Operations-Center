@@ -124,7 +124,7 @@ Sent for every approved machine. The wall draws machines only when one is missin
 | `os` | `"windows" \| "macos" \| "linux"` | `"windows"` | M0 | |
 | `connectivity` | `"online" \| "stale" \| "unreachable"` | `"unreachable"` | M0 | M0 can ship `online`/`stale` only. |
 | `lastHeartbeatAt` | `Ts` | 3m 12s ago | M0 | |
-| `rustdeskId` | `string \| null` | `"100200301"` | M2 | Digits only, validated server-side. Drives Connect (`rustdesk://<id>`, exact form pending the link spike) and the copy-ID fallback. `null` hides both. aoc-sim should seed it so the M0 wall shows the button. |
+| `rustdeskId` | `string \| null` | `"100200301"` | M2 | Digits only, validated server-side. Drives Connect (`rustdesk://<id>`) and the copy-ID fallback. `null` hides both. aoc-sim should seed it so the M0 wall shows the button. |
 
 Not on the wall in v0: CPU, RAM, disk, observer version, hostname. They belong to machine detail (M2/M3). If "abnormal resource" ever needs to surface here, add it as a `Fact` on the machine instead of raw numbers.
 

@@ -1,7 +1,6 @@
 # Protocol v0: spine freeze
 
-**Status: FROZEN v0 (additive changes OK; renames and removals go through the lead)** · 2026-11-27  
-Sources: [plan](implementation-plan.md) §2 and §4 · [Claude findings](../spikes/hooks/claude-findings.md) · [Codex findings](../spikes/hooks/codex-findings.md)
+**Status: FROZEN v0 (additive changes OK; renames and removals go through the lead)** · 2026-11-27
 
 "Frozen" means the lanes build against this. Additive changes are fine; renames or removals go through the lead.
 

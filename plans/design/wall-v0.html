@@ -317,7 +317,7 @@ const trace = (busy, quietFrom = 30) => Array.from({length: 30}, (_, i) => i >= 
 
 const MACHINES = [
   { machineId: 'm-desk', name: 'workstation', os: 'windows', connectivity: 'online', lastHeartbeatAt: ago(2), rustdeskId: '100200301' },
-  { machineId: 'm-rip',  name: 'buildbox',      os: 'windows', connectivity: 'online', lastHeartbeatAt: ago(4), rustdeskId: '100200302' },
+  { machineId: 'm-rip',  name: 'buildbox',    os: 'windows', connectivity: 'online', lastHeartbeatAt: ago(4), rustdeskId: '100200302' },
   { machineId: 'm-mbp',  name: 'MacBook Pro', os: 'macos',   connectivity: 'online', lastHeartbeatAt: ago(1), rustdeskId: '100200303' },
   { machineId: 'm-mini', name: 'mini',        os: 'macos',   connectivity: 'online', lastHeartbeatAt: ago(3), rustdeskId: '100200304' },
   { machineId: 'm-air',  name: 'air',         os: 'macos',   connectivity: 'online', lastHeartbeatAt: ago(2), rustdeskId: '100200305' },
@@ -347,7 +347,7 @@ const baseSessions = () => [
   S('s-aoc', 'claude_code', 'Agent Operations Center', 'm0-wall', 'm-mbp',
     { turnStartedAt: ago(9 * 60), lastEventAt: ago(6), subagentsActive: 2, activity: trace(.75),
       evidence: [{ code: 'last_agent_event', text: 'Last agent event', at: ago(6) }, { code: 'subagents_active', text: '2 subagents active' }] }),
-  S('s-game-client', 'claude_code', 'Game client', 'ui-refresh', 'm-air',
+  S('s-game', 'claude_code', 'Game client', 'ui-refresh', 'm-air',
     { turnStartedAt: ago(3 * 60), lastEventAt: ago(1), activity: trace(.6),
       evidence: [{ code: 'last_agent_event', text: 'Last agent event', at: ago(1) }] }),
   S('s-terrain', 'codex', 'Terrain tools', 'lod-stitching', 'm-air',
@@ -375,7 +375,7 @@ function snapAttention() {
   set('s-metal',   { state: 'needs_you' });
   set('s-water',   { state: 'your_move' });
   set('s-terrain', { state: 'your_move' });
-  set('s-game-client',  { state: 'your_move' });
+  set('s-game',    { state: 'your_move' });
   const attention = [
     { id: 'c-perm-1', tier: 'needs_you', kind: 'permission', title: 'Approve Bash', toolName: 'Bash',
       sessionId: 's-foliage', project: 'Foliage engine', provider: 'claude_code', branch: 'feat/instance-culling', machineId: 'm-desk',
@@ -394,7 +394,7 @@ function snapAttention() {
       since: ago(8 * 60 + 2), confidence: 'confirmed', sourceLabel: 'turn-end hook', status: 'open', freshness: 'live',
       evidence: [{ code: 'turn_ran', text: 'turn ran 15m' }] },
     { id: 'c-turn-3', tier: 'your_move', kind: 'turn_done', title: 'Turn finished',
-      sessionId: 's-game-client', project: 'Game client', provider: 'claude_code', branch: 'ui-refresh', machineId: 'm-air',
+      sessionId: 's-game', project: 'Game client', provider: 'claude_code', branch: 'ui-refresh', machineId: 'm-air',
       since: ago(3 * 60 + 31), confidence: 'confirmed', sourceLabel: 'turn-end hook', status: 'open', freshness: 'live',
       evidence: [{ code: 'turn_ran', text: 'turn ran 6m' }, { code: 'subagents_active', text: 'no subagents left running' }] },
   ];

@@ -2,25 +2,44 @@
 set -euo pipefail
 
 # Starts (or recreates) the AOC server + dashboard container on Unraid.
-# Publishes on the Tailscale IP (<tailscale-ip>:3001) and on the home LAN IP
-# (<lan-ip>:3001) so devices at home without Tailscale can open the wall.
-# Set AOC_LAN_IP= (empty) to publish on Tailscale only. Observers always use the
-# Tailscale address (AOC_AUDIENCE); the LAN address is for the wall in a browser.
+# Publishes on the Tailscale IP (AOC_BIND_IP) and optionally on a home LAN IP
+# (AOC_LAN_IP) so devices at home without Tailscale can open the wall.
+# Leave AOC_LAN_IP unset/empty to publish on Tailscale only. Observers always use
+# the Tailscale address (AOC_AUDIENCE); the LAN address is for the wall in a browser.
 # Migrations run automatically on startup.
 
 APPDATA_DIR="${AOC_APPDATA_DIR:-/mnt/user/appdata/aoc}"
+ENV_FILE="${AOC_ENV_FILE:-${APPDATA_DIR}/aoc.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck source=/dev/null
+  source "$ENV_FILE"
+  set +a
+fi
+
 SECRETS_DIR="${APPDATA_DIR}/secrets"
 NETWORK_NAME="${AOC_NETWORK:-aoc-net}"
 CONTAINER_NAME="${AOC_SERVER_CONTAINER:-aoc-server}"
 DB_HOST="${AOC_DB_CONTAINER:-aoc-postgres}"
 IMAGE="${AOC_IMAGE:-aoc-server:latest}"
-BIND_IP="${AOC_BIND_IP:-<tailscale-ip>}"
+BIND_IP="${AOC_BIND_IP:-}"
 PORT="${AOC_PORT:-3001}"
-LAN_IP="${AOC_LAN_IP-<lan-ip>}"
-AUDIENCE="${AOC_AUDIENCE:-http://<tailscale-ip>:3001}"
-# The wall's HTTPS address. Web push sends it as the VAPID contact; Apple rejects pushes
-# whose contact is not a real https: or mailto: address.
-PUBLIC_URL="${AOC_PUBLIC_URL:-https://<host>.<tailnet>.ts.net:3443}"
+LAN_IP="${AOC_LAN_IP:-}"
+AUDIENCE="${AOC_AUDIENCE:-}"
+# Optional HTTPS address for the wall. Web Push sends it as the VAPID contact;
+# Apple rejects pushes whose contact is not a real https: or mailto: address.
+PUBLIC_URL="${AOC_PUBLIC_URL:-}"
+EXCHANGE_URL="${AOC_EXCHANGE_URL:-}"
+
+if [[ -z "${BIND_IP}" ]]; then
+  echo "[aoc-server] Missing required AOC_BIND_IP. Set it in ${ENV_FILE} (see aoc.env.example) or in the environment." >&2
+  exit 1
+fi
+
+if [[ -z "${AUDIENCE}" ]]; then
+  echo "[aoc-server] Missing required AOC_AUDIENCE. Set it in ${ENV_FILE} (see aoc.env.example) or in the environment." >&2
+  exit 1
+fi
 
 if [[ ! -f "${SECRETS_DIR}/db_password" ]]; then
   echo "[aoc-server] Missing ${SECRETS_DIR}/db_password. Run setup.sh first." >&2
@@ -33,6 +52,11 @@ if [[ ! -f "${SECRETS_DIR}/owner_password" ]]; then
   exit 1
 fi
 
+if [[ -f "${SECRETS_DIR}/exchange_consult_token" && -z "${EXCHANGE_URL}" ]]; then
+  echo "[aoc-server] ${SECRETS_DIR}/exchange_consult_token exists, so AOC_EXCHANGE_URL is required. Set it in ${ENV_FILE} (see aoc.env.example) or in the environment." >&2
+  exit 1
+fi
+
 if ! docker network inspect "${NETWORK_NAME}" >/dev/null 2>&1; then
   echo "[aoc-server] Network ${NETWORK_NAME} missing. Run setup.sh first." >&2
   exit 1
@@ -41,15 +65,16 @@ fi
 case "${CONTAINER_NAME}" in aoc-*) ;; *) echo "[aoc-server] refusing to manage container '${CONTAINER_NAME}': AOC only touches names starting with aoc-" >&2; exit 1 ;; esac
 docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
 
-# M6.5 Backplane Exchange integration (owner go, 2026-12-03). Each part is on only when its
+# Optional Backplane Exchange integration. Each part is enabled only when its
 # secret exists in ${SECRETS_DIR} (mounted at /run/secrets):
 #   exchange_consult_token: consultations on (minted by Backplane's
 #                           `admin device create-consult-credential`)
 #   service_token:          GET /api/v1/observations for Backplane's router
 #                           (at least 32 chars; Backplane's [aoc] service_token_file holds the same value)
-# See plans/milestones/M6.5-exchange-consult-report.md.
-EXCHANGE_URL="${AOC_EXCHANGE_URL:-http://<tailscale-ip>:8765}"
 EXTRA_ENV=()
+if [[ -n "${PUBLIC_URL}" ]]; then
+  EXTRA_ENV+=(-e AOC_PUBLIC_URL="${PUBLIC_URL}")
+fi
 if [[ -f "${SECRETS_DIR}/exchange_consult_token" ]]; then
   EXTRA_ENV+=(-e AOC_EXCHANGE_URL="${EXCHANGE_URL}" -e AOC_EXCHANGE_CONSULT_TOKEN_FILE=/run/secrets/exchange_consult_token)
 fi
@@ -72,7 +97,6 @@ docker run -d \
   -e HOST=0.0.0.0 \
   -e PORT=3001 \
   -e AOC_AUDIENCE="${AUDIENCE}" \
-  -e AOC_PUBLIC_URL="${PUBLIC_URL}" \
   -e PGHOST="${DB_HOST}" \
   -e PGPORT=5432 \
   -e PGUSER=aoc \
@@ -83,7 +107,7 @@ docker run -d \
   "${IMAGE}"
 
 echo "[aoc-server] Waiting for health check at http://${BIND_IP}:${PORT}/api/v1/health..."
-for i in $(seq 1 30); do
+for _ in $(seq 1 30); do
   if curl -fsS "http://${BIND_IP}:${PORT}/api/v1/health" >/dev/null 2>&1; then
     echo "[aoc-server] Healthy! Wall available at ${AUDIENCE}"
     exit 0
