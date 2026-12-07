@@ -33,6 +33,19 @@ export const FINISHED_LINGER_MS = Number(
 export const MACHINE_SIGNAL_TTL_MS = Number(
   process.env.AOC_MACHINE_SIGNAL_TTL_MS ?? 8 * 60 * 60 * 1000,
 );
+/**
+ * Backstop for headless runs whose process died without a Stop and that the observer cannot
+ * check (no recorded pid): silent this long while its machine is online, the run is gone.
+ */
+export const HEADLESS_SILENT_END_MS = Number(
+  process.env.AOC_HEADLESS_SILENT_END_MS ?? 6 * 60 * 60 * 1000,
+);
+/** A machine just back from sleep gets this long for its paused runs to speak again. */
+export const HEADLESS_ONLINE_GRACE_MS = Number(
+  process.env.AOC_HEADLESS_ONLINE_GRACE_MS ?? 15 * 60 * 1000,
+);
+/** When each machine was last seen coming online (in memory; a restart restarts the grace). */
+const machineOnlineSince = new Map<string, number>();
 
 const SIGNAL_KINDS: SignalKind[] = ["playtest", "review", "auth", "input"];
 const SIGNAL_KIND_SET = new Set<string>(SIGNAL_KINDS);
@@ -2291,6 +2304,12 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
       }
     }
 
+    if (desired !== "online") {
+      machineOnlineSince.delete(m.id);
+    } else if (!machineOnlineSince.has(m.id)) {
+      machineOnlineSince.set(m.id, nowMs);
+    }
+
     if (m.connectivity !== desired) {
       await db
         .update(machines)
@@ -2388,7 +2407,13 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
     changed = true;
   }
 
-  // 4. Finished headless sessions 10 min linger expiry (notifies SSE when they drop off)
+  // 4. Silent headless runs: a run killed mid-turn sends no Stop, and the observer can only end
+  // it when it recorded the process. Long silence on a machine that is up means it is gone.
+  if (await endSilentHeadlessSessions(now)) {
+    changed = true;
+  }
+
+  // 5. Finished headless sessions 10 min linger expiry (notifies SSE when they drop off)
   const finishedCutoff = new Date(nowMs - FINISHED_LINGER_MS);
   const expiredFinished = await db
     .update(agentSessions)
@@ -2408,13 +2433,88 @@ export async function runConnectivityAndAgingSweep(): Promise<boolean> {
     changed = true;
   }
 
-  // 5. Lazily expire pending enrollment requests so Header.pendingEnrollmentCount stays fresh
+  // 6. Lazily expire pending enrollment requests so Header.pendingEnrollmentCount stays fresh
   const expiredEnrollments = await expirePendingEnrollments(now);
   if (expiredEnrollments > 0) {
     changed = true;
   }
 
   return changed;
+}
+
+/**
+ * Ends headless runs silent for `HEADLESS_SILENT_END_MS` on a machine online for at least
+ * `HEADLESS_ONLINE_GRACE_MS`. Mirrors a headless `session.ended` (signals re-homed to the
+ * machine, other conditions resolved) but goes straight to `ended`: it did not finish, it
+ * vanished. A later `codex exec resume` re-announces and reopens it as usual.
+ */
+async function endSilentHeadlessSessions(now: Date): Promise<boolean> {
+  const nowMs = now.getTime();
+  const silentCutoffIso = new Date(nowMs - HEADLESS_SILENT_END_MS).toISOString();
+  const candidates = await db
+    .select()
+    .from(agentSessions)
+    .where(
+      and(
+        eq(agentSessions.attended, false),
+        isNull(agentSessions.endedAt),
+        drizzleSql`COALESCE(${agentSessions.lastEventAt}, ${agentSessions.updatedAt}) <= ${silentCutoffIso}::timestamptz`,
+      ),
+    );
+  const silent = candidates.filter((s) => {
+    const onlineSince = machineOnlineSince.get(s.machineId);
+    // Background work the observer still sees running keeps its own pid watch.
+    return (
+      onlineSince !== undefined &&
+      nowMs - onlineSince >= HEADLESS_ONLINE_GRACE_MS &&
+      !isBackgroundBusy(s.background)
+    );
+  });
+  if (silent.length === 0) return false;
+
+  const scratch = createBatchRuntimeScratch();
+  await db.transaction(async (tx) => {
+    for (const candidate of silent) {
+      const [session] = await tx
+        .select()
+        .from(agentSessions)
+        .where(and(eq(agentSessions.id, candidate.id), isNull(agentSessions.endedAt)))
+        .limit(1);
+      // Spoke or ended since the candidate read: leave it to the event path.
+      if (!session || (session.lastEventAt?.getTime() ?? 0) !== (candidate.lastEventAt?.getTime() ?? 0)) {
+        continue;
+      }
+      const openConds = await tx
+        .select()
+        .from(conditions)
+        .where(and(eq(conditions.sessionId, session.id), inArray(conditions.status, ["open", "stale"])));
+      for (const cond of openConds) {
+        await tx
+          .update(conditions)
+          .set(
+            SIGNAL_KIND_SET.has(cond.kind)
+              ? { sessionId: null, clearsOn: MACHINE_SIGNAL_CLEARS_ON, updatedAt: now }
+              : { status: "resolved", resolvedAt: now, resolutionOutcome: "session_ended", updatedAt: now },
+          )
+          .where(eq(conditions.id, cond.id));
+      }
+      getScratchSubagents(scratch, session.id).clear();
+      getScratchTools(scratch, session.id).clear();
+      await recomputeSessionState(tx, session, scratch, now, {
+        ended: true,
+        endedAt: now,
+        stateOverride: "ended",
+        turnStartedAt: null,
+        subagentsActive: 0,
+        eventTime: now,
+      });
+      console.log(
+        `[aoc-server] Ended silent headless session ${session.id} (${session.provider}, last event ${session.lastEventAt?.toISOString() ?? "never"})`,
+      );
+    }
+  });
+  commitBatchRuntimeScratch(scratch);
+  return true;
 }
 
 export type DismissYourMoveResult =
