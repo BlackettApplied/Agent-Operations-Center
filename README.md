@@ -2,7 +2,9 @@
 
 **One screen for every AI coding agent on every machine you own.**
 
-You have Claude Code, Codex and Antigravity working on a desktop, a laptop and a build box. AOC watches all of them and tells you the moment one needs you: a permission prompt, a finished turn, a build ready to playtest. One click opens that machine in RustDesk. When you're away, your phone buzzes.
+Running AI agents on more than one machine? Want to be at the keyboard for the decisions that matter, and not babysitting every screen in between? Then Agent Operations Center is for you: reliable alerts and an at-a-glance view of your whole fleet.
+
+AOC watches Claude Code, Codex and Antigravity across your machines and tells you the moment one needs you: a permission prompt, a finished turn, a build ready to playtest. One click opens that machine in RustDesk. When you're away, your phone buzzes.
 
 ![The wall: agents that need you on top, finished turns and working agents below, machines and accounts along the bottom](docs/images/wall.png)
 
