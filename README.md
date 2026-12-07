@@ -1,71 +1,77 @@
 # Agent Operations Center
 
-Real-time awareness across development machines and AI coding agents.
+**One screen for every AI coding agent on every machine you own.**
 
-## Dev-Loop Quickstart
+You have Claude Code, Codex and Antigravity working on a desktop, a laptop and a build box. AOC watches all of them and tells you the moment one needs you: a permission prompt, a finished turn, a build ready to playtest. One click opens that machine in RustDesk. When you're away, your phone buzzes.
 
-### Prerequisites
-- Rust toolchain (`cargo` / `rustc`)
-- [Bun](https://bun.sh) (v1.4+)
-- Docker / OrbStack (for local PostgreSQL 17)
+![The wall: agents that need you on top, finished turns and working agents below, machines and accounts along the bottom](docs/images/wall.png)
 
-### 1. Start local PostgreSQL 17
+## What you get
 
-```bash
-docker compose -f deploy/docker-compose.yml up -d db
+- **Needs you, at a glance.** Permission prompts and agents asking for you rise to the top. Finished turns wait under *Your move*; everything else is *Working*.
+- **Jump straight there.** *Connect* opens the machine in RustDesk.
+- **Alerts on your phone.** Install the wall as an app and get a push when an agent needs you, a machine goes missing, or an account runs out of quota.
+- **Every account's week.** How much of each Claude Code, Codex and Antigravity account's weekly quota is left, its history, and what the week was worth at API prices.
+- **Fleet health.** CPU, RAM and GPU per machine, and which machines are holding your agents back.
+- **Agents can call you.** `aoc signal --needs review "Check the migration plan"` puts a card on the wall.
+
+![Fleet metrics: findings, agents over time, weekly quota per account](docs/images/metrics.png)
+
+## Private by design
+
+- **Yours, on your network.** AOC runs on your machines, inside your own [Tailscale](https://tailscale.com) network. There is no AOC cloud, account or telemetry, and the wall is never meant to face the internet. Your prompts and your agents' messages stay at home.
+- **For one person.** It's built for an individual running their own fleet, not a team.
+- **Run it from source.** Clone it, build it, run it. You don't have to trust anyone's binaries, and when you or your agents improve something, send it back.
+
+What does leave your network: the server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm); phone alerts go through your browser's push service, end-to-end encrypted; and each machine asks its agents' providers for its own quota (see [Unofficial parts](#unofficial-parts)).
+
+## How it works
+
+- **Observer** (`aoc`, Rust): a small service on each machine. It reads agent hooks, transcripts and processes, and reports to the server with a signed key.
+- **Server** (Bun + PostgreSQL, in Docker): one always-on machine on your tailnet. It keeps the state and serves the wall.
+- **Wall** (React): open it in any browser on your tailnet, or install it on your phone.
+
+## Set it up
+
+You need Tailscale on every machine, Docker on the server, RustDesk on the machines you want to reach, and Rust and [Bun](https://bun.sh) to build. Observers run daily on macOS and Windows; Linux should work but hasn't been tried yet.
+
+**Tip: set up every machine from one keyboard.** Add your SSH public key to GitHub (*Settings → SSH and GPG keys*). GitHub publishes it at `https://github.com/<you>.keys`, so one line on each new machine lets you SSH in from your main one, anywhere on your tailnet:
+
+```sh
+mkdir -p ~/.ssh && curl -fsS https://github.com/<you>.keys >> ~/.ssh/authorized_keys
 ```
 
-Postgres binds to `127.0.0.1:5434` by default (override via `AOC_DB_PORT`). Default connection string:
-`postgres://aoc:aoc@127.0.0.1:5434/aoc`
+On Windows, turn on OpenSSH Server first; [Onboarding a machine](docs/onboarding-a-machine.md) has the details. The repo is public, so cloning it needs no key.
 
-### 2. Install JS dependencies and start the dev loop
+1. **Server.** On an always-on machine in your tailnet, follow [deploy/server](deploy/server/README.md). Note the wall's address, `http://<tailscale-ip>:3001`.
+2. **Each machine.** Clone the repo and build the observer:
+   ```sh
+   cargo build --release -p aoc-observer
+   ./target/release/aoc install                       # puts aoc on your PATH (Windows: open a new terminal)
+   aoc service install --server http://<tailscale-ip>:3001
+   aoc hooks install --provider claude
+   aoc hooks install --provider codex
+   aoc status                                         # shows a verification code
+   ```
+3. **Approve it.** Open *Pending* on the wall, check the code matches, approve.
+4. **Optional.** Add [agent-snippet.md](docs/agent-snippet.md) to your agents' global instructions so they know when to `aoc signal` you. For phone alerts, serve the wall over HTTPS with `tailscale serve` and add it to your home screen.
 
-```bash
-bun install
-bun run dev
+More detail: [Onboarding a machine](docs/onboarding-a-machine.md).
+
+## Unofficial parts
+
+Weekly quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time.
+
+## Development
+
+```sh
+docker compose -f deploy/docker-compose.yml up -d db   # PostgreSQL on 127.0.0.1:5434
+bun install && bun run dev                             # API on :3001, wall on :5173
+cargo build                                            # observer and simulator
 ```
 
-This runs both:
-- **Hono API server** on `http://127.0.0.1:3001` (`bun --watch`):
-  - `GET /api/v1/health`
-  - `GET /api/v1/stream` (SSE heartbeat comment every 15s)
-- **Vite React dashboard** on `http://127.0.0.1:5173` (HMR, proxies `/api` to Hono)
+`?fixture=attention` (and the other demo scenes) shows the wall with made-up data, no server needed. The spec, protocol and design notes are in [plans/](plans/).
 
-### 3. Build Rust workspace
+## License
 
-```bash
-cargo build
-```
-
-Binaries built:
-- `aoc` (`apps/observer`) — observer CLI (`run`, `status`, `doctor`, `hooks`, `emit`, `signal`)
-- `aoc-sim` (`crates/sim`) — synthetic fleet generator
-
-### 4. Protocol TypeScript export & fixtures
-
-```bash
-# Re-export ts-rs bindings from crates/protocol into packages/protocol/generated/
-bun run codegen:protocol
-
-# Generate protocol v0 fixtures (Rust -> fixtures/protocol/*.json)
-bun run fixtures:protocol
-
-# Generate golden signing fixtures (Rust -> fixtures/signing/*.json)
-bun run fixtures:generate
-
-# Verify golden signing fixtures and tamper-rejection checks in Bun
-bun run verify:fixtures
-```
-
-### 5. Database migrations (Drizzle / PostgreSQL)
-
-```bash
-# Generate SQL migrations from apps/server/src/db/schema.ts into apps/server/drizzle/
-bun run db:generate
-
-# Apply pending migrations to the dev PostgreSQL database (127.0.0.1:5434)
-bun run db:migrate
-
-# Or push schema changes directly during rapid local iteration
-bun run db:push
-```
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
