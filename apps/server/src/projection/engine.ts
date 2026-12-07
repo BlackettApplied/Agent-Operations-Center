@@ -1976,6 +1976,21 @@ export async function applyEventInTx(
       if (session.endedAt) {
         break;
       }
+      // Headless rule: a run with no one at its keyboard (`codex exec`, `claude -p`, typically an
+      // agent's reviewer or worker) has no approval prompt a person could answer. Its runner
+      // settles the request itself, so raising Needs you here would only page the owner for an
+      // item that clears on its own minutes later.
+      if (!session.attended) {
+        if (isNewerThanSession) {
+          await recomputeSessionState(tx, session, scratch, serverNow, {
+            lastEventAt: eventTime,
+            streamId: ev.stream_id,
+            seq: ev.seq,
+            eventTime,
+          });
+        }
+        break;
+      }
 
       const turnKey = ev.turn_id ?? session.turnId ?? "_";
       const toolUseId = ev.payload.tool_use_id?.trim() || null;

@@ -421,6 +421,10 @@ async function main() {
   const wallH2 = await getWall();
   const preEndSignal = wallH2.attention.find((a: any) => a.kind === "playtest");
   assert(preEndSignal, "headless signal present in attention[] before session.ended");
+  assert(
+    !wallH2.attention.some((a: any) => a.kind === "permission"),
+    "headless permission.requested raises NO Needs you (no one can answer it)",
+  );
 
   await sendEvents([
     {
