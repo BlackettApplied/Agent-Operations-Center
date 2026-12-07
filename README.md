@@ -25,7 +25,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 - **For one person.** It's built for an individual running their own fleet, not a team.
 - **Run it from source.** Clone it, build it, run it. You don't have to trust anyone's binaries, and when you or your agents improve something, send it back.
 
-What does leave your network: the server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm); phone alerts go through your browser's push service, end-to-end encrypted; and each machine asks its agents' providers for its own quota (see [Unofficial parts](#unofficial-parts)).
+AOC connects outside your network in only three ways: the server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm); phone alerts go through your browser's push service, end-to-end encrypted; and each machine asks Anthropic for its Claude Code quota, using the login Claude Code already has (see [Unofficial parts](#unofficial-parts)). Codex and Antigravity quota is read on the machine itself.
 
 ## How it works
 

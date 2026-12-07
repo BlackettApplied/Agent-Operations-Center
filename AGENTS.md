@@ -29,7 +29,7 @@ CI runs the same commands, and all of them must pass.
 
 ## Ground rules
 
-- **Private by design.** AOC never talks to an AOC cloud and has no telemetry. The README lists everything that leaves the network; don't add to that list. Observers send only what the wall shows; command lines, environment variables and file contents stay on the machine.
+- **Private by design.** AOC never talks to an AOC cloud and has no telemetry. The README lists every connection AOC makes outside the network; don't add to that list. Observers send only what the wall shows; command lines, environment variables and file contents stay on the machine.
 - **Tailnet only.** The deploy publishes the server on the Tailscale IP only, never every interface, and it isn't built to face the internet.
 - **One owner.** Don't add multi-user or team features.
 - **Cross-platform.** Observers run on macOS and Windows (Linux should work). Handle Windows paths, shells and process trees too.
