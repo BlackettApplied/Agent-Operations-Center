@@ -50,6 +50,22 @@ export interface AccountUsageWindow {
   tokensPerPct: number | null;
 }
 
+/**
+ * API-equivalent value over the trailing 30 days `[start, end)`: a monthly figure to set beside a
+ * subscription billed monthly. Counted from the same minute buckets as the weeks.
+ */
+export interface UsageSpan {
+  /** Inclusive start, epoch ms: 30 days before `end`, or later when the fleet's token counting began later. */
+  start: number;
+  /** Exclusive end, epoch ms (the response's `generatedAt`). */
+  end: number;
+  totalTokens: number;
+  /** Sum of API-equivalent USD across priced models. */
+  totalUsd: number;
+  /** Tokens of models without a price: when above zero, `totalUsd` is a lower bound. */
+  unpricedTokens: number;
+}
+
 export interface AccountUsage {
   provider: Provider;
   /** Stable, opaque account key (matches `account_quotas.account`). */
@@ -64,11 +80,14 @@ export interface AccountUsage {
   resetsAt: number | null;
   /** Ordered chronologically, oldest window first (current window last). */
   windows: AccountUsageWindow[];
+  /** The last 30 days, whatever the quota weeks. */
+  last30Days: UsageSpan;
 }
 
 export interface UnattributedUsage {
   /** Ordered chronologically, oldest UTC calendar week first (current week last). */
   windows: AccountUsageWindow[];
+  last30Days: UsageSpan;
 }
 
 export interface AccountsUsageResponse {
@@ -79,4 +98,6 @@ export interface AccountsUsageResponse {
   pricesFetchedAt: number | null;
   accounts: AccountUsage[];
   unattributed: UnattributedUsage;
+  /** The whole fleet's last 30 days: every account plus usage with no account. */
+  last30Days: UsageSpan;
 }

@@ -1425,6 +1425,87 @@ describe("accounts usage windows, ratios, and route validation", () => {
     expect(unattrCur.totalUsd).toBeCloseTo(1, 6);
     expect(unattrCur.totals.totalTokens).toBe(1_000_000);
     expect(unattrCur.peakUsedPct).toBeNull();
+
+    // Counting began under 30 days ago: the monthly span starts at the fleet's first minute.
+    const since = Date.parse("2026-11-30T10:00:00.000Z");
+    expect(claude.last30Days).toEqual({
+      start: since,
+      end: nowMs,
+      totalTokens: 3_500_000,
+      totalUsd: expect.closeTo(36, 6),
+      unpricedTokens: 500_000,
+    });
+    expect(codexTok.last30Days.totalUsd).toBeCloseTo(60, 6);
+    expect(res.accounts.find((a) => a.account === "eeee5555ffff6666")!.last30Days.totalTokens).toBe(0);
+    expect(res.unattributed.last30Days.totalUsd).toBeCloseTo(1, 6);
+    expect(res.last30Days.start).toBe(since);
+    expect(res.last30Days.totalUsd).toBeCloseTo(97, 6);
+    expect(res.last30Days.totalTokens).toBe(8_500_000);
+    expect(res.last30Days.unpricedTokens).toBe(500_000);
+  });
+
+  test("aggregateAccountsUsage's monthly span is the trailing 30 days, whatever the quota weeks", () => {
+    const prices = parseLiteLlmPrices(LITELLM_FIXTURE);
+    const nowMs = Date.parse("2026-12-06T12:00:00.000Z");
+    const day = 86_400_000;
+    // 1M uncached input of claude-sonnet-4-5 is $3.
+    const row = (daysAgo: number) => ({
+      provider: "claude_code",
+      account: "aaaa1111bbbb2222",
+      model: "claude-sonnet-4-5",
+      speed: "standard",
+      bucketAtMs: nowMs - daysAgo * day,
+      uncachedInput: 1_000_000,
+      cacheRead: 0,
+      cacheWrite5m: 0,
+      cacheWrite1h: 0,
+      output: 0,
+      reasoning: 0,
+      requests: 1,
+    });
+    const res = aggregateAccountsUsage({
+      weeks: 1,
+      nowMs,
+      prices,
+      pricesFetchedAtMs: null,
+      quotas: [],
+      quotaMinutes: [],
+      tokenRows: [row(31), row(29), row(1)],
+    });
+    const month = res.accounts[0]!.last30Days;
+    expect(month.start).toBe(nowMs - 30 * day);
+    expect(month.end).toBe(nowMs);
+    expect(month.totalTokens).toBe(2_000_000);
+    expect(month.totalUsd).toBeCloseTo(6, 6);
+    // One week on screen holds only the last row; the month holds two.
+    expect(res.accounts[0]!.windows[0]!.totalUsd).toBeCloseTo(3, 6);
+    expect(res.last30Days.totalUsd).toBeCloseTo(6, 6);
+
+    // Usage long before, then a quiet gap: the span is still the whole 30 days, not "since" the
+    // first row it holds.
+    const gap = aggregateAccountsUsage({
+      weeks: 1,
+      nowMs,
+      prices,
+      pricesFetchedAtMs: null,
+      quotas: [],
+      quotaMinutes: [],
+      tokenRows: [row(1)],
+      countedBeforeMonth: true,
+    });
+    expect(gap.last30Days.start).toBe(nowMs - 30 * day);
+    // Without earlier usage it starts at the first counted minute.
+    const fresh = aggregateAccountsUsage({
+      weeks: 1,
+      nowMs,
+      prices,
+      pricesFetchedAtMs: null,
+      quotas: [],
+      quotaMinutes: [],
+      tokenRows: [row(1)],
+    });
+    expect(fresh.last30Days.start).toBe(nowMs - day);
+    expect(fresh.accounts[0]!.last30Days.start).toBe(nowMs - day);
   });
 
   test("GET /api/v1/usage/accounts requires owner auth and validates weeks", async () => {

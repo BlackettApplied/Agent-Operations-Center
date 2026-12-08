@@ -25,6 +25,7 @@ import type {
   Provider,
   QuotaHistory,
   TokenChannelTotals,
+  UsageSpan,
 } from "@aoc/protocol";
 import {
   METRICS_RANGE_MS,
@@ -968,15 +969,34 @@ const USAGE_UNATTRIBUTED: UsageWeekSpec[] = [
   { pct: null, models: [["gpt-6.3-sol-preview", 1.4, null]] },
 ];
 
+/** The last 30 days from the weeks, each counted in proportion to the part of it inside them. */
+function usageMonth(windows: readonly AccountUsageWindow[], now: number): UsageSpan {
+  const start = now - 30 * DAY_MS;
+  const span: UsageSpan = { start, end: now, totalTokens: 0, totalUsd: 0, unpricedTokens: 0 };
+  for (const w of windows) {
+    const end = Math.min(w.end, now);
+    const inside = Math.max(0, end - Math.max(w.start, start));
+    const share = end > w.start ? inside / (end - w.start) : 0;
+    span.totalTokens += Math.round(w.totals.totalTokens * share);
+    span.totalUsd += w.totalUsd * share;
+    span.unpricedTokens += Math.round(w.unpricedTokens * share);
+  }
+  return span;
+}
+
+function addSpan(into: UsageSpan, s: UsageSpan): void {
+  into.totalTokens += s.totalTokens;
+  into.totalUsd += s.totalUsd;
+  into.unpricedTokens += s.unpricedTokens;
+}
+
 /** Per-account usage by quota week, for `GET /api/v1/usage/accounts`. */
 export function createAccountsUsageFixture(weeks = 8, now = Date.now()): AccountsUsageResponse {
   // UTC calendar weeks start on Monday; the epoch was a Thursday.
   const utcWeekEnd = Math.floor((now - 4 * DAY_MS) / WEEK_MS) * WEEK_MS + 4 * DAY_MS + WEEK_MS;
-  return {
-    weeks,
-    generatedAt: now,
-    pricesFetchedAt: now - 2 * DAY_MS,
-    accounts: USAGE_ACCOUNTS.map((a) => {
+  // Enough weeks behind every figure for a whole month, whatever `weeks` is on screen.
+  const monthWeeks = Math.max(weeks, 6);
+  const accounts = USAGE_ACCOUNTS.map((a) => {
       const hour = Math.floor(now / 3_600_000) * 3_600_000;
       const resetsAt = hour - (((hour + a.phase) % WEEK_MS) + WEEK_MS) % WEEK_MS + WEEK_MS;
       return {
@@ -987,8 +1007,21 @@ export function createAccountsUsageFixture(weeks = 8, now = Date.now()): Account
         windowAlignedTo: "quota" as const,
         resetsAt,
         windows: usageWindows(weeks, resetsAt, a.weeks),
+        last30Days: usageMonth(usageWindows(monthWeeks, resetsAt, a.weeks), now),
       };
-    }),
-    unattributed: { windows: usageWindows(weeks, utcWeekEnd, USAGE_UNATTRIBUTED) },
+    });
+  const unattributed = {
+    windows: usageWindows(weeks, utcWeekEnd, USAGE_UNATTRIBUTED),
+    last30Days: usageMonth(usageWindows(monthWeeks, utcWeekEnd, USAGE_UNATTRIBUTED), now),
+  };
+  const fleet = { ...unattributed.last30Days };
+  for (const a of accounts) addSpan(fleet, a.last30Days);
+  return {
+    weeks,
+    generatedAt: now,
+    pricesFetchedAt: now - 2 * DAY_MS,
+    accounts,
+    unattributed,
+    last30Days: fleet,
   };
 }

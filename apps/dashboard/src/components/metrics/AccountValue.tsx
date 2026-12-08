@@ -7,7 +7,9 @@
  * a plan that got worse: a heavy week costs more dollars at the same rate; a worse plan (or a
  * deliberate change of plan) moves the rate itself.
  *
- * Pointing at a past week in the chart shows that week in the rest of the band.
+ * Pointing at a past week in the chart shows that week in the rest of the band. Under the account's
+ * name sits its last 30 days at API prices, the figure to set beside a plan billed monthly; it stays
+ * put while the weeks are scrubbed.
  *
  * Grey marks carry amounts; the hues only ever name a model.
  */
@@ -16,6 +18,7 @@ import type {
   AccountUsageModel,
   AccountUsageWindow,
   Provider,
+  UsageSpan,
 } from "@aoc/protocol";
 import { useId, useMemo } from "react";
 import { fmtTokens, fmtUsd, fmtUsdCompact, PROVIDER_LABEL } from "../../lib/format";
@@ -90,6 +93,49 @@ const isUnpriced = (w: AccountUsageWindow): boolean => hasUsage(w) && !w.models.
 /** Some of the week's tokens have no list price: its dollar figures are lower bounds. */
 const isAtLeast = (w: AccountUsageWindow): boolean => w.unpricedTokens > 0 && !isUnpriced(w);
 
+/** A span shorter than 30 days (a minute's slack): counting began inside it. */
+const isWholeMonth = (s: UsageSpan): boolean => s.end - s.start >= 30 * 86_400_000 - 60_000;
+
+/** What a monthly figure covers: "last 30 days", or "since Nov 16" when counting began later. */
+export function monthWhen(s: UsageSpan): string {
+  return isWholeMonth(s) ? "last 30 days" : `since ${fmtDay(s.start)}`;
+}
+
+/** Usage, none of it with a list price: the value is unknown, not zero. */
+const isUnpricedSpan = (s: UsageSpan): boolean => s.totalTokens > 0 && s.unpricedTokens >= s.totalTokens;
+
+/** A lower bound in dollars: never "≥<$0.01". */
+const floorUsd = (v: number): string => (v < 0.01 ? "$0" : fmtUsd(v));
+
+/** A monthly figure, "≥" in front when some tokens have no list price. */
+export function monthUsd(s: UsageSpan): string {
+  if (isUnpricedSpan(s)) return "–";
+  return s.unpricedTokens > 0 ? `≥${floorUsd(s.totalUsd)}` : fmtUsd(s.totalUsd);
+}
+
+/** The last 30 days at API prices, under the account's name. */
+function MonthFig({ span }: { span: UsageSpan }) {
+  const unpriced = isUnpricedSpan(span);
+  const atLeast = span.unpricedTokens > 0 && !unpriced;
+  const raw = [`${fmtTokens(span.totalTokens)} tokens`];
+  if (unpriced) raw.push("no list price for any of it");
+  else if (atLeast) raw.push(`excl. ${fmtTokens(span.unpricedTokens)} unpriced tokens`);
+  if (!isWholeMonth(span)) raw.push("counting began then");
+  return (
+    <div className="av-month" title={`${fmtDay(span.start)} – ${fmtDay(span.end)} · ${raw.join(" · ")}`}>
+      {unpriced ? (
+        <b className="none">–</b>
+      ) : (
+        <b>
+          {atLeast && <i>≥</i>}
+          {atLeast ? floorUsd(span.totalUsd) : fmtUsd(span.totalUsd)}
+        </b>
+      )}
+      <span>{`API-equivalent, ${monthWhen(span)}`}</span>
+    </div>
+  );
+}
+
 /** The element id of an account's band, so the wall's account cards can link straight to it. */
 export function accountBandId(provider: string, account: string): string {
   return `av-${provider}:${account}`;
@@ -97,7 +143,7 @@ export function accountBandId(provider: string, account: string): string {
 
 /** Whether there is anything to show outside the accounts. */
 function hasUnattributed(usage: AccountsUsageResponse): boolean {
-  return usage.unattributed.windows.some(hasUsage);
+  return usage.unattributed.windows.some(hasUsage) || usage.unattributed.last30Days.totalTokens > 0;
 }
 
 export function hasAccountValue(usage: AccountsUsageResponse): boolean {
@@ -501,9 +547,11 @@ function Band({
   slots,
   rated,
   id,
+  month,
 }: {
   /** Anchor for a link to this account (an account card on the wall). */
   id?: string;
+  month: UsageSpan;
   name: string;
   tag: string;
   /** How this band's weeks are cut. */
@@ -537,6 +585,7 @@ function Band({
         </span>
         <span className="av-tag">{tag}</span>
         {when && <span className="av-when">{when}</span>}
+        <MonthFig span={month} />
       </div>
       <WeekCell w={shown} current={selected === last} rated={rated} partial={columns[selected].partial} />
       <MixCell w={shown} slots={slots} />
@@ -619,6 +668,7 @@ export function AccountValue({
             windows={a.windows}
             slots={slots.byProvider.get(a.provider) ?? slots.loose}
             rated={rated}
+            month={a.last30Days}
           />
         );
       })}
@@ -630,6 +680,7 @@ export function AccountValue({
           windows={usage.unattributed.windows}
           slots={slots.loose}
           rated={false}
+          month={usage.unattributed.last30Days}
         />
       )}
       <div className="av-notes">

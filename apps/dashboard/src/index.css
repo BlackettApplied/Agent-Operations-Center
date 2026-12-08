@@ -5646,6 +5646,52 @@ button.acct-card:disabled {
   color: var(--ink-4);
 }
 
+/* The account's last 30 days at API prices: the figure beside a plan billed monthly. */
+.av-month {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.9rem;
+}
+.av-month b {
+  font-size: 2.2rem;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  color: var(--ink-1);
+}
+.av-month b.none {
+  color: var(--ink-4);
+}
+.av-month b i {
+  margin-right: 0.12em;
+  font-size: 0.62em;
+  font-style: normal;
+  vertical-align: 0.2em;
+  color: var(--ink-3);
+}
+.av-month span {
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* The fleet's last 30 days, at the end of the section's heading. */
+.mxp-sec > h2 .av-total {
+  font-family: var(--mono);
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  text-transform: none;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.mxp-sec > h2 .av-total b {
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
 .av-label,
 .av-h {
   font-family: var(--mono);

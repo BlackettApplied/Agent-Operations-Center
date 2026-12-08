@@ -14,6 +14,7 @@ import type {
   AccountsUsageResponse,
   Provider,
   TokenChannelTotals,
+  UsageSpan,
   UsageSpeed,
 } from "@aoc/protocol";
 import { sql, type SQL } from "drizzle-orm";
@@ -24,6 +25,10 @@ import { loadModelPrices, lookupModelPrice, priceBucketUsd, type PriceTable } fr
 export const DEFAULT_USAGE_WEEKS = 8;
 export const MAX_USAGE_WEEKS = 26;
 export const WEEK_MS = 7 * 86_400_000;
+/** The monthly figure's span: a subscription is billed monthly. */
+export const MONTH_SPAN_MS = 30 * 86_400_000;
+/** Weeks read back at least, so the monthly span is always inside what was read. */
+const MONTH_LOOKBACK_WEEKS = 5;
 const MINUTE_MS = 60_000;
 const MAX_BUCKETS_PER_EVENT = 1_000;
 /** PostgreSQL `integer` (signed 32-bit) maximum, used by `token_usage_minutes.requests`. */
@@ -455,6 +460,25 @@ function buildWindowSummaries(
   });
 }
 
+/**
+ * API-equivalent value of `rows` in `[start, end)`. Unattributed and account rows are disjoint, so
+ * spans add up to the fleet's.
+ */
+function spanSummary(rows: readonly TokenUsageRow[], start: number, end: number, prices: PriceTable): UsageSpan {
+  let totalTokens = 0;
+  let totalUsd = 0;
+  let unpricedTokens = 0;
+  for (const row of rows) {
+    if (row.bucketAtMs < start || row.bucketAtMs >= end) continue;
+    const rowTotal = totalChannelTokens(row);
+    totalTokens += rowTotal;
+    const price = lookupModelPrice(prices, row.model);
+    if (price !== null) totalUsd += priceBucketUsd(price, row, row.speed);
+    else unpricedTokens += rowTotal;
+  }
+  return { start, end, totalTokens, totalUsd, unpricedTokens };
+}
+
 export function aggregateAccountsUsage(input: {
   weeks: number;
   nowMs: number;
@@ -463,6 +487,8 @@ export function aggregateAccountsUsage(input: {
   quotas: readonly QuotaAccountRow[];
   quotaMinutes: readonly QuotaMinuteRow[];
   tokenRows: readonly TokenUsageRow[];
+  /** Whether any usage was counted before the monthly span: if not, the span starts at the first. */
+  countedBeforeMonth?: boolean;
 }): AccountsUsageResponse {
   const { weeks, nowMs, prices, pricesFetchedAtMs } = input;
 
@@ -502,6 +528,18 @@ export function aggregateAccountsUsage(input: {
     list.push(t);
   }
 
+  // The last 30 days, or since the fleet's first counted minute when counting began inside them.
+  let monthStart = nowMs - MONTH_SPAN_MS;
+  if (!input.countedBeforeMonth) {
+    let firstBucket: number | null = null;
+    for (const t of input.tokenRows) {
+      if (!VALID_PROVIDERS.has(t.provider as Provider)) continue;
+      if (firstBucket === null || t.bucketAtMs < firstBucket) firstBucket = t.bucketAtMs;
+    }
+    if (firstBucket !== null && firstBucket > monthStart) monthStart = firstBucket;
+  }
+  const month = (rows: readonly TokenUsageRow[]): UsageSpan => spanSummary(rows, monthStart, nowMs, prices);
+
   const allAccountKeys = new Set<string>([...quotaByKey.keys(), ...tokensByKey.keys()]);
   const accounts: AccountUsage[] = [];
 
@@ -523,6 +561,7 @@ export function aggregateAccountsUsage(input: {
         quotaMinsByKey.get(key) ?? [],
         prices,
       ),
+      last30Days: month(tokensByKey.get(key) ?? []),
     });
   }
 
@@ -535,6 +574,13 @@ export function aggregateAccountsUsage(input: {
   });
 
   const unattributedWindows = buildWeeklyWindows(weeks, nowMs, null);
+  const unattributedMonth = month(unattributedRows);
+  const fleetMonth: UsageSpan = { ...unattributedMonth };
+  for (const a of accounts) {
+    fleetMonth.totalTokens += a.last30Days.totalTokens;
+    fleetMonth.totalUsd += a.last30Days.totalUsd;
+    fleetMonth.unpricedTokens += a.last30Days.unpricedTokens;
+  }
   return {
     weeks,
     generatedAt: nowMs,
@@ -542,7 +588,9 @@ export function aggregateAccountsUsage(input: {
     accounts,
     unattributed: {
       windows: buildWindowSummaries(unattributedWindows, unattributedRows, [], prices),
+      last30Days: unattributedMonth,
     },
+    last30Days: fleetMonth,
   };
 }
 
@@ -561,11 +609,13 @@ export async function getAccountsUsage(
   now = new Date(),
 ): Promise<AccountsUsageResponse> {
   const nowMs = now.getTime();
-  // Two extra weeks of lookback buffer guarantees coverage for any quota-reset alignment offset.
-  const lookbackIso = new Date(nowMs - (weeks + 2) * WEEK_MS).toISOString();
+  // Two extra weeks of lookback buffer guarantees coverage for any quota-reset alignment offset;
+  // never less than the monthly span.
+  const lookbackIso = new Date(nowMs - Math.max(weeks + 2, MONTH_LOOKBACK_WEEKS) * WEEK_MS).toISOString();
   const quotasOn = quotaEnabled();
 
-  const [{ table: prices, fetchedAtMs: pricesFetchedAtMs }, rawQuotas, rawQuotaMins, rawTokens] =
+  const monthStartIso = new Date(nowMs - MONTH_SPAN_MS).toISOString();
+  const [{ table: prices, fetchedAtMs: pricesFetchedAtMs }, rawQuotas, rawQuotaMins, rawTokens, rawEarlier] =
     await Promise.all([
       loadModelPrices(),
       quotasOn
@@ -594,6 +644,13 @@ export async function getAccountsUsage(
         FROM token_usage_minutes
         WHERE provider IN ('claude_code', 'codex') AND bucket_at >= ${lookbackIso}::timestamptz
         GROUP BY provider, account, model, speed, bucket_at
+      `),
+      // Any usage at all before the monthly span, however long ago: stops at the first row found.
+      queryRows(sql`
+        SELECT EXISTS (
+          SELECT 1 FROM token_usage_minutes
+          WHERE provider IN ('claude_code', 'codex') AND bucket_at < ${monthStartIso}::timestamptz
+        ) AS earlier
       `),
     ]);
 
@@ -637,5 +694,6 @@ export async function getAccountsUsage(
     quotas,
     quotaMinutes,
     tokenRows,
+    countedBeforeMonth: rawEarlier[0]?.earlier === true,
   });
 }

@@ -12,7 +12,7 @@ import { setStaticTabStatus } from "../hooks/useTabStatus";
 import { fmtClock, machineConnectivityLabel, quotaProviderLabel } from "../lib/format";
 import { parseMetricsRange, useAccountsUsage, useFleetMetrics, useQuotaHistory } from "../lib/metricsApi";
 import { ArrowLeftIcon, BeaconIcon, WarnIcon } from "./Icons";
-import { AccountValue, accountBandId, hasAccountValue } from "./metrics/AccountValue";
+import { AccountValue, accountBandId, hasAccountValue, monthUsd, monthWhen } from "./metrics/AccountValue";
 import {
   type AgentsSample,
   AgentsPlot,
@@ -496,6 +496,11 @@ export function MetricsPage({
                   <span className="n">{usage.accounts.length}</span>
                   <span className="hint">
                     {`what each quota week bought, at API list prices · last ${usage.weeks} weeks`}
+                  </span>
+                  <span className="av-total" title="Every account, plus usage with no account">
+                    {"all accounts "}
+                    <b>{monthUsd(usage.last30Days)}</b>
+                    {`, ${monthWhen(usage.last30Days)}`}
                   </span>
                 </h2>
                 {usageQuery.error && (
