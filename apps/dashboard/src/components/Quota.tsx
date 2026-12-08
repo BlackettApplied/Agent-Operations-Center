@@ -118,8 +118,8 @@ function pctText(l: Left): string {
 }
 
 /** Every account the system has seen and what is left of each: where to switch a machine to.
- *  (Not signed in anywhere now: dashed.) An account with pools shows a small ring and figure
- *  per pool; it reads as low only when every pool is. */
+ *  (Not signed in anywhere now: dashed.) An account with several pools shows a small ring and
+ *  figure per pool; it reads as low only when every pool is. */
 export function AccountStrip({
   quotas,
   boardNow,
@@ -148,7 +148,8 @@ export function AccountStrip({
       <div className="ms-list">
         {cards.map((pools) => {
           const q = pools[0];
-          const pooled = pools.length > 1 || q.pool != null;
+          // One pool (Antigravity tracks only Gemini now) gets the single account's large ring.
+          const pooled = pools.length > 1;
           const idle = pools.every((p) => p.machineIds.length === 0);
           const l = left(q, boardNow);
           const resets = fmtResets(q.resetsAt, boardNow);

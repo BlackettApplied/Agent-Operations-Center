@@ -2950,7 +2950,7 @@
   color: var(--ink-3);
   flex: none;
 }
-/* An account with pools (Antigravity: Gemini, Claude + GPT): a small ring per pool, stacked
+/* An account with several pools: a small ring per pool, stacked
    where a single account's large ring sits, and each pool's figure on the second line. */
 .acct-rings {
   display: flex;

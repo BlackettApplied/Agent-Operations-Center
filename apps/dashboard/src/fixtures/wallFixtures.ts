@@ -869,7 +869,7 @@ function buildAttention(now: number): WallSnapshot {
         source: "cache",
         machineIds: [],
       },
-      // Antigravity: one card per pool of the account, each with its own week.
+      // Antigravity: only its Gemini pool is tracked.
       {
         provider: "antigravity",
         account: "a9e7c3b1d5f20864",
@@ -878,18 +878,6 @@ function buildAttention(now: number): WallSnapshot {
         plan: "Pro",
         usedPct: 100,
         resetsAt: now + 3 * 86_400_000 + 8 * 3600_000,
-        observedAt: ago(50),
-        source: "live",
-        machineIds: ["m-desk"],
-      },
-      {
-        provider: "antigravity",
-        account: "a9e7c3b1d5f20864",
-        pool: "3p",
-        label: "work@example.com",
-        plan: "Pro",
-        usedPct: 0,
-        resetsAt: null,
         observedAt: ago(50),
         source: "live",
         machineIds: ["m-desk"],
