@@ -46,6 +46,12 @@ umask 077 && printf '%s' 'your-wall-password' > <data>/secrets/owner_password
 
 The server applies database migrations on startup and waits until it's healthy. It listens only on the Tailscale IP (and the LAN IP, if you set one), never on every interface. Open `http://<tailscale-ip>:3001` and sign in.
 
+**After a reboot**, Docker restarts the server by itself, but only if the Tailscale IP is already up. If Tailscale starts after Docker (for example, Tailscale runs in a container, as on Unraid), the server fails to start with `cannot assign requested address`. Let the host bind an address before it exists, and make that stick across reboots (on Unraid, add the line to `/boot/config/go`):
+
+```sh
+sysctl -w net.ipv4.ip_nonlocal_bind=1
+```
+
 ## Upgrading
 
 ```sh
