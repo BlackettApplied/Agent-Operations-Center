@@ -57,6 +57,14 @@ aoc doctor
 
 Expect hooks `installed` for both agents, the server `reachable` with clock skew OK, the service `running`, and the registration approved. The machine appears on the wall, online. Its RustDesk ID is read automatically, so *Connect* works without entering it. Start a turn in each agent and watch it appear.
 
+## Getting it back after a reboot
+
+The observer starts when you log in, and so do your agents. Set the machine up so you can reach its login screen from somewhere else:
+
+- **Windows:** Tailscale waits for a login too, unless you turn on *Run unattended*. In an elevated terminal, run `tailscale set --unattended=true`. Then connect with RustDesk and log in.
+- **macOS with FileVault:** nothing but SSH runs until the disk is unlocked. From macOS 26, with Remote Login on, `ssh <user>@<mac>` takes your account password (not your key) and unlocks it. Tailscale isn't up yet, so do this from the same local network, or through a machine on it: `ssh -J <always-on-host> <user>@<mac-name>.local`. SSH disconnects while the Mac finishes starting. For a reboot you plan, `sudo fdesetup authrestart` skips the unlock.
+- **After a power cut:** set the machine to turn itself back on. On a PC it's a BIOS setting, usually *Restore on AC Power Loss*. On a Mac, run `sudo pmset -a autorestart 1`.
+
 ## Updating
 
 ```sh
