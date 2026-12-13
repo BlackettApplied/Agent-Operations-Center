@@ -1,4 +1,4 @@
-import type { Machine, MachineCoverage, MetricsRange } from "@aoc/protocol";
+import type { Machine, MachineCoverage, MetricsRange, QuotaProvider, SessionRow } from "@aoc/protocol";
 import { type FormEvent, useEffect, useState } from "react";
 import type { MachinePatch, PatchMachine } from "../hooks/useWallStream";
 import {
@@ -11,7 +11,6 @@ import {
   machineConnectivityLabel,
   normalizeRustdeskInput,
   OS_LABEL,
-  OS_SHORT_LABEL,
   PROVIDER_LABEL,
   PROVIDER_SHORT_LABEL,
 } from "../lib/format";
@@ -26,6 +25,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { MachineUtilization } from "./metrics/MachineUtilization";
+import { QuotaRing, quotaTitle, useQuotaFor } from "./Quota";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
 async function machinePatchError(response: Response): Promise<string> {
@@ -44,35 +44,55 @@ function metricSeverity(pct: number): "ok" | "warn" | "high" {
   return "ok";
 }
 
-function CoverageChip({ cov }: { cov: MachineCoverage }) {
-  const label = PROVIDER_SHORT_LABEL[cov.provider] ?? cov.provider;
-  const hasDrops = cov.inboxDropped > 0;
-  const stuck = cov.spoolBacklog > 0;
-  const ok = cov.hooksInstalled && !hasDrops && !stuck;
-  const statusText = !cov.hooksInstalled
-    ? "no hooks"
-    : stuck
-      ? `${cov.spoolBacklog} stuck`
-      : hasDrops
-        ? `${cov.inboxDropped} drop`
-        : null;
+const MACHINE_AGENTS = ["claude_code", "codex", "antigravity"] as const;
 
+function coverageWarning(cov: MachineCoverage): string | null {
+  const name = PROVIDER_LABEL[cov.provider];
+  if (!cov.hooksInstalled) return `${name}: hooks not installed`;
+  if (cov.spoolBacklog > 0) {
+    return `${name}: ${cov.spoolBacklog} hook events waiting in the observer's spool for over a minute (the observer is not taking them in)`;
+  }
+  if (cov.inboxDropped > 0) return `${name}: hooks installed, ${cov.inboxDropped} inbox events dropped`;
+  return null;
+}
+
+function MachineAgent({
+  machine,
+  provider,
+  sessions,
+  boardNow,
+}: {
+  machine: Machine;
+  provider: QuotaProvider;
+  sessions: SessionRow[];
+  boardNow: number;
+}) {
+  const quota = useQuotaFor(provider, machine.machineId);
+  const cov = machine.coverage.find((c) => c.provider === provider);
+  // The observer probes both hook providers even on a machine that has never run them.
+  // A session can be our only evidence when hooks are missing. Antigravity only reports quota.
+  const seen =
+    quota ||
+    (cov && (cov.hooksInstalled || cov.lastEventAt != null || cov.inboxDropped > 0 || cov.spoolBacklog > 0)) ||
+    sessions.some((s) => s.machineId === machine.machineId && s.provider === provider);
+  if (!seen) return null;
+
+  const warning = cov && coverageWarning(cov);
   return (
-    <span
-      className={`ms-cov${!cov.hooksInstalled ? " missing" : hasDrops || stuck ? " dropped" : " ok"}`}
-      title={
-        !cov.hooksInstalled
-          ? `${PROVIDER_LABEL[cov.provider]}: hooks not installed`
-          : stuck
-            ? `${PROVIDER_LABEL[cov.provider]}: ${cov.spoolBacklog} hook events waiting in the observer's spool for over a minute (the observer is not taking them in)`
-            : hasDrops
-            ? `${PROVIDER_LABEL[cov.provider]}: hooks installed, ${cov.inboxDropped} inbox events dropped`
-            : `${PROVIDER_LABEL[cov.provider]}: hooks installed`
-      }
-    >
-      {ok ? <OkIcon /> : <WarnIcon />}
-      <span>{label}</span>
-      {statusText && <em>{statusText}</em>}
+    <span className="ms-agent" title={quotaTitle(quota, boardNow)}>
+      <QuotaRing quota={quota} now={boardNow} />
+      <span>{PROVIDER_SHORT_LABEL[provider]}</span>
+      {warning && (
+        <span
+          className={`ms-warning ${cov.hooksInstalled ? "dropped" : "missing"}`}
+          role="img"
+          aria-label={warning}
+          title={warning}
+        >
+          <WarnIcon />
+        </span>
+      )}
+      {quota?.label && <span className="ms-account">{quota.label.split("@")[0]}</span>}
     </span>
   );
 }
@@ -103,12 +123,14 @@ function WorkChip({ work }: { work: MachineWork | undefined }) {
 
 export function MachineStrip({
   machines,
+  sessions,
   work,
   boardNow,
   selectedMachineId,
   onSelectMachine,
 }: {
   machines: Machine[];
+  sessions: SessionRow[];
   work: Record<string, MachineWork>;
   boardNow: number;
   selectedMachineId: string | null;
@@ -137,7 +159,7 @@ export function MachineStrip({
           {asleepCount > 0 && <b className="ms-count-asleep">{`${asleepCount} asleep`}</b>}
         </span>
       </div>
-      <div className="ms-list">
+      <div className="ms-list ms-machines">
         {machines.map((m) => {
           const connectivity = machineConnectivityLabel(m);
           const isOnline = connectivity === "online";
@@ -145,7 +167,9 @@ export function MachineStrip({
           const isBusy = (work[m.machineId]?.working ?? 0) > 0;
           const isSelected = selectedMachineId === m.machineId;
           const tone = isOnline ? (isBusy ? "busy" : "idle") : isAsleep ? "silenced" : "bad";
-          const mtr = m.metrics;
+          const title = `${m.name} · ${OS_LABEL[m.os]}${m.observerVersion ? ` · observer v${m.observerVersion}` : ""}`;
+          const age = fmtAge((boardNow - m.lastHeartbeatAt) / 1000);
+          const mtr = isAsleep ? null : m.metrics;
           const memPct =
             mtr && mtr.memTotalMb > 0 ? Math.round((mtr.memUsedMb / mtr.memTotalMb) * 100) : null;
 
@@ -156,63 +180,70 @@ export function MachineStrip({
             >
               <button
                 type="button"
-                className="ms-open"
+                className="ms-open ms-machine"
                 onClick={() => onSelectMachine(m.machineId)}
                 aria-label={`Inspect and configure ${m.name}`}
-                title={m.observerVersion ? `${m.name} · observer v${m.observerVersion}` : m.name}
+                title={title}
               >
-                <div className="ms-top">
-                  <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
-                  <span className="ms-name">{m.name}</span>
-                  {isAsleep && <span className="ms-bell-off"><BellOffIcon /></span>}
-                  <span className="ms-os">{OS_SHORT_LABEL[m.os] ?? m.os}</span>
+                <span className="ms-identity">
+                  <span className="ms-top">
+                    <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
+                    <span className="ms-name" title={title}>{m.name}</span>
+                  </span>
                   {isOnline ? (
                     <WorkChip work={work[m.machineId]} />
                   ) : (
-                    m.observerVersion && <span className="ms-ver">v{m.observerVersion}</span>
+                    <>
+                      {m.observerVersion && <span className="ms-ver">v{m.observerVersion}</span>}
+                      <span className="ms-status" title={`${connectivity} · last heartbeat ${age} ago`}>
+                        {isAsleep && <BellOffIcon />}
+                        {connectivity === "unreachable" ? (mtr ? "off" : "offline") : connectivity}
+                        {mtr && ` · ${age}`}
+                      </span>
+                    </>
                   )}
-                </div>
+                </span>
 
-                <div className="ms-stats">
-                  {isAsleep ? (
-                    <span className="ms-stat muted">
-                      {`asleep · ${fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}`}
-                    </span>
-                  ) : mtr ? (
+                <span className="ms-agents">
+                  {MACHINE_AGENTS.map((provider) => (
+                    <MachineAgent
+                      key={provider}
+                      machine={m}
+                      provider={provider}
+                      sessions={sessions}
+                      boardNow={boardNow}
+                    />
+                  ))}
+                </span>
+
+                <span className="ms-metrics">
+                  {mtr ? (
                     <>
                       <span className={`ms-stat ${metricSeverity(mtr.cpuPct)}`}>
                         CPU <b>{mtr.cpuPct}%</b>
                       </span>
-                      <span className="sepdot">·</span>
                       <span className={`ms-stat ${memPct !== null ? metricSeverity(memPct) : "ok"}`}>
                         RAM <b>{fmtMemoryCompactPair(mtr.memUsedMb, mtr.memTotalMb)}</b>
                       </span>
-                      <span className="sepdot">·</span>
                       <span className="ms-stat">
-                        <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b> free
+                        Disk free <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b>
                       </span>
                     </>
                   ) : (
-                    <span className="ms-stat muted">
-                      {isOnline
-                        ? `heartbeat ${fmtAge((boardNow - m.lastHeartbeatAt) / 1000)} ago · no metrics`
-                        : `${m.connectivity} ${fmtAge((boardNow - m.lastHeartbeatAt) / 1000)}`}
-                    </span>
+                    <>
+                      <span>Heartbeat</span>
+                      <span className="ms-stat"><b>{age} ago</b></span>
+                      {isOnline && <span>no metrics</span>}
+                    </>
                   )}
-                </div>
-
-                <div className="ms-covs">
-                  {m.coverage.map((cov) => (
-                    <CoverageChip key={cov.provider} cov={cov} />
-                  ))}
-                </div>
+                </span>
               </button>
 
               <div className="ms-actions">
                 {isValidRustdeskId(m.rustdeskId) ? (
                   <>
                     <ConnectButton machine={m} kind="mini" />
-                    <CopyRustdeskButton machine={m} compact />
+                    <CopyRustdeskButton machine={m} iconOnly />
                   </>
                 ) : (
                   <button

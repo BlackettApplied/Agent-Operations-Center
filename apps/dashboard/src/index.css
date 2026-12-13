@@ -2747,7 +2747,7 @@
 }
 
 /* ---------------------------------------------------------------------------
- * M2: Fleet Machine Strip (metrics, hook coverage, observer version, RustDesk)
+ * Fleet machine and account strips
  * ------------------------------------------------------------------------- */
 
 .machine-strip {
@@ -2825,6 +2825,8 @@
 .ms-card.selected {
   border-color: rgba(140, 200, 255, 0.45);
   background: rgba(140, 200, 255, 0.05);
+  outline: 1px solid rgba(140, 200, 255, 0.65);
+  outline-offset: 1px;
 }
 
 .ms-card.bad {
@@ -2843,14 +2845,6 @@
 
 .ms-card.silenced .ms-name {
   color: var(--ink-2);
-  flex-shrink: 1;
-}
-
-.ms-bell-off {
-  display: inline-flex;
-  color: var(--ink-3);
-  font-size: 1.1rem;
-  flex: none;
 }
 
 .ms-open {
@@ -2890,8 +2884,7 @@
 }
 
 .ms-name {
-  flex-shrink: 0;
-  max-width: 100%;
+  min-width: 0;
   font-size: 1.2rem;
   font-weight: 500;
   color: var(--ink-1);
@@ -2985,7 +2978,8 @@
 /* Busy or idle at a glance: green "N working" on busy cards; idle cards go hollow, dashed in
    amber, so a machine with nothing to do pulls the eye (free capacity to put to work). */
 .ms-work {
-  margin-left: auto;
+  align-self: flex-start;
+  max-width: 100%;
   font-family: var(--mono);
   font-size: 0.92rem;
   white-space: nowrap;
@@ -3000,10 +2994,11 @@
   gap: 0.3rem;
   flex: none;
   color: #5fbf8a;
+  font-size: 1.15rem;
 }
 
 .ms-work.busy svg {
-  font-size: 1.1rem;
+  font-size: 1.4rem;
 }
 
 .ms-work.idle {
@@ -3012,11 +3007,6 @@
   border-radius: 0.4rem;
   color: var(--amber);
   letter-spacing: 0.04em;
-}
-
-/* The OS is in the machine panel; the strip keeps its room for busy/idle. */
-.ms-card .ms-os {
-  display: none;
 }
 
 .ms-card.busy {
@@ -3058,18 +3048,6 @@
   color: var(--ink-1);
 }
 
-.ms-os,
-.ms-ver {
-  font-family: var(--mono);
-  font-size: 0.92rem;
-  color: var(--ink-4);
-  flex: none;
-}
-
-.ms-ver {
-  margin-left: auto;
-}
-
 .ms-stats {
   display: flex;
   align-items: center;
@@ -3103,40 +3081,125 @@
   color: var(--ink-4);
 }
 
-.ms-covs {
+/* Keep space for all three columns regardless of name length or agent count.
+   Account cards share the strip chrome but retain their own compact grid. */
+.ms-machines {
+  grid-template-columns: repeat(auto-fit, minmax(min(31rem, 49%), 1fr));
+}
+
+/* Extend the drawer button through the card padding, beneath the tooltips and actions. */
+.ms-machines .ms-card,
+.ms-machine > *,
+.ms-actions {
+  position: relative;
+}
+
+.ms-machine::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.ms-machine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 8.3rem;
+  column-gap: 0.9rem;
+  line-height: 1.55rem;
+  min-height: 3lh;
+}
+
+.ms-identity,
+.ms-agents,
+.ms-metrics {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+  flex-direction: column;
+  min-width: 0;
 }
 
-.ms-cov {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.28rem;
+.ms-identity {
+  justify-content: space-between;
+}
+
+.ms-ver,
+.ms-status {
   font-family: var(--mono);
-  font-size: 0.9rem;
+  font-size: 0.93rem;
   color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.ms-cov svg {
-  font-size: 1rem;
-  color: #66d9a3;
+.ms-status svg {
+  display: inline;
+  margin-right: 0.35rem;
+  vertical-align: -0.12em;
 }
 
-.ms-cov.missing,
-.ms-cov.missing svg {
+.bad .ms-status {
   color: var(--coral);
 }
 
-.ms-cov.dropped,
-.ms-cov.dropped svg {
-  color: var(--amber);
+.ms-agent {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  font-size: 1.12rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.ms-cov em {
-  font-style: normal;
-  opacity: 0.9;
+.ms-agent .q-ring {
+  width: 1.42rem;
+  height: 1.42rem;
+  margin: 0;
+}
+
+.ms-agent .q-none {
+  opacity: 1;
+}
+
+.ms-agent .q-none .q-track {
+  stroke-linecap: butt;
+}
+
+.ms-account {
+  margin-left: auto;
+  font: 400 0.97rem var(--mono);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ms-warning {
+  color: var(--amber);
+  font-size: 1.15rem;
+}
+
+.ms-warning.missing {
+  color: var(--coral);
+}
+
+.ms-metrics {
+  justify-content: center;
+  border-left: 1px solid #252e38;
+  padding-left: 0.75rem;
+  font-size: 1.03rem;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.ms-metrics b {
+  font-family: var(--mono);
+}
+
+.ms-metrics .ms-stat {
+  display: flex;
+  justify-content: space-between;
+}
+
+.bad .ms-metrics {
+  opacity: 0.75;
 }
 
 /* RustDesk connect over copy-ID, stacked down the card's right edge. */
@@ -3159,10 +3222,6 @@ button.acct-card:focus-visible {
 }
 button.acct-card:disabled {
   cursor: default;
-}
-
-.ms-actions .rdid.compact .rdid-num {
-  display: none;
 }
 
 .ms-edit-hint {
@@ -4255,6 +4314,22 @@ button.acct-card:disabled {
     gap: 0.8rem;
   }
 
+  .ms-head,
+  .ms-count {
+    flex-direction: row;
+    gap: 1rem;
+    align-items: center;
+  }
+
+  .ms-head {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  .ms-count {
+    font-size: 1.05rem;
+  }
+
   .ms-card {
     padding: 1rem 1.1rem;
   }
@@ -4263,19 +4338,77 @@ button.acct-card:disabled {
     font-size: 1.45rem;
   }
 
-  .ms-os,
-  .ms-ver {
-    font-size: 1.05rem;
-  }
-
   .ms-stats {
     font-size: 1.15rem;
     flex-wrap: wrap;
     white-space: normal;
   }
 
-  .ms-cov {
+  .ms-machines .ms-card {
+    padding: 0.65rem 0.8rem;
+    gap: 0.4rem;
+  }
+
+  .ms-machine {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr) 8.65rem;
+    column-gap: 0.6rem;
+    line-height: 2.2rem;
+  }
+
+  .ms-machine .ms-name {
+    font-size: 1.3rem;
+  }
+
+  .ms-agent {
+    font-size: 1.2rem;
+    gap: 0.3rem;
+  }
+
+  .ms-agent .q-ring {
+    width: 1.6rem;
+    height: 1.6rem;
+  }
+
+  .ms-work,
+  .ms-ver,
+  .ms-status,
+  .ms-metrics {
+    font-size: 1.1rem;
+  }
+
+  .ms-account {
     font-size: 1.05rem;
+  }
+
+  .ms-warning {
+    font-size: 1.25rem;
+  }
+
+  @media (max-width: 359px) {
+    .ms-machines .ms-card {
+      padding-inline: 0.65rem;
+      gap: 0.35rem;
+    }
+
+    .ms-machine {
+      grid-template-columns: minmax(0, 1fr) 7.8rem 8.2rem;
+      column-gap: 0.45rem;
+    }
+
+    .ms-work.idle {
+      font-size: 1rem;
+      letter-spacing: normal;
+      padding-inline: 0.3rem;
+    }
+
+    .ms-account {
+      display: none;
+    }
+
+    .ms-metrics {
+      font-size: 1rem;
+      padding-left: 0.5rem;
+    }
   }
 
   .ms-actions .connect.mini,

@@ -1,4 +1,5 @@
 import type {
+  AccountQuota,
   AttentionItem,
   ConsultationItem,
   CoverageGap,
@@ -174,11 +175,11 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       rustdeskId: "100200302",
       sessionCount: 2,
       metrics: {
-        cpuPct: 31,
+        cpuPct: 86,
         memUsedMb: 36_864,
         memTotalMb: 131_072,
         diskFreeMb: 962_560,
-        coreMaxPct: 58,
+        coreMaxPct: 99,
         swapUsedMb: 0,
         swapTotalMb: 32_768,
         gpuPct: 6,
@@ -257,7 +258,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       sessionCount: 1,
       metrics: {
         cpuPct: 64,
-        memUsedMb: 21_504,
+        memUsedMb: 30_720,
         memTotalMb: 32_768,
         diskFreeMb: 114_688,
         coreMaxPct: 100,
@@ -627,7 +628,7 @@ function buildCalm(now: number): WallSnapshot {
     machines: baseMachines(ago),
     coverage: baseCoverage(ago),
     machineAttention: [],
-    quotas: [],
+    quotas: baseQuotas(now),
   };
 }
 
@@ -781,6 +782,41 @@ function buildAttention(now: number): WallSnapshot {
     },
   ];
 
+  const machines = baseMachines(ago);
+  machines.push(
+    {
+      machineId: "m-studio",
+      name: "studio-macbook-pro-16",
+      os: "macos",
+      connectivity: "unreachable",
+      offlineSilenced: true,
+      lastHeartbeatAt: ago(2 * 3600 + 14 * 60),
+      rustdeskId: null,
+      sessionCount: 0,
+      metrics: null,
+      coverage: [
+        { provider: "claude_code", hooksInstalled: true, lastEventAt: ago(3 * 3600), inboxDropped: 0, spoolBacklog: 0 },
+        { provider: "codex", hooksInstalled: false, lastEventAt: null, inboxDropped: 0, spoolBacklog: 0 },
+      ],
+      observerVersion: "0.2.0",
+    },
+    {
+      machineId: "m-node",
+      name: "render",
+      os: "linux",
+      connectivity: "unreachable",
+      offlineSilenced: false,
+      lastHeartbeatAt: ago(192),
+      rustdeskId: "100200306",
+      sessionCount: 0,
+      metrics: null,
+      coverage: [
+        { provider: "codex", hooksInstalled: true, lastEventAt: ago(480), inboxDropped: 0, spoolBacklog: 0 },
+      ],
+      observerVersion: "0.2.0",
+    },
+  );
+
   return {
     serverTime: now,
     streamId: "st_7f3a",
@@ -795,9 +831,9 @@ function buildAttention(now: number): WallSnapshot {
       longestTurnSince: ago(26 * 60),
       lastKnownCount: 0,
       unobservedCount: 1,
-      machinesTotal: 5,
-      machinesMissing: 0,
-      missingMachineIds: [],
+      machinesTotal: machines.length,
+      machinesMissing: 1,
+      missingMachineIds: ["m-node"],
       idleCount: 1,
       coverageObserved: 7,
       coverageTotal: 8,
@@ -805,85 +841,104 @@ function buildAttention(now: number): WallSnapshot {
     },
     attention,
     sessions,
-    machines: baseMachines(ago),
+    machines,
     coverage: baseCoverage(ago),
     machineAttention,
     quotas: [
-      {
-        provider: "claude_code",
-        account: "b6ce100a1f2e3d4c",
-        pool: null,
-        label: "work@example.com",
-        plan: "Max",
-        usedPct: 93,
-        resetsAt: now + 2 * 86_400_000,
-        observedAt: ago(40),
-        source: "live",
-        machineIds: ["m-desk", "m-rip"],
-      },
-      {
-        provider: "claude_code",
-        account: "5e1a9c0b7d3f2a10",
-        pool: null,
-        label: "spare@example.com",
-        plan: "Max",
-        usedPct: 12,
-        resetsAt: now + 5 * 86_400_000,
-        observedAt: ago(3 * 60),
-        source: "cache",
-        machineIds: ["m-mbp", "m-mini"],
-      },
+      ...baseQuotas(now),
       {
         provider: "codex",
-        account: "c0de5a11e7a3b9f0",
+        account: "c0de5a11e7a3b9f1",
         pool: null,
-        label: "work@example.com",
+        label: "build@example.com",
         plan: "pro",
-        usedPct: 78,
-        resetsAt: now + 3 * 86_400_000,
-        observedAt: ago(90),
-        source: "transcript",
-        machineIds: ["m-desk", "m-air"],
-      },
-      {
-        provider: "claude_code",
-        account: "9e3b1c0d2a4f6e80",
-        pool: null,
-        label: "new@example.com",
-        plan: null,
-        usedPct: null,
-        resetsAt: null,
-        observedAt: null,
-        source: "none",
-        machineIds: ["m-air"],
-      },
-      {
-        provider: "claude_code",
-        account: "01d0ac0c0de00001",
-        pool: null,
-        label: "old@example.com",
-        plan: "Pro",
-        usedPct: 40,
-        resetsAt: now - 86_400_000,
-        observedAt: ago(9 * 86_400),
-        source: "cache",
-        machineIds: [],
-      },
-      // Antigravity: only its Gemini pool is tracked.
-      {
-        provider: "antigravity",
-        account: "a9e7c3b1d5f20864",
-        pool: "gemini",
-        label: "work@example.com",
-        plan: "Pro",
-        usedPct: 100,
-        resetsAt: now + 3 * 86_400_000 + 8 * 3600_000,
-        observedAt: ago(50),
+        usedPct: 34,
+        resetsAt: now + 4 * 86_400_000,
+        observedAt: ago(45),
         source: "live",
-        machineIds: ["m-desk"],
+        machineIds: ["m-rip", "m-node"],
       },
     ],
   };
+}
+
+function baseQuotas(now: number): AccountQuota[] {
+  const ago = (s: number) => now - s * 1000;
+  return [
+    {
+      provider: "claude_code",
+      account: "b6ce100a1f2e3d4c",
+      pool: null,
+      label: "work@example.com",
+      plan: "Max",
+      usedPct: 93,
+      resetsAt: now + 2 * 86_400_000,
+      observedAt: ago(40),
+      source: "live",
+      machineIds: ["m-desk", "m-rip"],
+    },
+    {
+      provider: "claude_code",
+      account: "5e1a9c0b7d3f2a10",
+      pool: null,
+      label: "spare@example.com",
+      plan: "Max",
+      usedPct: 12,
+      resetsAt: now + 5 * 86_400_000,
+      observedAt: ago(3 * 60),
+      source: "cache",
+      machineIds: ["m-mbp", "m-mini"],
+    },
+    {
+      provider: "codex",
+      account: "c0de5a11e7a3b9f0",
+      pool: null,
+      label: "work@example.com",
+      plan: "pro",
+      usedPct: 78,
+      resetsAt: now + 3 * 86_400_000,
+      observedAt: ago(90),
+      source: "transcript",
+      machineIds: ["m-desk", "m-air"],
+    },
+    {
+      provider: "claude_code",
+      account: "9e3b1c0d2a4f6e80",
+      pool: null,
+      label: "new@example.com",
+      plan: null,
+      usedPct: null,
+      resetsAt: null,
+      observedAt: null,
+      source: "none",
+      machineIds: ["m-air"],
+    },
+    {
+      provider: "claude_code",
+      account: "01d0ac0c0de00001",
+      pool: null,
+      label: "old@example.com",
+      plan: "Pro",
+      usedPct: 40,
+      resetsAt: now - 86_400_000,
+      observedAt: ago(9 * 86_400),
+      source: "cache",
+      machineIds: [],
+    },
+    // Antigravity: only its Gemini pool is tracked.
+    {
+      provider: "antigravity",
+      account: "a9e7c3b1d5f20864",
+      pool: "gemini",
+      label: "work@example.com",
+      plan: "Pro",
+      usedPct: 46,
+      resetsAt: now + 3 * 86_400_000 + 8 * 3600_000,
+      observedAt: ago(50),
+      source: "live",
+      machineIds: ["m-desk", "m-mini"],
+    },
+  ];
 }
 
 function buildMissing(now: number): WallSnapshot {
@@ -1313,7 +1368,7 @@ function buildHeadless(now: number): WallSnapshot {
     machines,
     coverage: [],
     machineAttention,
-    quotas: [],
+    quotas: baseQuotas(now),
   };
 }
 
@@ -1737,7 +1792,7 @@ function buildPhone(now: number): WallSnapshot {
     machines,
     coverage: [],
     machineAttention,
-    quotas: [],
+    quotas: baseQuotas(now),
   };
 }
 

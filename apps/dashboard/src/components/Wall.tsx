@@ -786,6 +786,7 @@ export function Wall({
         {snapshot && snapshot.machines.length > 0 && (
           <MachineStrip
             machines={snapshot.machines}
+            sessions={snapshot.sessions}
             work={machineWork}
             boardNow={boardNow}
             selectedMachineId={selectedMachineId}

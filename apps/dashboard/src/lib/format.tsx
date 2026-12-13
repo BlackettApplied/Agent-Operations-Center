@@ -31,19 +31,14 @@ export function quotaProviderLabel(provider: QuotaProvider, pool: string | null)
   return pool == null ? name : `${name} · ${quotaPoolLabel(pool)}`;
 }
 
-export const PROVIDER_SHORT_LABEL: Record<Provider, string> = {
+export const PROVIDER_SHORT_LABEL: Record<QuotaProvider, string> = {
   claude_code: "Claude",
   codex: "Codex",
+  antigravity: "Anti-G",
 };
 
 export const OS_LABEL: Record<Os, string> = {
   windows: "Windows",
-  macos: "macOS",
-  linux: "Linux",
-};
-
-export const OS_SHORT_LABEL: Record<Os, string> = {
-  windows: "Win",
   macos: "macOS",
   linux: "Linux",
 };

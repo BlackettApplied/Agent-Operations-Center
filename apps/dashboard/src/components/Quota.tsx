@@ -8,13 +8,17 @@ const STALE_MS = 6 * 3600_000;
 /** Quotas on the wall, for rows to find their own account's. */
 export const QuotaContext = createContext<{ quotas: AccountQuota[]; now: number }>({ quotas: [], now: 0 });
 
-/** The account signed in on `machineId` for `provider`, if it reports one. Only session
- *  providers have rows, so Antigravity's quotas never match here. */
-export function useQuotaFor(provider: Provider, machineId: string | undefined): AccountQuota | undefined {
-  const { quotas } = useContext(QuotaContext);
+/** Choose the signed-in pool with the least quota left. Keep a reset or unread
+ *  account for its label when no pool has a figure. */
+export function useQuotaFor(provider: QuotaProvider, machineId: string | undefined): AccountQuota | undefined {
+  const { quotas, now } = useContext(QuotaContext);
   if (!machineId) return undefined;
-  // `== null`: a payload from before pools has no `pool` at all.
-  return quotas.find((q) => q.provider === provider && q.pool == null && q.machineIds.includes(machineId));
+  let lowest: AccountQuota | undefined;
+  for (const q of quotas) {
+    if (q.provider !== provider || !q.machineIds.includes(machineId)) continue;
+    if (!lowest || (left(q, now).pct ?? Infinity) < (left(lowest, now).pct ?? Infinity)) lowest = q;
+  }
+  return lowest;
 }
 
 /** One card per account, in the order given; an account with several pools (Antigravity's
@@ -62,7 +66,8 @@ export function fmtResets(at: number | null, now: number): string | null {
   return `resets ${d.toLocaleDateString([], { weekday: "short" })} ${d.toLocaleTimeString([], { hour: "numeric" })}`;
 }
 
-export function quotaTitle(q: AccountQuota, now: number): string {
+export function quotaTitle(q: AccountQuota | undefined, now: number): string {
+  if (!q) return "No weekly quota reported";
   const l = left(q, now);
   // A pool's title says whose pool it is in full (its tag may be cut short on the card).
   const name = q.label ?? `${PROVIDER_LABEL[q.provider]} account`;
@@ -79,27 +84,38 @@ export function quotaTitle(q: AccountQuota, now: number): string {
 }
 
 /** A ring that drains as the week's quota is used. */
-export function QuotaRing({ quota, now, size = "sm" }: { quota: AccountQuota; now: number; size?: "sm" | "lg" }) {
-  const l = left(quota, now);
+export function QuotaRing({
+  quota,
+  now,
+  size = "sm",
+}: {
+  quota: AccountQuota | undefined;
+  now: number;
+  size?: "sm" | "lg";
+}) {
+  const l = quota && left(quota, now);
+  const title = quotaTitle(quota, now);
   const r = 7;
   const c = 2 * Math.PI * r;
   return (
     <svg
-      className={`q-ring q-${level(l.pct)}${l.stale ? " q-stale" : ""} q-${size}`}
+      className={`q-ring q-${level(l?.pct ?? null)}${l?.stale ? " q-stale" : ""} q-${size}`}
       viewBox="0 0 18 18"
       role="img"
-      aria-label={quotaTitle(quota, now)}
+      aria-label={title}
     >
-      <title>{quotaTitle(quota, now)}</title>
+      <title>{title}</title>
       <circle className="q-track" cx="9" cy="9" r={r} />
-      <circle
-        className="q-fill"
-        cx="9"
-        cy="9"
-        r={r}
-        strokeDasharray={`${(c * (l.pct ?? 0)) / 100} ${c}`}
-        transform="rotate(-90 9 9)"
-      />
+      {l?.pct != null && (
+        <circle
+          className="q-fill"
+          cx="9"
+          cy="9"
+          r={r}
+          strokeDasharray={`${(c * l.pct) / 100} ${c}`}
+          transform="rotate(-90 9 9)"
+        />
+      )}
     </svg>
   );
 }

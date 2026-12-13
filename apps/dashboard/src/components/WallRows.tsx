@@ -166,9 +166,11 @@ export function ConnectButton({
 export function CopyRustdeskButton({
   machine,
   compact = false,
+  iconOnly = false,
 }: {
   machine: Machine;
   compact?: boolean;
+  iconOnly?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -194,17 +196,15 @@ export function CopyRustdeskButton({
   return (
     <button
       type="button"
-      className={`rdid${compact ? " compact" : ""}`}
+      className={`rdid${compact || iconOnly ? " compact" : ""}`}
       onClick={handleCopy}
       title={`Copy RustDesk ID (${fmtRustdeskId(id)})`}
-      aria-label={`Copy RustDesk ID for ${machine.name}`}
+      aria-label={`${copied ? "Copied" : "Copy"} RustDesk ID for ${machine.name}`}
     >
-      {copied ? (
-        compact ? (
-          "Copied"
-        ) : (
-          "Copied ID"
-        )
+      {iconOnly ? (
+        copied ? <OkIcon /> : <CopyIcon />
+      ) : copied ? (
+        compact ? "Copied" : "Copied ID"
       ) : compact ? (
         <>
           <CopyIcon />
