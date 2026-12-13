@@ -3096,8 +3096,18 @@
 
 /* Room for the three columns at any name length; a long name is cut short. Account cards
    share the strip chrome but keep their own compact grid. */
+/* Each tile hugs its content rather than stretching, so the spare room collects at the
+   row's end instead of inside every tile. A long name clips at the cap. */
 .ms-machines {
-  grid-template-columns: repeat(auto-fit, minmax(min(max(22rem, 180px), 100%), 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+}
+
+.ms-machines .ms-card {
+  flex: none;
+  min-width: min(21.5rem, 100%);
+  max-width: min(26rem, 100%);
 }
 
 /* Extend the drawer button through the card padding, beneath the tooltips and actions. */
@@ -3127,7 +3137,7 @@
   min-width: 0;
 }
 
-/* The name across the top; Claude over Codex beneath it, with the work status beside Codex. */
+/* The name across the top; beneath it the work status, then Claude over Codex. */
 .ms-identity {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -3140,17 +3150,13 @@
   grid-column: 1 / -1;
 }
 
-/* One agent or none leaves the bottom row free, so the status takes it from the left. */
-.ms-agents:empty + .ms-foot,
-.ms-agents:has(> :only-child) + .ms-foot {
-  grid-column: 1 / -1;
-}
-
+/* A lone agent drops to the bottom row, beside the status. */
 .ms-agents {
-  grid-column: 1;
+  grid-column: 2;
   grid-row: 2 / 4;
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   min-width: 0;
 }
 
@@ -3204,7 +3210,7 @@
 
 /* The work or connection status, then any hook warnings. */
 .ms-foot {
-  grid-column: 2;
+  grid-column: 1;
   grid-row: 3;
   display: flex;
   align-items: center;
@@ -4390,6 +4396,8 @@ button.acct-card:disabled {
   }
 
   .ms-machines .ms-card {
+    flex: 1 1 100%;
+    max-width: none;
     padding: 0.65rem 0.8rem;
     gap: 0.4rem;
   }
