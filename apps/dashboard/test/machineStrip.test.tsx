@@ -8,7 +8,7 @@ import { createFixtureBundle } from "../src/fixtures/wallFixtures";
 const now = 1_800_000_000_000;
 const wall = createFixtureBundle("attention", now).snapshot;
 const desk = wall.machines.find((m) => m.machineId === "m-desk")!;
-const gemini = wall.quotas.find((q) => q.pool === "gemini")!;
+const codex = { ...wall.quotas.find((q) => q.provider === "codex")!, machineIds: [desk.machineId] };
 
 function tile(machine: Machine, quotas: AccountQuota[] = [], sessions: SessionRow[] = []) {
   return renderToStaticMarkup(
@@ -29,31 +29,35 @@ describe("machine agent rows", () => {
   test("links accounts by machine, with the full quota and machine tooltips", () => {
     const html = tile(desk, wall.quotas);
     expect(html).toContain('title="workstation · Windows · observer v0.2.0"');
-    for (const q of wall.quotas.filter((q) => q.machineIds.includes(desk.machineId))) {
+    const linked = wall.quotas.filter((q) => q.machineIds.includes(desk.machineId));
+    for (const q of linked.filter((q) => q.provider !== "antigravity")) {
       expect(html).toContain(`title="${quotaTitle(q, now)}"`);
     }
+    // One Antigravity account covers the fleet, so its ring stays off the tiles.
+    expect(linked.some((q) => q.provider === "antigravity")).toBe(true);
+    expect(html).not.toContain("Anti-G");
+    expect(html).not.toContain("Antigravity");
     expect(html).not.toContain("spare@example.com");
     expect(html).toContain("q-low");
     expect(html).toContain("q-warn");
-    expect(html).toContain("q-ok");
     expect(html).not.toContain("ms-warning");
   });
 
-  test("a quota-only agent shows the lowest readable pool, including zero", () => {
-    const spent = { ...gemini, pool: "3p", usedPct: 100 };
-    for (const quotas of [[gemini, spent], [spent, gemini]]) {
+  test("an agent seen only by its quota shows the lowest readable account, including zero", () => {
+    const spent = { ...codex, accountId: "spent", usedPct: 100 };
+    for (const quotas of [[codex, spent], [spent, codex]]) {
       const html = tile({ ...desk, coverage: [] }, quotas);
       expect(html.match(/class="ms-agent"/g)).toHaveLength(1);
       expect(html).toContain(quotaTitle(spent, now));
-      expect(html).not.toContain(quotaTitle(gemini, now));
+      expect(html).not.toContain(quotaTitle(codex, now));
     }
     const html = tile(desk, [
       { ...spent, resetsAt: now },
       { ...spent, usedPct: null, observedAt: null },
       { ...spent, machineIds: ["elsewhere"] },
-      gemini,
+      codex,
     ]);
-    expect(html).toContain(quotaTitle(gemini, now));
+    expect(html).toContain(quotaTitle(codex, now));
     expect(html).not.toContain("q-low");
   });
 
@@ -81,26 +85,27 @@ describe("machine agent rows", () => {
   });
 
   test("an unread account is still identified, even on a sleeping machine", () => {
+    const unread = { ...codex, observedAt: null, usedPct: null };
     const html = tile(
       { ...desk, connectivity: "unreachable", offlineSilenced: true, lastHeartbeatAt: now - 120_000 },
-      [{ ...gemini, observedAt: null, usedPct: null }],
+      [unread],
     );
     expect(html).toContain("asleep");
     expect(html).toContain("2m ago");
-    expect(html).toContain(">v0.2.0<");
-    expect(html).toContain("work@example.com (Antigravity · Gemini): signed in; no weekly quota reading yet");
+    expect(html).toContain("observer v0.2.0");
+    expect(html).toContain(quotaTitle(unread, now));
+    expect(quotaTitle(unread, now)).toContain("no weekly quota reading yet");
     expect(html).not.toContain("CPU");
   });
 
   test("an offline machine retains last metrics, heartbeat age and account", () => {
     const html = tile(
       { ...desk, connectivity: "unreachable", lastHeartbeatAt: now - 180_000 },
-      [gemini],
+      [codex],
     );
     expect(html).toContain("off · 3m");
-    expect(html).toContain(">v0.2.0<");
     expect(html).toContain("CPU");
-    expect(html).toContain(quotaTitle(gemini, now));
+    expect(html).toContain(quotaTitle(codex, now));
     expect(html).not.toContain("ms-work");
   });
 

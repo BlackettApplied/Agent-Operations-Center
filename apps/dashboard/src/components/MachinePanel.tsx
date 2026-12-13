@@ -1,5 +1,5 @@
 import type { Machine, MachineCoverage, MetricsRange, QuotaProvider, SessionRow } from "@aoc/protocol";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import type { MachinePatch, PatchMachine } from "../hooks/useWallStream";
 import {
   fmtAge,
@@ -44,7 +44,8 @@ function metricSeverity(pct: number): "ok" | "warn" | "high" {
   return "ok";
 }
 
-const MACHINE_AGENTS = ["claude_code", "codex", "antigravity"] as const;
+// One Antigravity account covers every machine, so only Claude and Codex need a per-machine ring.
+const MACHINE_AGENTS = ["claude_code", "codex"] as const satisfies readonly QuotaProvider[];
 
 function coverageWarning(cov: MachineCoverage): string | null {
   const name = PROVIDER_LABEL[cov.provider];
@@ -56,43 +57,67 @@ function coverageWarning(cov: MachineCoverage): string | null {
   return null;
 }
 
-function MachineAgent({
-  machine,
-  provider,
-  sessions,
-  boardNow,
-}: {
-  machine: Machine;
-  provider: QuotaProvider;
-  sessions: SessionRow[];
-  boardNow: number;
-}) {
+function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: SessionRow[]) {
   const quota = useQuotaFor(provider, machine.machineId);
   const cov = machine.coverage.find((c) => c.provider === provider);
   // The observer probes both hook providers even on a machine that has never run them.
-  // A session can be our only evidence when hooks are missing. Antigravity only reports quota.
-  const seen =
+  // A session can be our only evidence when hooks are missing.
+  const seen = Boolean(
     quota ||
-    (cov && (cov.hooksInstalled || cov.lastEventAt != null || cov.inboxDropped > 0 || cov.spoolBacklog > 0)) ||
-    sessions.some((s) => s.machineId === machine.machineId && s.provider === provider);
-  if (!seen) return null;
+      (cov && (cov.hooksInstalled || cov.lastEventAt != null || cov.inboxDropped > 0 || cov.spoolBacklog > 0)) ||
+      sessions.some((s) => s.machineId === machine.machineId && s.provider === provider),
+  );
+  return { provider, quota, cov, seen, warning: seen && cov ? coverageWarning(cov) : null };
+}
 
-  const warning = cov && coverageWarning(cov);
+/**
+ * The Claude and Codex quota rings under the machine name, then the bottom row: the work
+ * or connection status passed as children, followed by any hook warnings.
+ */
+function MachineAgents({
+  machine,
+  sessions,
+  boardNow,
+  children,
+}: {
+  machine: Machine;
+  sessions: SessionRow[];
+  boardNow: number;
+  children: ReactNode;
+}) {
+  const agents = [
+    useMachineAgent(machine, MACHINE_AGENTS[0], sessions),
+    useMachineAgent(machine, MACHINE_AGENTS[1], sessions),
+  ];
+  const warned = agents.filter((a) => a.warning);
   return (
-    <span className="ms-agent" title={quotaTitle(quota, boardNow)}>
-      <QuotaRing quota={quota} now={boardNow} />
-      <span>{PROVIDER_SHORT_LABEL[provider]}</span>
-      {warning && (
-        <span
-          className={`ms-warning ${cov.hooksInstalled ? "dropped" : "missing"}`}
-          role="img"
-          aria-label={warning}
-          title={warning}
-        >
-          <WarnIcon />
-        </span>
-      )}
-    </span>
+    <>
+      <span className="ms-agents">
+        {agents
+          .filter((a) => a.seen)
+          .map((a) => (
+            <span key={a.provider} className="ms-agent" title={quotaTitle(a.quota, boardNow)}>
+              <QuotaRing quota={a.quota} now={boardNow} />
+              <span>{PROVIDER_SHORT_LABEL[a.provider]}</span>
+            </span>
+          ))}
+      </span>
+      <span className="ms-foot">
+        {children}
+        {warned.map((a) => (
+          <span
+            key={a.provider}
+            className={`ms-warning ${a.cov?.hooksInstalled ? "dropped" : "missing"}`}
+            role="img"
+            aria-label={a.warning!}
+            title={a.warning!}
+          >
+            <WarnIcon />
+            {PROVIDER_SHORT_LABEL[a.provider]}
+          </span>
+        ))}
+      </span>
+    </>
   );
 }
 
@@ -189,30 +214,17 @@ export function MachineStrip({
                     <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
                     <span className="ms-name" title={title}>{m.name}</span>
                   </span>
-                  {isOnline ? (
-                    <WorkChip work={work[m.machineId]} />
-                  ) : (
-                    <>
-                      {m.observerVersion && <span className="ms-ver">v{m.observerVersion}</span>}
+                  <MachineAgents machine={m} sessions={sessions} boardNow={boardNow}>
+                    {isOnline ? (
+                      <WorkChip work={work[m.machineId]} />
+                    ) : (
                       <span className="ms-status" title={`${connectivity} · last heartbeat ${age} ago`}>
                         {isAsleep && <BellOffIcon />}
                         {connectivity === "unreachable" ? (mtr ? "off" : "offline") : connectivity}
                         {mtr && ` · ${age}`}
                       </span>
-                    </>
-                  )}
-                </span>
-
-                <span className="ms-agents">
-                  {MACHINE_AGENTS.map((provider) => (
-                    <MachineAgent
-                      key={provider}
-                      machine={m}
-                      provider={provider}
-                      sessions={sessions}
-                      boardNow={boardNow}
-                    />
-                  ))}
+                    )}
+                  </MachineAgents>
                 </span>
 
                 <span className="ms-metrics">
