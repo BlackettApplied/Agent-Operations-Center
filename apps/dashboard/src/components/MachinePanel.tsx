@@ -15,15 +15,12 @@ import {
   PROVIDER_SHORT_LABEL,
 } from "../lib/format";
 import {
-  BellOffIcon,
   CrossIcon,
   MachineIcon,
   MachineOffIcon,
   OkIcon,
   SlidersIcon,
-  TurnDoneIcon,
   WarnIcon,
-  WorkingIcon,
 } from "./Icons";
 import { MachineUtilization } from "./metrics/MachineUtilization";
 import { QuotaRing, quotaTitle, useQuotaFor } from "./Quota";
@@ -115,31 +112,15 @@ export interface MachineWork {
   waiting: number;
 }
 
-function WorkChip({ work }: { work: MachineWork | undefined }) {
+/** What the tile's color and border show, spelled out for its tooltip. */
+function machineState(connectivity: string, work: MachineWork | undefined, age: string): string {
+  if (connectivity !== "online") {
+    return `${connectivity === "unreachable" ? "offline" : connectivity} · last heartbeat ${age} ago`;
+  }
   const working = work?.working ?? 0;
   const waiting = work?.waiting ?? 0;
-  if (working > 0) {
-    return (
-      <span className="ms-work busy" title={`${working} working${waiting ? `, ${waiting} waiting on you` : ""}`}>
-        <WorkingIcon />
-        {working}
-      </span>
-    );
-  }
-  // Waiting shows the Your move icon and a count, as narrow as the busy chip.
-  if (waiting > 0) {
-    return (
-      <span className="ms-work idle waiting" title={`Nothing working; ${waiting} waiting on you (your move)`}>
-        <TurnDoneIcon />
-        {waiting}
-      </span>
-    );
-  }
-  return (
-    <span className="ms-work idle" title="Nothing working">
-      idle
-    </span>
-  );
+  if (working === 0 && waiting === 0) return "idle";
+  return [working && `${working} working`, waiting && `${waiting} waiting on you`].filter(Boolean).join(", ");
 }
 
 export function MachineStrip({
@@ -188,8 +169,15 @@ export function MachineStrip({
           const isBusy = (work[m.machineId]?.working ?? 0) > 0;
           const isSelected = selectedMachineId === m.machineId;
           const tone = isOnline ? (isBusy ? "busy" : "idle") : isAsleep ? "silenced" : "bad";
-          const title = `${m.name} · ${OS_LABEL[m.os]}${m.observerVersion ? ` · observer v${m.observerVersion}` : ""}`;
           const age = fmtAge((boardNow - m.lastHeartbeatAt) / 1000);
+          const title = [
+            m.name,
+            OS_LABEL[m.os],
+            m.observerVersion && `observer v${m.observerVersion}`,
+            machineState(connectivity, work[m.machineId], age),
+          ]
+            .filter(Boolean)
+            .join(" · ");
           const mtr = isAsleep ? null : m.metrics;
           const memPct =
             mtr && mtr.memTotalMb > 0 ? Math.round((mtr.memUsedMb / mtr.memTotalMb) * 100) : null;
@@ -212,17 +200,6 @@ export function MachineStrip({
                     <span className="ms-name" title={title}>{m.name}</span>
                   </span>
                   <MachineAgents machine={m} sessions={sessions} boardNow={boardNow} />
-                  <span className="ms-foot">
-                    {isOnline ? (
-                      <WorkChip work={work[m.machineId]} />
-                    ) : (
-                      <span className="ms-status" title={`${connectivity} · last heartbeat ${age} ago`}>
-                        {isAsleep && <BellOffIcon />}
-                        {connectivity === "unreachable" ? (mtr ? "off" : "offline") : connectivity}
-                        {mtr && ` · ${age}`}
-                      </span>
-                    )}
-                  </span>
                 </span>
 
                 <span className="ms-metrics">

@@ -2975,53 +2975,8 @@
   color: #5fbf8a;
 }
 
-/* Busy or idle at a glance: green "N working" on busy cards; idle cards go hollow, dashed in
+/* Busy or idle at a glance: busy cards edge in green; idle cards go hollow, dashed in
    amber, so a machine with nothing to do pulls the eye (free capacity to put to work). */
-.ms-work {
-  align-self: flex-start;
-  max-width: 100%;
-  font-family: var(--mono);
-  font-size: 0.92rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-
-.ms-work.busy {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  flex: none;
-  color: #5fbf8a;
-  font-size: 1.15rem;
-}
-
-.ms-work.busy svg {
-  font-size: 1.4rem;
-}
-
-.ms-work.idle {
-  padding: 0.05rem 0.5rem;
-  border: 1px dashed rgba(255, 182, 46, 0.6);
-  border-radius: 0.4rem;
-  color: var(--amber);
-  letter-spacing: 0.04em;
-}
-
-.ms-work.waiting {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  flex: none;
-  letter-spacing: normal;
-}
-
-.ms-work.waiting svg {
-  width: 1.1em;
-  height: 1.1em;
-}
-
 .ms-card.busy {
   border-color: rgba(95, 191, 138, 0.22);
 }
@@ -3106,7 +3061,6 @@
 
 .ms-machines .ms-card {
   flex: none;
-  min-width: min(21.5rem, 100%);
   max-width: min(26rem, 100%);
 }
 
@@ -3137,46 +3091,18 @@
   min-width: 0;
 }
 
-/* The name across the top; beneath it the work status, then Claude over Codex. */
+/* The name across the top, Claude and Codex beneath it. */
 .ms-identity {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
   grid-template-rows: repeat(3, 1lh);
-  column-gap: 0.6rem;
   min-width: 0;
 }
 
-.ms-identity > .ms-top {
-  grid-column: 1 / -1;
-}
-
-/* A lone agent drops to the bottom row, beside the status. */
 .ms-agents {
-  grid-column: 2;
   grid-row: 2 / 4;
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
   min-width: 0;
-}
-
-.ms-status {
-  font-family: var(--mono);
-  font-size: 0.93rem;
-  color: var(--ink-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ms-status svg {
-  display: inline;
-  margin-right: 0.35rem;
-  vertical-align: -0.12em;
-}
-
-.bad .ms-status {
-  color: var(--coral);
 }
 
 .ms-agent {
@@ -3207,17 +3133,6 @@
   stroke-linecap: butt;
 }
 
-
-/* The work or connection status, then any hook warnings. */
-.ms-foot {
-  grid-column: 1;
-  grid-row: 3;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-  overflow: hidden;
-}
 
 .ms-warning {
   display: inline-flex;
@@ -4422,8 +4337,6 @@ button.acct-card:disabled {
     height: 1em;
   }
 
-  .ms-work,
-  .ms-status,
   .ms-metrics {
     font-size: 1.1rem;
   }
@@ -4443,13 +4356,6 @@ button.acct-card:disabled {
       grid-template-columns: minmax(0, 1fr) minmax(6.9rem, max-content);
       column-gap: 0.45rem;
     }
-
-    .ms-work.idle {
-      font-size: 1rem;
-      letter-spacing: normal;
-      padding-inline: 0.3rem;
-    }
-
 
     .ms-metrics {
       font-size: 1rem;

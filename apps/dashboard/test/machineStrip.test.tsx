@@ -33,7 +33,7 @@ function tile(
 describe("machine agent rows", () => {
   test("links accounts by machine, with the full quota and machine tooltips", () => {
     const html = tile(desk, wall.quotas);
-    expect(html).toContain('title="workstation · Windows · observer v0.2.0"');
+    expect(html).toContain('title="workstation · Windows · observer v0.2.0 · idle"');
     const linked = wall.quotas.filter((q) => q.machineIds.includes(desk.machineId));
     for (const q of linked.filter((q) => q.provider !== "antigravity")) {
       expect(html).toContain(`title="${quotaTitle(q, now)}"`);
@@ -79,15 +79,16 @@ describe("machine agent rows", () => {
     expect(tile({ ...machine, coverage: [prior] })).toContain("Codex: hooks not installed");
   });
 
-  test("the work chip: a count while busy, the Your move icon and count while waiting, else idle", () => {
+  test("the tile's color carries busy and idle; the tooltip spells them out", () => {
+    const base = "workstation · Windows · observer v0.2.0";
     const busy = tile(desk, [], [], { [desk.machineId]: { working: 3, waiting: 1 } });
-    expect(busy).toContain("ms-work busy");
-    expect(busy).toContain("3 working, 1 waiting on you");
+    expect(busy).toContain("ms-card busy");
+    expect(busy).toContain(`title="${base} · 3 working, 1 waiting on you"`);
     const waiting = tile(desk, [], [], { [desk.machineId]: { working: 0, waiting: 2 } });
-    expect(waiting).toContain("ms-work idle waiting");
-    expect(waiting).toContain("2 waiting on you (your move)");
-    expect(waiting).not.toContain(">your move<");
-    expect(tile(desk)).toContain(">idle<");
+    expect(waiting).toContain("ms-card idle");
+    expect(waiting).toContain(`title="${base} · 2 waiting on you"`);
+    expect(tile(desk)).toContain(`title="${base} · idle"`);
+    expect(busy).not.toContain("ms-work");
   });
 
   test("hook drops and stuck spool entries keep their warning text", () => {
@@ -106,8 +107,8 @@ describe("machine agent rows", () => {
       { ...desk, connectivity: "unreachable", offlineSilenced: true, lastHeartbeatAt: now - 120_000 },
       [unread],
     );
-    expect(html).toContain("asleep");
-    expect(html).toContain("2m ago");
+    expect(html).toContain("ms-card silenced");
+    expect(html).toContain("asleep · last heartbeat 2m ago");
     expect(html).toContain("observer v0.2.0");
     expect(html).toContain(quotaTitle(unread, now));
     expect(quotaTitle(unread, now)).toContain("no weekly quota reading yet");
@@ -119,7 +120,8 @@ describe("machine agent rows", () => {
       { ...desk, connectivity: "unreachable", lastHeartbeatAt: now - 180_000 },
       [codex],
     );
-    expect(html).toContain("off · 3m");
+    expect(html).toContain("ms-card bad");
+    expect(html).toContain("offline · last heartbeat 3m ago");
     expect(html).toContain("CPU");
     expect(html).toContain(quotaTitle(codex, now));
     expect(html).not.toContain("ms-work");
