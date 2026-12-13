@@ -3081,10 +3081,10 @@
   color: var(--ink-4);
 }
 
-/* Keep space for all three columns regardless of name length or agent count.
-   Account cards share the strip chrome but retain their own compact grid. */
+/* Room for the three columns at any name length; a long name is cut short. Account cards
+   share the strip chrome but keep their own compact grid. */
 .ms-machines {
-  grid-template-columns: repeat(auto-fit, minmax(min(31rem, 49%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(26rem, 100%), 1fr));
 }
 
 /* Extend the drawer button through the card padding, beneath the tooltips and actions. */
@@ -3102,8 +3102,8 @@
 
 .ms-machine {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 8.3rem;
-  column-gap: 0.9rem;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(6.9rem, max-content);
+  column-gap: 0.8rem;
   line-height: 1.55rem;
   min-height: 3lh;
 }
@@ -3149,9 +3149,10 @@
   white-space: nowrap;
 }
 
+/* As tall as the text, like the rings on session rows. */
 .ms-agent .q-ring {
-  width: 1.42rem;
-  height: 1.42rem;
+  width: 1em;
+  height: 1em;
   margin: 0;
 }
 
@@ -3163,13 +3164,6 @@
   stroke-linecap: butt;
 }
 
-.ms-account {
-  margin-left: auto;
-  font: 400 0.97rem var(--mono);
-  color: var(--ink-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 .ms-warning {
   color: var(--amber);
@@ -3196,6 +3190,7 @@
 .ms-metrics .ms-stat {
   display: flex;
   justify-content: space-between;
+  gap: 0.5rem;
 }
 
 .bad .ms-metrics {
@@ -4350,7 +4345,7 @@ button.acct-card:disabled {
   }
 
   .ms-machine {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr) 8.65rem;
+    grid-template-columns: minmax(0, 1fr) max-content minmax(7.3rem, max-content);
     column-gap: 0.6rem;
     line-height: 2.2rem;
   }
@@ -4365,8 +4360,8 @@ button.acct-card:disabled {
   }
 
   .ms-agent .q-ring {
-    width: 1.6rem;
-    height: 1.6rem;
+    width: 1em;
+    height: 1em;
   }
 
   .ms-work,
@@ -4376,9 +4371,6 @@ button.acct-card:disabled {
     font-size: 1.1rem;
   }
 
-  .ms-account {
-    font-size: 1.05rem;
-  }
 
   .ms-warning {
     font-size: 1.25rem;
@@ -4391,7 +4383,7 @@ button.acct-card:disabled {
     }
 
     .ms-machine {
-      grid-template-columns: minmax(0, 1fr) 7.8rem 8.2rem;
+      grid-template-columns: minmax(0, 1fr) max-content minmax(6.9rem, max-content);
       column-gap: 0.45rem;
     }
 
@@ -4401,9 +4393,6 @@ button.acct-card:disabled {
       padding-inline: 0.3rem;
     }
 
-    .ms-account {
-      display: none;
-    }
 
     .ms-metrics {
       font-size: 1rem;

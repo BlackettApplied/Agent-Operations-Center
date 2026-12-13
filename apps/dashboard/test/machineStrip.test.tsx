@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AccountQuota, Machine, SessionRow } from "@aoc/protocol";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MachineStrip } from "../src/components/MachinePanel";
-import { QuotaContext, quotaTitle, accountShortName } from "../src/components/Quota";
+import { QuotaContext, quotaTitle } from "../src/components/Quota";
 import { createFixtureBundle } from "../src/fixtures/wallFixtures";
 
 const now = 1_800_000_000_000;
@@ -113,21 +113,3 @@ describe("machine agent rows", () => {
   });
 });
 
-describe("accountShortName", () => {
-  test("uses the shortest part that tells accounts apart", () => {
-    expect(accountShortName("work@example.com", ["work@example.com", "spare@example.com"])).toBe("work");
-    // Same name before the @: the domain tells them apart.
-    const shared = ["me@example.com", "me@mail.test"];
-    expect(accountShortName("me@example.com", shared)).toBe("example");
-    expect(accountShortName("me@mail.test", shared)).toBe("mail");
-    // Neither part is unique: the whole label.
-    expect(accountShortName("me@example.com", ["me@example.com", "me@example.org"])).toBe("me@example.com");
-    // The same account listed twice (two providers) is still one account.
-    expect(accountShortName("me@example.com", ["me@example.com", "me@example.com"])).toBe("me");
-    expect(accountShortName("no-email-label", [])).toBe("no-email-label");
-    // Both parts unique: the shorter, so the tile doesn't cut it off.
-    const real = ["name@company.com", "namesurname@mail.com"];
-    expect(accountShortName("namesurname@mail.com", real)).toBe("mail");
-    expect(accountShortName("name@company.com", real)).toBe("name");
-  });
-});

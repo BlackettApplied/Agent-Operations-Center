@@ -21,31 +21,6 @@ export function useQuotaFor(provider: QuotaProvider, machineId: string | undefin
   return lowest;
 }
 
-/** A short name for an account that still tells it apart from the others on the wall: the
- *  shorter of the part before the @ ("work") and the domain ("gmail" for name@gmail.com),
- *  of those no other account shares; else the whole label. */
-export function accountShortName(label: string, labels: readonly string[]): string {
-  const at = label.indexOf("@");
-  if (at <= 0) return label;
-  const parts = (l: string): [string, string] => {
-    const i = l.indexOf("@");
-    return i <= 0 ? [l, ""] : [l.slice(0, i), l.slice(i + 1).split(".")[0]];
-  };
-  const others = [...new Set(labels)].filter((l) => l !== label).map(parts);
-  const [local, domain] = parts(label);
-  const unique = [
-    !others.some(([l]) => l === local) && local,
-    domain && !others.some(([, d]) => d === domain) && domain,
-  ].filter((n): n is string => !!n);
-  return unique.sort((a, b) => a.length - b.length)[0] ?? label;
-}
-
-/** Every account label on the wall, for `accountShortName`. */
-export function useAccountLabels(): string[] {
-  const { quotas } = useContext(QuotaContext);
-  return quotas.flatMap((q) => (q.label ? [q.label] : []));
-}
-
 /** One card per account, in the order given; an account with several pools (Antigravity's
  *  Gemini and Claude + GPT) keeps them together on its card, in pool order. */
 function byAccount(quotas: AccountQuota[]): AccountQuota[][] {

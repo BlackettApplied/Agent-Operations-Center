@@ -25,7 +25,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { MachineUtilization } from "./metrics/MachineUtilization";
-import { accountShortName, QuotaRing, quotaTitle, useAccountLabels, useQuotaFor } from "./Quota";
+import { QuotaRing, quotaTitle, useQuotaFor } from "./Quota";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
 async function machinePatchError(response: Response): Promise<string> {
@@ -68,7 +68,6 @@ function MachineAgent({
   boardNow: number;
 }) {
   const quota = useQuotaFor(provider, machine.machineId);
-  const labels = useAccountLabels();
   const cov = machine.coverage.find((c) => c.provider === provider);
   // The observer probes both hook providers even on a machine that has never run them.
   // A session can be our only evidence when hooks are missing. Antigravity only reports quota.
@@ -93,7 +92,6 @@ function MachineAgent({
           <WarnIcon />
         </span>
       )}
-      {quota?.label && <span className="ms-account">{accountShortName(quota.label, labels)}</span>}
     </span>
   );
 }
@@ -227,7 +225,7 @@ export function MachineStrip({
                         RAM <b>{fmtMemoryCompactPair(mtr.memUsedMb, mtr.memTotalMb)}</b>
                       </span>
                       <span className="ms-stat">
-                        Disk free <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b>
+                        Disk <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b>
                       </span>
                     </>
                   ) : (
