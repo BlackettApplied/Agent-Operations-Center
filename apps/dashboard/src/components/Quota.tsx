@@ -22,17 +22,22 @@ export function useQuotaFor(provider: QuotaProvider, machineId: string | undefin
 }
 
 /** A short name for an account that still tells it apart from the others on the wall: the
- *  part before the @ when that is unique ("work"), else the email's domain ("gmail" for
- *  name@gmail.com beside name@example.com), else the whole label. */
+ *  shorter of the part before the @ ("work") and the domain ("gmail" for name@gmail.com),
+ *  of those no other account shares; else the whole label. */
 export function accountShortName(label: string, labels: readonly string[]): string {
   const at = label.indexOf("@");
   if (at <= 0) return label;
-  const others = [...new Set(labels)].filter((l) => l !== label);
-  const local = label.slice(0, at);
-  if (!others.some((l) => l.split("@")[0] === local)) return local;
-  const domain = label.slice(at + 1).split(".")[0];
-  if (domain && !others.some((l) => l.slice(l.indexOf("@") + 1).split(".")[0] === domain)) return domain;
-  return label;
+  const parts = (l: string): [string, string] => {
+    const i = l.indexOf("@");
+    return i <= 0 ? [l, ""] : [l.slice(0, i), l.slice(i + 1).split(".")[0]];
+  };
+  const others = [...new Set(labels)].filter((l) => l !== label).map(parts);
+  const [local, domain] = parts(label);
+  const unique = [
+    !others.some(([l]) => l === local) && local,
+    domain && !others.some(([, d]) => d === domain) && domain,
+  ].filter((n): n is string => !!n);
+  return unique.sort((a, b) => a.length - b.length)[0] ?? label;
 }
 
 /** Every account label on the wall, for `accountShortName`. */

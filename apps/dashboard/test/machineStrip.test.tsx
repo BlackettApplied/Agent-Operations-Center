@@ -125,5 +125,9 @@ describe("accountShortName", () => {
     // The same account listed twice (two providers) is still one account.
     expect(accountShortName("me@example.com", ["me@example.com", "me@example.com"])).toBe("me");
     expect(accountShortName("no-email-label", [])).toBe("no-email-label");
+    // Both parts unique: the shorter, so the tile doesn't cut it off.
+    const real = ["name@company.com", "namesurname@mail.com"];
+    expect(accountShortName("namesurname@mail.com", real)).toBe("mail");
+    expect(accountShortName("name@company.com", real)).toBe("name");
   });
 });
