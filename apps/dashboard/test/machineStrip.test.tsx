@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AccountQuota, Machine, SessionRow } from "@aoc/protocol";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MachineStrip } from "../src/components/MachinePanel";
+import { type MachineWork, MachineStrip } from "../src/components/MachinePanel";
 import { QuotaContext, quotaTitle } from "../src/components/Quota";
 import { createFixtureBundle } from "../src/fixtures/wallFixtures";
 
@@ -10,13 +10,18 @@ const wall = createFixtureBundle("attention", now).snapshot;
 const desk = wall.machines.find((m) => m.machineId === "m-desk")!;
 const codex = { ...wall.quotas.find((q) => q.provider === "codex")!, machineIds: [desk.machineId] };
 
-function tile(machine: Machine, quotas: AccountQuota[] = [], sessions: SessionRow[] = []) {
+function tile(
+  machine: Machine,
+  quotas: AccountQuota[] = [],
+  sessions: SessionRow[] = [],
+  work: Record<string, MachineWork> = {},
+) {
   return renderToStaticMarkup(
     <QuotaContext.Provider value={{ quotas, now }}>
       <MachineStrip
         machines={[machine]}
         sessions={sessions}
-        work={{}}
+        work={work}
         boardNow={now}
         selectedMachineId={null}
         onSelectMachine={() => {}}
@@ -72,6 +77,17 @@ describe("machine agent rows", () => {
     expect(tile(machine, wall.quotas)).toContain('title="Codex: hooks not installed"');
     const prior = { ...machine.coverage[1], lastEventAt: now - 60_000 };
     expect(tile({ ...machine, coverage: [prior] })).toContain("Codex: hooks not installed");
+  });
+
+  test("the work chip: a count while busy, the Your move icon and count while waiting, else idle", () => {
+    const busy = tile(desk, [], [], { [desk.machineId]: { working: 3, waiting: 1 } });
+    expect(busy).toContain("ms-work busy");
+    expect(busy).toContain("3 working, 1 waiting on you");
+    const waiting = tile(desk, [], [], { [desk.machineId]: { working: 0, waiting: 2 } });
+    expect(waiting).toContain("ms-work idle waiting");
+    expect(waiting).toContain("2 waiting on you (your move)");
+    expect(waiting).not.toContain(">your move<");
+    expect(tile(desk)).toContain(">idle<");
   });
 
   test("hook drops and stuck spool entries keep their warning text", () => {

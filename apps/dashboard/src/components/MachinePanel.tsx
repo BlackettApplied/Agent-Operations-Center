@@ -1,5 +1,5 @@
 import type { Machine, MachineCoverage, MetricsRange, QuotaProvider, SessionRow } from "@aoc/protocol";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { MachinePatch, PatchMachine } from "../hooks/useWallStream";
 import {
   fmtAge,
@@ -21,6 +21,7 @@ import {
   MachineOffIcon,
   OkIcon,
   SlidersIcon,
+  TurnDoneIcon,
   WarnIcon,
   WorkingIcon,
 } from "./Icons";
@@ -70,54 +71,41 @@ function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: Se
   return { provider, quota, cov, seen, warning: seen && cov ? coverageWarning(cov) : null };
 }
 
-/**
- * The Claude and Codex quota rings under the machine name, then the bottom row: the work
- * or connection status passed as children, followed by any hook warnings.
- */
+/** Claude over Codex: each signed-in account's quota ring, with a warning when its hooks are not reporting. */
 function MachineAgents({
   machine,
   sessions,
   boardNow,
-  children,
 }: {
   machine: Machine;
   sessions: SessionRow[];
   boardNow: number;
-  children: ReactNode;
 }) {
   const agents = [
     useMachineAgent(machine, MACHINE_AGENTS[0], sessions),
     useMachineAgent(machine, MACHINE_AGENTS[1], sessions),
   ];
-  const warned = agents.filter((a) => a.warning);
   return (
-    <>
-      <span className="ms-agents">
-        {agents
-          .filter((a) => a.seen)
-          .map((a) => (
-            <span key={a.provider} className="ms-agent" title={quotaTitle(a.quota, boardNow)}>
-              <QuotaRing quota={a.quota} now={boardNow} />
-              <span>{PROVIDER_SHORT_LABEL[a.provider]}</span>
-            </span>
-          ))}
-      </span>
-      <span className="ms-foot">
-        {children}
-        {warned.map((a) => (
-          <span
-            key={a.provider}
-            className={`ms-warning ${a.cov?.hooksInstalled ? "dropped" : "missing"}`}
-            role="img"
-            aria-label={a.warning!}
-            title={a.warning!}
-          >
-            <WarnIcon />
-            {PROVIDER_SHORT_LABEL[a.provider]}
+    <span className="ms-agents">
+      {agents
+        .filter((a) => a.seen)
+        .map((a) => (
+          <span key={a.provider} className="ms-agent" title={quotaTitle(a.quota, boardNow)}>
+            <QuotaRing quota={a.quota} now={boardNow} />
+            <span>{PROVIDER_SHORT_LABEL[a.provider]}</span>
+            {a.warning && (
+              <span
+                className={`ms-warning ${a.cov?.hooksInstalled ? "dropped" : "missing"}`}
+                role="img"
+                aria-label={a.warning}
+                title={a.warning}
+              >
+                <WarnIcon />
+              </span>
+            )}
           </span>
         ))}
-      </span>
-    </>
+    </span>
   );
 }
 
@@ -138,9 +126,18 @@ function WorkChip({ work }: { work: MachineWork | undefined }) {
       </span>
     );
   }
+  // Waiting shows the Your move icon and a count, as narrow as the busy chip.
+  if (waiting > 0) {
+    return (
+      <span className="ms-work idle waiting" title={`Nothing working; ${waiting} waiting on you (your move)`}>
+        <TurnDoneIcon />
+        {waiting}
+      </span>
+    );
+  }
   return (
-    <span className="ms-work idle" title={waiting ? "Nothing working; waiting on you" : "Nothing working"}>
-      {waiting > 0 ? "your move" : "idle"}
+    <span className="ms-work idle" title="Nothing working">
+      idle
     </span>
   );
 }
@@ -214,7 +211,8 @@ export function MachineStrip({
                     <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
                     <span className="ms-name" title={title}>{m.name}</span>
                   </span>
-                  <MachineAgents machine={m} sessions={sessions} boardNow={boardNow}>
+                  <MachineAgents machine={m} sessions={sessions} boardNow={boardNow} />
+                  <span className="ms-foot">
                     {isOnline ? (
                       <WorkChip work={work[m.machineId]} />
                     ) : (
@@ -224,7 +222,7 @@ export function MachineStrip({
                         {mtr && ` · ${age}`}
                       </span>
                     )}
-                  </MachineAgents>
+                  </span>
                 </span>
 
                 <span className="ms-metrics">

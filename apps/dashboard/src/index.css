@@ -3009,6 +3009,19 @@
   letter-spacing: 0.04em;
 }
 
+.ms-work.waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex: none;
+  letter-spacing: normal;
+}
+
+.ms-work.waiting svg {
+  width: 1.1em;
+  height: 1.1em;
+}
+
 .ms-card.busy {
   border-color: rgba(95, 191, 138, 0.22);
 }
@@ -3084,7 +3097,7 @@
 /* Room for the three columns at any name length; a long name is cut short. Account cards
    share the strip chrome but keep their own compact grid. */
 .ms-machines {
-  grid-template-columns: repeat(auto-fit, minmax(min(max(22.5rem, 200px), 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(max(22rem, 180px), 100%), 1fr));
 }
 
 /* Extend the drawer button through the card padding, beneath the tooltips and actions. */
@@ -3108,24 +3121,37 @@
   min-height: 3lh;
 }
 
-.ms-identity,
 .ms-metrics {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-/* Claude and Codex side by side under the name. */
-.ms-agents {
-  display: flex;
-  gap: 0.6rem;
+/* The name across the top; Claude over Codex beneath it, with the work status beside Codex. */
+.ms-identity {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-rows: repeat(3, 1lh);
+  column-gap: 0.6rem;
   min-width: 0;
-  min-height: 1lh;
-  overflow: hidden;
 }
 
-.ms-identity {
-  justify-content: space-between;
+.ms-identity > .ms-top {
+  grid-column: 1 / -1;
+}
+
+/* One agent or none leaves the bottom row free, so the status takes it from the left. */
+.ms-agents:empty + .ms-foot,
+.ms-agents:has(> :only-child) + .ms-foot {
+  grid-column: 1 / -1;
+}
+
+.ms-agents {
+  grid-column: 1;
+  grid-row: 2 / 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .ms-status {
@@ -3178,6 +3204,8 @@
 
 /* The work or connection status, then any hook warnings. */
 .ms-foot {
+  grid-column: 2;
+  grid-row: 3;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -3187,18 +3215,9 @@
 
 .ms-warning {
   display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
   flex: none;
   color: var(--amber);
-  font-family: var(--mono);
-  font-size: 0.92rem;
-  white-space: nowrap;
-}
-
-.ms-warning svg {
-  width: 1.15em;
-  height: 1.15em;
+  font-size: 1.05rem;
 }
 
 .ms-warning.missing {
@@ -4403,7 +4422,7 @@ button.acct-card:disabled {
 
 
   .ms-warning {
-    font-size: 1.1rem;
+    font-size: 1.2rem;
   }
 
   @media (max-width: 359px) {
