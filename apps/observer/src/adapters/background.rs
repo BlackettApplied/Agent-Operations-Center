@@ -10,12 +10,14 @@
 //!    and counts agent CLIs, background shells (servers and watchers apart), and open
 //!    subagents. Agent CLIs cut off from the tree (on Windows, an MSYS `exec` leaves the new
 //!    process with a dead parent) are found by the session id in their environment.
-//! 3. Sends `session.background` only when the counts change.
+//! 3. Sends `session.background` only when the counts or oldest starts change.
 //! 4. Ends a headless session when its recorded process is gone on consecutive scans.
 //!
 //! Only kinds and counts leave the machine: never command lines, paths, or prompts.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -131,8 +133,8 @@ struct Inventory {
     tasks: BTreeMap<String, String>,
 }
 
-/// Kinds the process walk sees for itself on a live agent process; for these the walk wins
-/// over a `Stop` inventory that may have gone stale.
+/// Kinds the process walk sees on a live root. A Stop alone can't keep these
+/// alive, but can corroborate a still-live shell after its marker disappears.
 fn walk_visible(kind: &str) -> bool {
     matches!(kind, "shell" | "server") || AGENT_BINS.contains(&kind)
 }
@@ -492,6 +494,32 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     Ok(())
 }
 
+/// The stdin wrapper reads one frame and ends with a single eval. Once that
+/// command starts, a gap between children cannot mean the shell is idle again.
+/// Keep the earliest evidence in memory for this process identity. Servers
+/// and agents are classified anew on each walk.
+#[derive(Default)]
+struct RunningShells {
+    since: HashMap<(Pid, u64), u64>,
+}
+
+impl RunningShells {
+    fn retain_live(&mut self, start_of: impl Fn(Pid) -> Option<u64>) {
+        self.since.retain(|&(pid, start), _| start_of(pid) == Some(start));
+    }
+
+    fn confirm(&mut self, pid: Pid, start: u64, since: u64) -> u64 {
+        if start == 0 {
+            return since; // No safe way to recognize this PID on the next scan.
+        }
+        let since = if since == 0 { now_epoch_ms() as u64 / 1000 } else { since };
+        let since = since.max(start);
+        let earliest = self.since.entry((pid, start)).or_insert(since);
+        *earliest = (*earliest).min(since);
+        *earliest
+    }
+}
+
 /// Per-kind tally while walking a process tree.
 #[derive(Default)]
 struct Tally {
@@ -499,6 +527,10 @@ struct Tally {
     kinds: BTreeMap<String, (u32, u64)>,
     /// Every counted process, for attribution on shared roots.
     found: Vec<(String, u64, Pid)>,
+    /// Live wrappers with a missing marker and no visible payload. Only a Stop from
+    /// the same (unshared) root can corroborate them.
+    unconfirmed_shells: Vec<(u64, Pid)>,
+    visited: usize,
 }
 
 impl Tally {
@@ -527,6 +559,61 @@ impl Tally {
             .filter(|(k, _)| AGENT_BINS.contains(&k.as_str()))
             .map(|(_, v)| v.0)
             .sum()
+    }
+
+    fn add_shell(
+        &mut self,
+        pid: Pid,
+        start: u64,
+        state: ShellState,
+        work: ShellWork,
+        running: &mut RunningShells,
+    ) {
+        let evidence = match state {
+            ShellState::Running(0) => Some(work.oldest.unwrap_or(0)),
+            ShellState::Running(since) => Some(since),
+            ShellState::Waiting => {
+                running.since.remove(&(pid, start));
+                return;
+            }
+            ShellState::Missing | ShellState::Unknown => work.oldest,
+        };
+        let since = if let Some(since) = evidence {
+            running.confirm(pid, start, since)
+        } else if let Some(&since) = running.since.get(&(pid, start)) {
+            since
+        } else {
+            if state == ShellState::Missing && start > 0 {
+                self.unconfirmed_shells.push((start, pid));
+            }
+            return;
+        };
+        if work.agent {
+            return; // Record the launch even if the agent was our first sight of it.
+        }
+        let kind = if work.long_lived { "server" } else { "shell" };
+        self.add_proc(kind, since, pid);
+    }
+
+    fn corroborate_shells(&mut self, listed: u32, at_ms: i64) {
+        // MSYS exec can sever the link even for a simple sleep. The wrapper must
+        // already have existed when Stop listed the task.
+        let visible = self.kinds.get("shell").map_or(0, |v| v.0);
+        let stop = at_ms.max(0) as u64 / 1000;
+        if listed <= visible {
+            return;
+        }
+        // Stop has no PIDs. Prefer the oldest eligible wrappers consistently.
+        self.unconfirmed_shells.sort_unstable_by(|a, b| b.cmp(a));
+        for _ in visible..listed {
+            let Some(&(start, pid)) = self.unconfirmed_shells.last() else { break };
+            if start > stop {
+                break;
+            }
+            self.unconfirmed_shells.pop();
+            // This estimate lasts one scan. Only observed execution enters the cache.
+            self.add_proc("shell", stop, pid);
+        }
     }
 }
 
@@ -597,6 +684,7 @@ fn agent_kind_argv(name: &str, argv: &[String]) -> Option<String> {
 /// Long-running background scanner owned by the daemon loop.
 pub struct BackgroundScanner {
     sys: System,
+    running_shells: RunningShells,
     last_scan: Option<Instant>,
     last_adopt: Option<Instant>,
     /// When each session's title was last looked up.
@@ -902,6 +990,7 @@ impl BackgroundScanner {
     pub fn new() -> Self {
         Self {
             sys: System::new(),
+            running_shells: RunningShells::default(),
             last_scan: None,
             last_adopt: None,
             title_checked: HashMap::new(),
@@ -967,10 +1056,15 @@ impl BackgroundScanner {
         let adopt = self.last_adopt.is_none_or(|t| t.elapsed() >= ADOPT_INTERVAL);
         if !adopt && Self::load_entries(conn)?.is_empty() {
             self.missing_roots.clear();
+            self.running_shells.since.clear();
             return Ok(());
         }
         self.sys
             .refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        self.running_shells.retain_live(|pid| {
+            let p = self.sys.process(pid)?;
+            (!matches!(p.status(), ProcessStatus::Zombie)).then(|| p.start_time())
+        });
         if adopt {
             self.last_adopt = Some(Instant::now());
             if let Err(err) = adopt_claude_sessions(conn, &mut self.sys) {
@@ -1104,14 +1198,13 @@ impl BackgroundScanner {
                         // The orphan's own environment first, then its descendants nearest first.
                         let entry_idx = subtree.iter().find_map(|q| {
                             let p = self.sys.process(*q)?;
-                            let env: Vec<String> =
-                                p.environ().iter().map(|kv| kv.to_string_lossy().into_owned()).collect();
+                            let env = p.environ();
                             // Nested agents (Claude runs Codex, or the reverse) leave both ids
                             // in the environment; the inner session, started later, owns it.
                             [
-                                env_session(&env, "CLAUDE_CODE_SESSION_ID")
+                                env_value(env, "CLAUDE_CODE_SESSION_ID")
                                     .and_then(|sid| claude_live.get(sid).copied()),
-                                env_session(&env, "CODEX_THREAD_ID")
+                                env_value(env, "CODEX_THREAD_ID")
                                     .and_then(|sid| codex_live.get(sid).copied()),
                             ]
                             .into_iter()
@@ -1156,6 +1249,7 @@ impl BackgroundScanner {
                 // Always: a shell that `exec`s an agent keeps its pid and start time.
                 ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
             );
+            refresh_shell_markers(&mut self.sys, &want_cmd);
         }
 
         // Fallback owner of a shared root (a resumed Claude process): the most recently
@@ -1189,7 +1283,7 @@ impl BackgroundScanner {
             });
             let claude_root = entries[i].provider == "claude_code";
             let mut t = Tally::default();
-            walk(&self.sys, &children, r, 0, false, claude_root, &mut t, &mut 0);
+            walk_root(&self.sys, &children, r, claude_root, &mut t, &mut self.running_shells);
             if sharers.len() == 1 && !is_app_server {
                 per_entry.insert(i, t);
                 continue;
@@ -1205,11 +1299,7 @@ impl BackgroundScanner {
             );
             let var = if claude_root { "CLAUDE_CODE_SESSION_ID" } else { "CODEX_THREAD_ID" };
             for (kind, start, pid) in &t.found {
-                let sid = self.sys.process(*pid).and_then(|p| {
-                    let env: Vec<String> =
-                        p.environ().iter().map(|kv| kv.to_string_lossy().into_owned()).collect();
-                    env_session(&env, var).map(str::to_string)
-                });
+                let sid = self.sys.process(*pid).and_then(|p| env_value(p.environ(), var));
                 let target = sid
                     .and_then(|sid| sharers.iter().copied().find(|j| entries[*j].session_id == sid))
                     .or(if is_app_server { None } else { owner.get(&r).copied() });
@@ -1232,8 +1322,7 @@ impl BackgroundScanner {
             if let Some(kind) = agent_kind(p) {
                 found.add_proc(&kind, p.start_time(), orphan);
             } else {
-                let claude_root = entries[entry_idx].provider == "claude_code";
-                walk(&self.sys, &children, orphan, 0, true, claude_root, &mut found, &mut 0);
+                walk_root(&self.sys, &children, orphan, false, &mut found, &mut self.running_shells);
             }
             let tally = per_entry.entry(entry_idx).or_default();
             for (kind, start, pid) in found.found {
@@ -1319,42 +1408,16 @@ impl BackgroundScanner {
                 }
                 for (kind, n) in counts {
                     if root.is_some() && walk_visible(kind) {
+                        if kind == "shell" {
+                            tally.corroborate_shells(n, inv.at_ms);
+                        }
                         continue;
                     }
                     tally.at_least(kind, n);
                 }
             }
 
-            let report: Vec<BackgroundItem> = tally
-                .kinds
-                .iter()
-                .map(|(kind, (count, oldest))| BackgroundItem {
-                    kind: kind.clone(),
-                    count: *count,
-                    oldest_started_at: (*oldest != u64::MAX)
-                        .then(|| ms_to_rfc3339_utc((*oldest as i64) * 1000)),
-                })
-                .collect();
-
-            if report != e.state.reported {
-                let meta = EnqueueMeta {
-                    source_kind: "observer".to_string(),
-                    provider: Some(e.provider.clone()),
-                    provider_version: None,
-                    session_id: Some(e.session_id.clone()),
-                    turn_id: None,
-                    occurred_at_ms: now_ms,
-                };
-                store::outbox_enqueue(
-                    conn,
-                    WireEvent::SessionBackground(SessionBackgroundPayload {
-                        items: report.clone(),
-                    }),
-                    meta,
-                )?;
-                e.state.reported = report;
-                save_state(conn, &e.provider, &e.session_id, &e.state)?;
-            }
+            report_background(conn, e, &tally, now_ms)?;
 
             // What the session is about and what it last said (the agent's own records).
             if !root_dead {
@@ -1382,46 +1445,172 @@ impl BackgroundScanner {
     }
 }
 
-/// Count agent CLIs (top-most only) and, under a Claude root, Bash-tool shells that run no
-/// agent. `in_shell` is true below a Bash-tool shell.
-#[allow(clippy::too_many_arguments)]
-fn walk(
+fn report_background(conn: &Connection, e: &mut Entry, tally: &Tally, now_ms: i64) -> Result<(), String> {
+    let report: Vec<BackgroundItem> = tally
+        .kinds
+        .iter()
+        .map(|(kind, (count, oldest))| BackgroundItem {
+            kind: kind.clone(),
+            count: *count,
+            oldest_started_at: (*oldest != u64::MAX)
+                .then(|| ms_to_rfc3339_utc((*oldest as i64) * 1000)),
+        })
+        .collect();
+
+    if report != e.state.reported {
+        let meta = EnqueueMeta {
+            source_kind: "observer".to_string(),
+            provider: Some(e.provider.clone()),
+            provider_version: None,
+            session_id: Some(e.session_id.clone()),
+            turn_id: None,
+            occurred_at_ms: now_ms,
+        };
+        store::outbox_enqueue(
+            conn,
+            WireEvent::SessionBackground(SessionBackgroundPayload {
+                items: report.clone(),
+            }),
+            meta,
+        )?;
+        e.state.reported = report;
+        save_state(conn, &e.provider, &e.session_id, &e.state)?;
+    }
+    Ok(())
+}
+
+/// Keep the extra environment lookup specific to launchers that can wait for a
+/// command. Git's native launcher retains the marker even when MSYS hides it.
+fn refresh_shell_markers(sys: &mut System, pids: &[Pid]) {
+    let launchers: Vec<_> = pids
+        .iter()
+        .copied()
+        .filter(|pid| {
+            let Some(p) = sys.process(*pid) else { return false };
+            p.environ().is_empty()
+                && SHELLS.contains(&proc_name(p).as_str())
+                && matches!(
+                    tool_shell_argv(p.cmd().iter().filter_map(|arg| arg.to_str())),
+                    Some(ToolShell::BashStdin | ToolShell::PowerShellLauncher)
+                )
+        })
+        .collect();
+    if !launchers.is_empty() {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&launchers),
+            false,
+            ProcessRefreshKind::nothing().with_environ(UpdateKind::OnlyIfNotSet),
+        );
+    }
+}
+
+fn walk_root(
     sys: &System,
+    children: &HashMap<Pid, Vec<Pid>>,
+    root: Pid,
+    claude: bool,
+    tally: &mut Tally,
+    running: &mut RunningShells,
+) {
+    let lookup = |pid| sys.process(pid)
+        .filter(|p| !matches!(p.status(), ProcessStatus::Zombie))
+        .map(WalkProcess::from);
+    walk(&lookup, children, root, 0, None, claude, tally, running);
+}
+
+/// The walk borrows the process environment and only looks up the marker it needs.
+struct WalkProcess<'a> {
+    name: String,
+    argv: Vec<String>,
+    start: u64,
+    env: &'a [OsString],
+}
+
+impl<'a> From<&'a Process> for WalkProcess<'a> {
+    fn from(p: &'a Process) -> Self {
+        Self {
+            name: proc_name(p),
+            argv: p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect(),
+            start: p.start_time(),
+            env: p.environ(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ShellWork {
+    oldest: Option<u64>,
+    long_lived: bool,
+    agent: bool,
+}
+
+impl ShellWork {
+    fn observe(&mut self, p: &WalkProcess, wrapper: bool) {
+        // A waiting Git Bash already has an MSYS bash with identical argv and a
+        // console host. Neither that pair nor another fork of the wrapper is a job.
+        if wrapper || p.name == "conhost" || (p.name == "bash" && p.argv.len() <= 1) {
+            return;
+        }
+        let oldest = self.oldest.get_or_insert(p.start);
+        if *oldest == 0 || (p.start > 0 && p.start < *oldest) {
+            *oldest = p.start;
+        }
+        if !self.long_lived {
+            self.long_lived = runs_long_lived(p);
+        }
+    }
+}
+
+/// Count top-most agents. Collect payload evidence in the same bounded walk, once
+/// per outer tool shell. An agent below it always takes precedence over the shell.
+#[allow(clippy::too_many_arguments)]
+fn walk<'a>(
+    lookup: &impl Fn(Pid) -> Option<WalkProcess<'a>>,
     children: &HashMap<Pid, Vec<Pid>>,
     pid: Pid,
     depth: usize,
-    in_shell: bool,
+    mut in_shell: Option<&mut ShellWork>,
     claude_root: bool,
     tally: &mut Tally,
-    visited: &mut usize,
+    running: &mut RunningShells,
 ) {
     if depth >= MAX_DEPTH {
         return;
     }
     let Some(kids) = children.get(&pid) else { return };
     for kid in kids {
-        *visited += 1;
-        if *visited > MAX_NODES {
+        tally.visited += 1;
+        if tally.visited > MAX_NODES {
             return;
         }
-        let Some(p) = sys.process(*kid) else { continue };
-        if let Some(kind) = agent_kind(p) {
-            tally.add_proc(&kind, p.start_time(), *kid);
-            continue;
-        }
-        let name = proc_name(p);
-        if claude_root && !in_shell && SHELLS.contains(&name.as_str()) && is_bash_tool_shell(p) {
-            let before = tally.agents();
-            walk(sys, children, *kid, depth + 1, true, claude_root, tally, visited);
-            if tally.agents() == before {
-                // A shell Claude waits on (build, tests, a watcher loop) is work; one running
-                // a dev server or a follower never ends on its own, so it is not.
-                let kind = if runs_long_lived(sys, children, *kid) { "server" } else { "shell" };
-                tally.add_proc(kind, p.start_time(), *kid);
+        let Some(p) = lookup(*kid) else { continue };
+        if let Some(kind) = agent_kind_argv(&p.name, &p.argv) {
+            if let Some(work) = in_shell.as_deref_mut() {
+                work.observe(&p, false);
+                work.agent = true;
             }
+            tally.add_proc(&kind, p.start, *kid);
             continue;
         }
-        walk(sys, children, *kid, depth + 1, in_shell, claude_root, tally, visited);
+        let shell = if claude_root && SHELLS.contains(&p.name.as_str()) {
+            tool_shell_argv(p.argv.iter().map(String::as_str))
+        } else {
+            None
+        };
+        if let Some(work) = in_shell.as_deref_mut() {
+            work.observe(&p, shell.is_some());
+        } else if shell.is_some() || (claude_root && running.since.contains_key(&(*kid, p.start))) {
+            // After exec the cached PID can itself be the server or watcher.
+            let mut work = ShellWork {
+                long_lived: shell.is_none() && runs_long_lived(&p),
+                ..ShellWork::default()
+            };
+            walk(lookup, children, *kid, depth + 1, Some(&mut work), claude_root, tally, running);
+            let state = shell.map_or(ShellState::Unknown, |s| s.state(&p));
+            tally.add_shell(*kid, p.start, state, work, running);
+            continue;
+        }
+        walk(lookup, children, *kid, depth + 1, in_shell.as_deref_mut(), claude_root, tally, running);
     }
 }
 
@@ -1515,29 +1704,13 @@ fn is_long_lived_argv(argv: &[String]) -> bool {
     }
 }
 
-/// Whether a Bash-tool shell (or anything under it) runs a server or watcher.
-fn runs_long_lived(sys: &System, children: &HashMap<Pid, Vec<Pid>>, shell: Pid) -> bool {
-    let mut stack = vec![(shell, 0usize)];
-    let mut seen = 0usize;
-    while let Some((pid, depth)) = stack.pop() {
-        seen += 1;
-        if seen > 500 || depth > 8 {
-            break;
-        }
-        if pid != shell {
-            if let Some(p) = sys.process(pid) {
-                let argv: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().to_string()).collect();
-                let argv = if argv.is_empty() { vec![proc_name(p)] } else { argv };
-                if is_long_lived_argv(&argv) {
-                    return true;
-                }
-            }
-        }
-        for k in children.get(&pid).into_iter().flatten() {
-            stack.push((*k, depth + 1));
-        }
+/// A server or watcher anywhere in a tool shell's payload makes it a server.
+fn runs_long_lived(p: &WalkProcess) -> bool {
+    if p.argv.is_empty() {
+        is_long_lived_argv(std::slice::from_ref(&p.name))
+    } else {
+        is_long_lived_argv(&p.argv)
     }
-    false
 }
 
 /// Claude's `Stop`/`StopFailure` inventory (`background_tasks`, `session_crons`) as
@@ -1644,18 +1817,103 @@ pub fn notification_task_ids(prompt: &str) -> Vec<String> {
     ids
 }
 
-/// Claude Code runs Bash-tool commands through a shell that sources its shell snapshot. On
-/// Windows its shell tool instead starts `cmd.exe /c "... powershell.exe -Command
-/// $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT ..."` (the script itself travels in the
-/// environment), so that variable's name marks the shell there.
-fn is_bash_tool_shell(p: &Process) -> bool {
-    let argv: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    is_bash_tool_argv(&argv)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolShell {
+    Snapshot,
+    BashStdin,
+    PowerShellLauncher,
+    PowerShellHandover,
 }
 
-fn is_bash_tool_argv(argv: &[String]) -> bool {
-    argv.iter()
-        .any(|a| a.contains("shell-snapshots") || a.contains("CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT"))
+#[derive(Debug, PartialEq, Eq)]
+enum ShellState {
+    Waiting,
+    Running(u64),
+    Missing,
+    Unknown,
+}
+
+/// Claude Code 2.1.346 can pass the command on stdin. Match its bootstrap as a
+/// whole so a reference to a single variable in a normal command doesn't qualify.
+fn tool_shell_argv<'a>(argv: impl Iterator<Item = &'a str>) -> Option<ToolShell> {
+    let mut legacy = None;
+    for arg in argv {
+        if arg.contains("__CLAUDE_MARK_PATH")
+            && arg.contains("__claude_bytes")
+            && arg.contains("__claude_line")
+            && arg.contains("builtin read")
+        {
+            return Some(ToolShell::BashStdin);
+        }
+        if arg.contains("CLAUDE_CODE_SHELL_HANDOVER_PATH") && arg.contains("$__claudeCode") {
+            return Some(ToolShell::PowerShellHandover);
+        }
+        if arg.contains("CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT") {
+            legacy = Some(ToolShell::PowerShellLauncher);
+        } else if arg.contains("shell-snapshots") {
+            legacy = Some(ToolShell::Snapshot);
+        }
+    }
+    legacy
+}
+
+impl ToolShell {
+    fn state(self, p: &WalkProcess) -> ShellState {
+        match self {
+            Self::Snapshot => ShellState::Running(p.start),
+            // cmd /c may carry the ordinary PowerShell launcher even when the
+            // script it launches waits for a file handover. Never read that script.
+            Self::PowerShellLauncher if env_value(p.env, "CLAUDE_CODE_SHELL_HANDOVER_PATH").is_none() => {
+                ShellState::Running(p.start)
+            }
+            Self::PowerShellHandover | Self::PowerShellLauncher => ShellState::Unknown,
+            Self::BashStdin => {
+                let Some(path) = env_value(p.env, "__CLAUDE_MARK_PATH") else { return ShellState::Unknown };
+                let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+                    .filter(|dir| !dir.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| crate::core::platform::user_home_dir().map(|h| h.join(".claude")));
+                let Some(base) = base else { return ShellState::Unknown };
+                bash_marker(&base.join("session-env"), Path::new(path))
+            }
+        }
+    }
+}
+
+fn marker_in_dir(dir: &Path, path: &Path) -> bool {
+    // Windows Path components handle both separators. Git Bash uses a drive
+    // letter and forward slashes even when our config directory uses backslashes.
+    let Some(session) = path.parent() else { return false };
+    session.parent() == Some(dir)
+        && session.file_name().is_some()
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("bash-"))
+}
+
+/// Claude appends a byte before the blocking read and one after it. The second
+/// write dates the command. The file can disappear during work.
+/// Only stat a marker under Claude's local session directory, never read its contents.
+fn bash_marker(dir: &Path, path: &Path) -> ShellState {
+    if !marker_in_dir(dir, path) {
+        return ShellState::Unknown;
+    }
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ShellState::Missing,
+        Err(_) => return ShellState::Unknown,
+    };
+    if !meta.is_file() {
+        return ShellState::Unknown;
+    }
+    match meta.len() {
+        0 | 1 => ShellState::Waiting,
+        2 => ShellState::Running(
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs()),
+        ),
+        _ => ShellState::Unknown,
+    }
 }
 
 /// Whether a process is orphaned: parent missing, parent PID reused (started after this
@@ -1677,9 +1935,9 @@ fn is_orphan_candidate_name(name: &str) -> bool {
 }
 
 /// Value of `var` in `KEY=VALUE` environment entries, ignoring empty values.
-fn env_session<'a>(environ: &'a [String], var: &str) -> Option<&'a str> {
+fn env_value<'a>(environ: &'a [OsString], var: &str) -> Option<&'a str> {
     environ.iter().find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
+        let (k, v) = kv.to_str()?.split_once('=')?;
         (k == var && !v.is_empty()).then_some(v)
     })
 }
@@ -2059,17 +2317,285 @@ mod tests {
 
     #[test]
     fn claude_tool_shells_are_recognised_on_every_platform() {
-        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert!(is_bash_tool_argv(&v(
-            "/bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test'"
-        )));
+        let recognized = |s: &str| tool_shell_argv(std::iter::once(s)).is_some();
+        assert!(recognized(
+            "/bin/zsh -c source /tmp/shell-snapshots/snapshot-zsh-1.sh && eval 'npm test'"
+        ));
         // Windows: `cmd.exe /q /d /s /c "chcp 65001 >nul & powershell.exe ... -Command
         // \"$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT; ...\" > ...\tasks\b1.output"`.
-        assert!(is_bash_tool_argv(&v(
+        assert!(recognized(
             r#"C:\Windows\System32\cmd.exe /q /d /s /c ""C:\Windows\System32\chcp.com" 65001 >nul & "powershell.exe" -NoProfile -Command "$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT; Invoke-Expression -Command $__claudeCodeScript" > "C:\Temp\claude\tasks\b1.output" 2>&1""#
-        )));
-        assert!(!is_bash_tool_argv(&v("cmd.exe /c npm run build")));
-        assert!(!is_bash_tool_argv(&v("powershell.exe -NoProfile -File build.ps1")));
+        ));
+        assert!(!recognized("cmd.exe /c npm run build"));
+        assert!(!recognized("powershell.exe -NoProfile -File build.ps1"));
+    }
+
+    // The bootstrap is one -c argument, including the literal backslashes. The
+    // command itself never appears here.
+    const STDIN_WRAPPER: &str = concat!(
+        r#"(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )) && \builtin printf . >> "$__CLAUDE_MARK_PATH" && "#,
+        r#"IFS= \builtin read -r -d '' __claude_bytes && [[ $__claude_bytes == [0-9][0-9][0-9][0-9][0-9] ]] && "#,
+        r#"LC_ALL=C IFS= \builtin read -r -N "$__claude_bytes" __claude_line && \builtin printf . >> "$__CLAUDE_MARK_PATH" "#,
+        r#"|| { \builtin echo 'This command did not run. The shell stopped waiting. Run it again.'; \builtin exit 126; }; "#,
+        r#"SECONDS=0; eval "\builtin unset -v __CLAUDE_MARK_PATH __claude_bytes __claude_line; $__claude_line""#,
+    );
+
+    // PID is the one-based row number, 0 is the Claude root.
+    fn walk_tree(rows: &[(u32, u64, &[&str])]) -> Tally {
+        scan_tree(rows, &mut RunningShells::default())
+    }
+
+    fn scan_tree(rows: &[(u32, u64, &[&str])], running: &mut RunningShells) -> Tally {
+        running.retain_live(|pid| rows.get(pid.as_u32() as usize - 1).map(|row| row.1));
+        let mut children = HashMap::<Pid, Vec<Pid>>::new();
+        for (i, (parent, _, _)) in rows.iter().enumerate() {
+            children.entry(Pid::from_u32(*parent)).or_default().push(Pid::from_u32(i as u32 + 1));
+        }
+        let lookup = |pid: Pid| {
+            let (_, start, args) = rows[pid.as_u32() as usize - 1];
+            Some(WalkProcess {
+                name: base_name(args[0]),
+                argv: args.iter().map(|a| a.to_string()).collect(),
+                start,
+                env: &[],
+            })
+        };
+        let mut t = Tally::default();
+        walk(&lookup, &children, Pid::from_u32(0), 0, None, true, &mut t, running);
+        t
+    }
+
+    #[test]
+    fn waiting_git_bash_is_idle_and_each_running_tree_counts_once() {
+        let launcher = &[r"C:\Tools\Git\bin\bash.exe", "-c", STDIN_WRAPPER][..];
+        let msys = &[r"C:\Tools\Git\usr\bin\bash.exe", "-c", STDIN_WRAPPER][..];
+        let mut rows = vec![(0, 10, launcher), (1, 10, msys), (2, 10, &["conhost.exe"][..])];
+        let mut idle = walk_tree(&rows);
+        idle.corroborate_shells(1, 50_000);
+        assert!(idle.kinds.is_empty());
+        // If only the MSYS executable is readable, it still isn't evidence of work.
+        assert!(walk_tree(&[(0, 10, launcher), (1, 10, &["bash.exe"])]).kinds.is_empty());
+        rows.push((2, 40, msys));
+        rows.push((4, 41, &["cmd.exe", "/c", "batch-job.bat"]));
+        let t = walk_tree(&rows);
+        assert_eq!(t.found, [("shell".into(), 41, Pid::from_u32(1))]);
+        rows.push((5, 42, &["node.exe", r"C:\Tools\npm-cli.js", "run", "dev"]));
+        assert_eq!(walk_tree(&rows).found, [("server".into(), 41, Pid::from_u32(1))]);
+        rows.push((5, 43, &["codex.exe", "exec"]));
+        assert_eq!(walk_tree(&rows).found, [("codex".into(), 43, Pid::from_u32(7))]);
+    }
+
+    #[test]
+    fn unix_stdin_shell_needs_work_and_legacy_launchers_still_count() {
+        let shell = &["/bin/bash", "-c", STDIN_WRAPPER][..];
+        let t = walk_tree(&[
+            (0, 10, shell),
+            (0, 15, shell),
+            (2, 30, &["python3", "job.py"]),
+            (0, 20, &["bash", "-c", "echo $__CLAUDE_MARK_PATH"]),
+            (4, 21, &["sleep", "15"]),
+            (0, 40, &["zsh", "-c", "source /tmp/shell-snapshots/setup.sh && eval 'wait'"]),
+        ]);
+        assert_eq!(t.kinds["shell"], (2, 30));
+        assert_eq!(t.found.len(), 2);
+    }
+
+    #[test]
+    fn windows_git_bash_marker_has_drive_letter_and_forward_slashes() {
+        let path = format!("C:/Sandbox/.claude/session-env/{SESSION}/bash-22222222-2222-4333-8444-555555555555");
+        let dir = Path::new("C:/Sandbox/.claude/session-env");
+        assert!(marker_in_dir(dir, Path::new(&path)));
+        assert!(!marker_in_dir(&dir.join("other"), Path::new(&path)));
+        #[cfg(windows)]
+        assert!(marker_in_dir(Path::new(r"C:\Sandbox\.claude\session-env"), Path::new(&path)));
+    }
+
+    #[test]
+    fn marker_dates_a_childless_command_and_cleanup_requires_corroboration() {
+        let dir = std::env::temp_dir().join(format!("aoc-marker-{}", rand::random::<u64>()));
+        let path = dir.join(SESSION).join("bash-1234");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pid = Pid::from_u32(1);
+        let mut running = RunningShells::default();
+        let mut t = Tally::default();
+        std::fs::write(&path, ".").unwrap();
+        assert_eq!(bash_marker(&dir, &path), ShellState::Waiting);
+        t.add_shell(pid, 10, bash_marker(&dir, &path), ShellWork::default(), &mut running);
+        t.corroborate_shells(1, 50_000);
+        assert!(t.kinds.is_empty());
+
+        std::fs::write(&path, "..").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        t.add_shell(pid, 10, bash_marker(&dir, &path), ShellWork::default(), &mut running);
+        assert_eq!(t.kinds["shell"], (1, modified));
+        assert_eq!(bash_marker(&dir.join("other"), &path), ShellState::Unknown);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut t = Tally::default();
+        t.add_shell(pid, 10, bash_marker(&dir, &path), ShellWork::default(), &mut running);
+        assert_eq!(t.kinds["shell"], (1, modified));
+
+        // After an observer restart the first positive evidence must be found again.
+        let mut running = RunningShells::default();
+        let mut t = Tally::default();
+        t.add_shell(pid, 10, bash_marker(&dir, &path), ShellWork::default(), &mut running);
+        assert!(t.kinds.is_empty());
+        t.corroborate_shells(1, 5_000); // older Stop
+        assert!(t.kinds.is_empty());
+        t.add_proc("shell", 20, Pid::from_u32(2));
+        t.corroborate_shells(1, 50_000);
+        assert_eq!(t.kinds["shell"], (1, 20));
+        t.corroborate_shells(3, 50_000); // at most one extra live wrapper
+        assert_eq!(t.kinds["shell"], (2, 20));
+        // Only an observed child can establish a persistent start after cleanup.
+        for (oldest, expected) in [(Some(55), 55), (Some(40), 40), (None, 40)] {
+            let mut next = Tally::default();
+            let work = ShellWork { oldest, ..ShellWork::default() };
+            next.add_shell(pid, 10, ShellState::Missing, work, &mut running);
+            assert_eq!(next.kinds["shell"], (1, expected));
+        }
+    }
+
+    #[test]
+    fn stop_only_supports_eligible_shells_while_the_inventory_stands() {
+        let mut running = RunningShells::default();
+        let pid = Pid::from_u32(1);
+        let mut scan = |start, state, listed| {
+            let mut t = Tally::default();
+            t.add_shell(pid, start, state, ShellWork::default(), &mut running);
+            t.corroborate_shells(listed, 50_000);
+            t.kinds.get("shell").copied()
+        };
+        // An older command's Stop must not attach to a newly spawned spare.
+        assert_eq!(scan(51, ShellState::Missing, 1), None);
+        assert_eq!(scan(51, ShellState::Waiting, 1), None);
+        for _ in 0..2 {
+            assert_eq!(scan(45, ShellState::Missing, 1), Some((1, 50)));
+        }
+        assert_eq!(scan(45, ShellState::Missing, 0), None);
+        assert_eq!(scan(45, ShellState::Missing, 1), Some((1, 50)));
+        assert_eq!(scan(45, ShellState::Waiting, 1), None);
+        // Positive waiting evidence must also evict any previously cached start.
+        assert_eq!(scan(45, ShellState::Running(48), 0), Some((1, 48)));
+        assert_eq!(scan(45, ShellState::Waiting, 1), None);
+        assert_eq!(scan(45, ShellState::Missing, 0), None);
+        assert!(running.since.is_empty());
+    }
+
+    #[test]
+    fn cached_shell_exec_into_a_watcher_or_dev_server_is_not_busy() {
+        for command in [&["tail", "-f", "sample.log"], &["npm", "run", "dev"]] {
+            let mut running = RunningShells::default();
+            let t = scan_tree(&[
+                (0, 10, &["bash", "-c", STDIN_WRAPPER]),
+                (1, 20, &["sleep", "15"]),
+            ], &mut running);
+            assert_eq!(t.kinds["shell"], (1, 20));
+            let after_exec = scan_tree(&[(0, 10, command)], &mut running);
+            assert_eq!(after_exec.found, [("server".into(), 20, Pid::from_u32(1))]);
+        }
+    }
+
+    #[test]
+    fn shell_survives_child_gaps_and_agent_exit_but_not_pid_reuse() {
+        let shell = (0, 10, &["bash", "-c", STDIN_WRAPPER][..]);
+        let mut running = RunningShells::default();
+        let agent = (1, 32, &["codex", "exec"][..]);
+        let server = (1, 45, &["python", "-m", "http.server"][..]);
+        // An agent is itself evidence that the command began.
+        let first = scan_tree(&[shell, agent], &mut running);
+        assert_eq!(first.found, [("codex".into(), 32, Pid::from_u32(2))]);
+        assert_eq!(scan_tree(&[shell], &mut running).kinds["shell"], (1, 32));
+        assert_eq!(scan_tree(&[shell, server], &mut running).kinds["server"], (1, 32));
+        let again = scan_tree(&[shell, (1, 60, agent.2)], &mut running);
+        assert_eq!(again.found, [("codex".into(), 60, Pid::from_u32(2))]);
+        assert_eq!(scan_tree(&[shell], &mut running).kinds["shell"], (1, 32));
+        let reused = (0, 70, shell.2);
+        assert!(scan_tree(&[reused], &mut running).kinds.is_empty());
+        assert!(running.since.is_empty());
+        let unknown = (0, 0, shell.2);
+        scan_tree(&[unknown, agent], &mut running);
+        assert!(scan_tree(&[unknown], &mut running).kinds.is_empty());
+    }
+
+    fn background_events(conn: &Connection) -> Vec<Vec<BackgroundItem>> {
+        let mut stmt = conn.prepare("SELECT body FROM outbox WHERE type = 'session.background' ORDER BY seq").unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(0)).unwrap().map(|row| {
+            let ev: EventEnvelope = serde_json::from_str(&row.unwrap()).unwrap();
+            let WireEvent::SessionBackground(payload) = ev.event else { unreachable!() };
+            payload.items
+        }).collect()
+    }
+
+    #[test]
+    fn polling_loop_enqueues_only_start_and_exit() {
+        let conn = start_turn("claude_code", &hook_fields(Some(true), Some(GONE_PROCESS)));
+        let mut entry = BackgroundScanner::load_entries(&conn).unwrap().pop().unwrap();
+        let mut running = RunningShells::default();
+        let shell = (0, 10, &["bash", "-c", STDIN_WRAPPER][..]);
+        for i in 0..4 {
+            let start = 30 + i * 10;
+            let t = scan_tree(&[shell, (1, start, &["sleep", "10"])], &mut running);
+            report_background(&conn, &mut entry, &t, start as i64 * 1000).unwrap();
+            let gap = scan_tree(&[shell], &mut running);
+            report_background(&conn, &mut entry, &gap, start as i64 * 1000 + 5000).unwrap();
+        }
+        let gone = scan_tree(&[], &mut running);
+        assert!(running.since.is_empty());
+        report_background(&conn, &mut entry, &gone, 80_000).unwrap();
+        assert_eq!(background_events(&conn), vec![
+            vec![BackgroundItem {
+                kind: "shell".into(),
+                count: 1,
+                oldest_started_at: Some(ms_to_rfc3339_utc(30_000)),
+            }],
+            vec![],
+        ]);
+    }
+
+    #[test]
+    fn foreground_shell_events_match_snapshot_shells_during_a_turn() {
+        let events = |script: &str| {
+            let conn = start_turn("claude_code", &hook_fields(Some(true), Some(GONE_PROCESS)));
+            let state = store::adapter_state_get(&conn, "claude_code", SESSION).unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&state).unwrap()["current_turn_id"], "turn-1");
+            let mut entry = BackgroundScanner::load_entries(&conn).unwrap().pop().unwrap();
+            let mut running = RunningShells::default();
+            for start in [20, 30] {
+                let rows = [(0, start, &["bash", "-c", script][..]), (1, start, &["job"][..])];
+                for scan in [&rows[..], &rows[..], &[]] {
+                    let t = scan_tree(scan, &mut running);
+                    report_background(&conn, &mut entry, &t, now_epoch_ms()).unwrap();
+                }
+            }
+            background_events(&conn)
+        };
+        let legacy = events("source /tmp/shell-snapshots/setup.sh && job");
+        assert_eq!(legacy.iter().map(Vec::len).collect::<Vec<_>>(), [1, 0, 1, 0]);
+        assert_eq!(events(STDIN_WRAPPER), legacy);
+    }
+
+    #[test]
+    fn powershell_handover_is_distinct_from_legacy_launcher() {
+        let launcher = "$__claudeCodeScript = $env:CLAUDE_CODE_SHELL_LAUNCHER_SCRIPT";
+        let handover = "$__claudeCode = @{ Path = $env:CLAUDE_CODE_SHELL_HANDOVER_PATH }";
+        let t = walk_tree(&[
+            (0, 10, &["cmd.exe", "/c", launcher]),
+            (1, 11, &["powershell.exe", "-Command", launcher]),
+            (0, 20, &["pwsh", "-Command", handover]),
+            (0, 30, &["pwsh", "-Command", handover]),
+            (4, 40, &["python", "-m", "http.server"]),
+        ]);
+        assert_eq!(t.kinds["shell"], (1, 10));
+        assert_eq!(t.kinds["server"], (1, 40));
+        let cmd = WalkProcess {
+            name: "cmd".into(),
+            start: 10,
+            argv: vec![launcher.into()],
+            env: &["CLAUDE_CODE_SHELL_HANDOVER_PATH=placeholder".into()],
+        };
+        assert_eq!(ToolShell::PowerShellLauncher.state(&cmd), ShellState::Unknown);
     }
 
     #[test]
@@ -2150,8 +2676,8 @@ mod tests {
     }
 
     #[test]
-    fn env_session_extracts_exact_non_empty_value() {
-        let env: Vec<String> = [
+    fn env_value_extracts_exact_non_empty_value() {
+        let env: Vec<OsString> = [
             "PATH=/usr/bin",
             "CLAUDE_CODE_SESSION_ID_EXTRA=wrong",
             "CLAUDE_CODE_SESSION_ID=sess-123",
@@ -2160,14 +2686,14 @@ mod tests {
             "MALFORMED",
         ]
         .into_iter()
-        .map(String::from)
+        .map(OsString::from)
         .collect();
 
-        assert_eq!(env_session(&env, "CLAUDE_CODE_SESSION_ID"), Some("sess-123"));
-        assert_eq!(env_session(&env, "CODEX_THREAD_ID"), Some("thread=456"));
-        assert_eq!(env_session(&env, "EMPTY_VAR"), None);
-        assert_eq!(env_session(&env, "MALFORMED"), None);
-        assert_eq!(env_session(&env, "MISSING"), None);
+        assert_eq!(env_value(&env, "CLAUDE_CODE_SESSION_ID"), Some("sess-123"));
+        assert_eq!(env_value(&env, "CODEX_THREAD_ID"), Some("thread=456"));
+        assert_eq!(env_value(&env, "EMPTY_VAR"), None);
+        assert_eq!(env_value(&env, "MALFORMED"), None);
+        assert_eq!(env_value(&env, "MISSING"), None);
     }
 }
 
@@ -2182,29 +2708,26 @@ mod live {
         let pid: u32 = std::env::var("AOC_BG_PID").unwrap().parse().unwrap();
         let mut sys = System::new();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            false,
-            ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
-        );
         let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
         for (p, proc_) in sys.processes() {
             if let Some(parent) = proc_.parent() {
                 children.entry(parent).or_default().push(*p);
             }
         }
-        let mut stack = vec![(Pid::from_u32(pid), 0usize)];
-        while let Some((p, d)) = stack.pop() {
-            if let Some(proc_) = sys.process(p) {
-                let cmd: Vec<String> = proc_.cmd().iter().take(3).map(|a| a.to_string_lossy().chars().take(60).collect()).collect();
-                println!("{}{} {} {:?} -> {:?}", "  ".repeat(d), p, proc_name(proc_), cmd, agent_kind(proc_));
-            }
-            for k in children.get(&p).cloned().unwrap_or_default() {
-                stack.push((k, d + 1));
-            }
+        let mut pids = vec![Pid::from_u32(pid)];
+        let mut i = 0;
+        while i < pids.len() && pids.len() < MAX_NODES {
+            pids.extend_from_slice(children.get(&pids[i]).map_or(&[], Vec::as_slice));
+            i += 1;
         }
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&pids),
+            false,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        refresh_shell_markers(&mut sys, &pids);
         let mut tally = Tally::default();
-        walk(&sys, &children, Pid::from_u32(pid), 0, false, true, &mut tally, &mut 0);
+        walk_root(&sys, &children, Pid::from_u32(pid), true, &mut tally, &mut RunningShells::default());
         println!("TALLY {:?}", tally.kinds);
     }
 }
