@@ -123,6 +123,12 @@ export function QuotaRing({
 /** Claude, Codex, Antigravity: the order every meter keeps, so a bar's place names its agent. */
 export const METER_PROVIDERS = ["claude_code", "codex", "antigravity"] as const satisfies readonly QuotaProvider[];
 
+const PROVIDER_SHORT_NAME: Record<QuotaProvider, string> = {
+  claude_code: "Claude",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
+
 export function barTitle(provider: QuotaProvider, q: AccountQuota | undefined, now: number): string {
   if (!q) return `${PROVIDER_LABEL[provider]}: no account on this machine`;
   return `${PROVIDER_LABEL[provider]} · ${quotaTitle(q, now)}`;
@@ -149,8 +155,15 @@ export function QuotaBars({
   ];
   if (!quotas.some(Boolean)) return null;
   const titles = METER_PROVIDERS.map((p, i) => barTitle(p, quotas[i], at));
+  // On hover, only the week left per agent; the full detail stays for screen readers.
+  const short = METER_PROVIDERS.map((p, i) => {
+    const q = quotas[i];
+    const l = q && left(q, at);
+    const pct = !l ? "–" : l.reset ? "reset" : l.pct === null ? "no reading" : `${Math.round(l.pct)}%`;
+    return `${PROVIDER_SHORT_NAME[p]} ${pct}`;
+  });
   return (
-    <span className={`q-bars q-${size}`} role="img" aria-label={titles.join("; ")} title={titles.join("\n")}>
+    <span className={`q-bars q-${size}`} role="img" aria-label={titles.join("; ")} title={short.join("\n")}>
       {METER_PROVIDERS.map((p, i) => {
         const q = quotas[i];
         const l = q && left(q, at);

@@ -45,6 +45,7 @@ describe("machine quota bars and warnings", () => {
     }
     expect(html).not.toContain("spare@example.com");
     expect(html).not.toContain("ms-warning");
+    expect(html).toContain('title="Claude 7%\nCodex 22%\nAntigravity 54%"');
   });
 
   test("a bar shows the lowest readable account, including zero; missing agents keep their slot", () => {
