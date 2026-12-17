@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AccountQuota, Machine, SessionRow } from "@aoc/protocol";
 import { renderToStaticMarkup } from "react-dom/server";
 import { type MachineWork, MachineStrip } from "../src/components/MachinePanel";
-import { QuotaContext, quotaTitle } from "../src/components/Quota";
+import { barTitle, QuotaContext, quotaTitle } from "../src/components/Quota";
 import { createFixtureBundle } from "../src/fixtures/wallFixtures";
 
 const now = 1_800_000_000_000;
@@ -30,30 +30,31 @@ function tile(
   );
 }
 
-describe("machine agent rows", () => {
-  test("links accounts by machine, with the full quota and machine tooltips", () => {
+describe("machine quota bars and warnings", () => {
+  test("three bars in a fixed order: Claude, Codex, Antigravity, with every account in the tooltip", () => {
     const html = tile(desk, wall.quotas);
     expect(html).toContain('title="workstation · Windows · observer v0.2.0 · idle"');
+    const bars = html.match(/class="q-bar [^"]*"/g)!;
+    expect(bars).toHaveLength(3);
+    expect(bars[0]).toContain("q-low");
+    expect(bars[1]).toContain("q-warn");
     const linked = wall.quotas.filter((q) => q.machineIds.includes(desk.machineId));
-    for (const q of linked.filter((q) => q.provider !== "antigravity")) {
-      expect(html).toContain(`title="${quotaTitle(q, now)}"`);
+    for (const q of linked) {
+      if (q.provider === "antigravity" && q.pool !== "gemini") continue;
+      expect(html).toContain(barTitle(q.provider, q, now));
     }
-    // One Antigravity account covers the fleet, so its ring stays off the tiles.
-    expect(linked.some((q) => q.provider === "antigravity")).toBe(true);
-    expect(html).not.toContain("Anti-G");
-    expect(html).not.toContain("Antigravity");
     expect(html).not.toContain("spare@example.com");
-    expect(html).toContain("q-low");
-    expect(html).toContain("q-warn");
     expect(html).not.toContain("ms-warning");
   });
 
-  test("an agent seen only by its quota shows the lowest readable account, including zero", () => {
+  test("a bar shows the lowest readable account, including zero; missing agents keep their slot", () => {
     const spent = { ...codex, accountId: "spent", usedPct: 100 };
     for (const quotas of [[codex, spent], [spent, codex]]) {
       const html = tile({ ...desk, coverage: [] }, quotas);
-      expect(html.match(/class="ms-agent"/g)).toHaveLength(1);
-      expect(html).toContain(quotaTitle(spent, now));
+      const bars = html.match(/class="q-bar [^"]*"/g)!;
+      expect(bars).toEqual(['class="q-bar q-absent"', 'class="q-bar q-low"', 'class="q-bar q-absent"']);
+      expect(html).toContain(barTitle("codex", spent, now));
+      expect(html).toContain("Claude Code: no account on this machine");
       expect(html).not.toContain(quotaTitle(codex, now));
     }
     const html = tile(desk, [
@@ -66,13 +67,11 @@ describe("machine agent rows", () => {
     expect(html).not.toContain("q-low");
   });
 
-  test("quota off keeps installed and seen agents but hides empty hook probes", () => {
+  test("quota off shows no bars but keeps hook warnings for agents seen on the machine", () => {
     const machine = wall.machines.find((m) => m.machineId === "m-rip")!;
-    const html = tile(machine, [], wall.sessions.filter((s) => s.machineId !== machine.machineId));
-    expect(html).toContain("q-none");
-    expect(html).toContain("Claude");
-    expect(html).not.toContain("Codex");
-    expect(html).not.toContain("Anti-G");
+    const quiet = tile(machine, [], wall.sessions.filter((s) => s.machineId !== machine.machineId));
+    expect(quiet).not.toContain("q-bars");
+    expect(quiet).not.toContain("hooks not installed");
     expect(tile(machine, [], wall.sessions)).toContain('title="Codex: hooks not installed"');
     expect(tile(machine, wall.quotas)).toContain('title="Codex: hooks not installed"');
     const prior = { ...machine.coverage[1], lastEventAt: now - 60_000 };
@@ -127,12 +126,10 @@ describe("machine agent rows", () => {
     expect(html).not.toContain("ms-work");
   });
 
-  test("an older observer without metrics or coverage still shows sessions", () => {
+  test("an older observer without metrics or coverage shows neither bars nor warnings", () => {
     const html = tile({ ...desk, metrics: null, coverage: [] }, [], wall.sessions);
     expect(html).toContain("no metrics");
-    expect(html).toContain("Claude");
-    expect(html).toContain("Codex");
+    expect(html).not.toContain("q-bars");
     expect(html).not.toContain("ms-warning");
   });
 });
-

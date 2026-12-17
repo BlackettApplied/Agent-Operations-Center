@@ -23,7 +23,7 @@ import {
   WarnIcon,
 } from "./Icons";
 import { MachineUtilization } from "./metrics/MachineUtilization";
-import { QuotaRing, quotaTitle, useQuotaFor } from "./Quota";
+import { QuotaBars, useQuotaFor } from "./Quota";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
 async function machinePatchError(response: Response): Promise<string> {
@@ -42,8 +42,8 @@ function metricSeverity(pct: number): "ok" | "warn" | "high" {
   return "ok";
 }
 
-// One Antigravity account covers every machine, so only Claude and Codex need a per-machine ring.
-const MACHINE_AGENTS = ["claude_code", "codex"] as const satisfies readonly QuotaProvider[];
+// Antigravity has no hooks, so only Claude and Codex can warn about them.
+const HOOK_AGENTS = ["claude_code", "codex"] as const satisfies readonly QuotaProvider[];
 
 function coverageWarning(cov: MachineCoverage): string | null {
   const name = PROVIDER_LABEL[cov.provider];
@@ -68,40 +68,25 @@ function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: Se
   return { provider, quota, cov, seen, warning: seen && cov ? coverageWarning(cov) : null };
 }
 
-/** Claude over Codex: each signed-in account's quota ring, with a warning when its hooks are not reporting. */
-function MachineAgents({
-  machine,
-  sessions,
-  boardNow,
-}: {
-  machine: Machine;
-  sessions: SessionRow[];
-  boardNow: number;
-}) {
+/** Under the name: each agent whose hooks are not reporting, in the bars' order. */
+function MachineWarnings({ machine, sessions }: { machine: Machine; sessions: SessionRow[] }) {
   const agents = [
-    useMachineAgent(machine, MACHINE_AGENTS[0], sessions),
-    useMachineAgent(machine, MACHINE_AGENTS[1], sessions),
-  ];
+    useMachineAgent(machine, HOOK_AGENTS[0], sessions),
+    useMachineAgent(machine, HOOK_AGENTS[1], sessions),
+  ].filter((a) => a.warning);
+  if (agents.length === 0) return null;
   return (
-    <span className="ms-agents">
-      {agents
-        .filter((a) => a.seen)
-        .map((a) => (
-          <span key={a.provider} className="ms-agent" title={quotaTitle(a.quota, boardNow)}>
-            <QuotaRing quota={a.quota} now={boardNow} />
-            <span>{PROVIDER_SHORT_LABEL[a.provider]}</span>
-            {a.warning && (
-              <span
-                className={`ms-warning ${a.cov?.hooksInstalled ? "dropped" : "missing"}`}
-                role="img"
-                aria-label={a.warning}
-                title={a.warning}
-              >
-                <WarnIcon />
-              </span>
-            )}
-          </span>
-        ))}
+    <span className="ms-warnings">
+      {agents.map((a) => (
+        <span
+          key={a.provider}
+          className={`ms-warning ${a.cov?.hooksInstalled ? "dropped" : "missing"}`}
+          title={a.warning ?? undefined}
+        >
+          <WarnIcon />
+          <span>{PROVIDER_SHORT_LABEL[a.provider]}</span>
+        </span>
+      ))}
     </span>
   );
 }
@@ -194,12 +179,13 @@ export function MachineStrip({
                 aria-label={`Inspect and configure ${m.name}`}
                 title={title}
               >
+                <QuotaBars machineId={m.machineId} now={boardNow} size="lg" />
                 <span className="ms-identity">
                   <span className="ms-top">
                     <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
                     <span className="ms-name" title={title}>{m.name}</span>
                   </span>
-                  <MachineAgents machine={m} sessions={sessions} boardNow={boardNow} />
+                  <MachineWarnings machine={m} sessions={sessions} />
                 </span>
 
                 <span className="ms-metrics">

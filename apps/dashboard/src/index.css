@@ -1267,10 +1267,12 @@
   line-height: 1;
 }
 
-.g-head .q-ring {
-  margin: 0;
-  width: 1.2rem;
-  height: 1.2rem;
+.g-head .q-bars {
+  height: 1.8rem;
+  gap: 0.2rem;
+}
+.g-head .q-bar {
+  width: 0.4rem;
 }
 
 .g-tags {
@@ -2933,6 +2935,57 @@
 .q-ring.q-stale {
   opacity: 0.45;
 }
+
+/* Weekly quota as three bars, always Claude, Codex, Antigravity, each draining as its
+   account's week is used. Ring colors; an empty account tints its track coral so it never
+   reads as a slot with no account, which is a faint track. */
+.q-bars {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0.16rem;
+  height: 1.2rem;
+  flex: none;
+}
+.q-bar {
+  position: relative;
+  width: 0.3rem;
+  border-radius: 1px;
+  background: #2a323c;
+  overflow: hidden;
+}
+.q-bar > i {
+  position: absolute;
+  inset: auto 0 0;
+  background: #5fbf8a;
+}
+.q-bar.q-warn > i {
+  background: var(--amber);
+}
+.q-bar.q-low {
+  background: color-mix(in srgb, var(--coral) 32%, #2a323c);
+}
+.q-bar.q-low > i {
+  background: var(--coral);
+}
+.q-bar.q-none {
+  background: none;
+  outline: 1px dashed var(--ink-4);
+  outline-offset: -1px;
+}
+.q-bar.q-stale {
+  opacity: 0.45;
+}
+.q-bar.q-absent {
+  background: #1c232b;
+}
+.q-bars.q-lg {
+  height: auto;
+  gap: 0.22rem;
+}
+.q-bars.q-lg .q-bar {
+  width: 0.42rem;
+  border-radius: 2px;
+}
 .account-strip {
   margin-top: 0.6rem;
   padding-top: 0.6rem;
@@ -3106,7 +3159,7 @@
 
 .ms-machine {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(6.9rem, max-content);
+  grid-template-columns: auto minmax(0, 1fr) minmax(6.9rem, max-content);
   column-gap: 0.8rem;
   line-height: 1.55rem;
   min-height: 3lh;
@@ -3118,54 +3171,32 @@
   min-width: 0;
 }
 
-/* The name across the top, Claude and Codex beneath it. */
+/* Quota bars down the left edge, the name across the top, hook warnings beneath it. */
+.ms-machine > .q-bars {
+  grid-column: 1;
+}
+
 .ms-identity {
+  grid-column: 2;
   display: grid;
   grid-template-rows: repeat(3, 1lh);
   min-width: 0;
 }
 
-.ms-agents {
+.ms-warnings {
   grid-row: 2 / 4;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.ms-agent {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 1.05rem;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.ms-agent .q-ring {
-  flex: none;
-}
-
-/* As tall as the text, like the rings on session rows. */
-.ms-agent .q-ring {
-  width: 1em;
-  height: 1em;
-  margin: 0;
-}
-
-.ms-agent .q-none {
-  opacity: 1;
-}
-
-.ms-agent .q-none .q-track {
-  stroke-linecap: butt;
-}
-
-
 .ms-warning {
   display: inline-flex;
-  flex: none;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 1rem;
+  white-space: nowrap;
   color: var(--amber);
-  font-size: 1.05rem;
 }
 
 .ms-warning.missing {
@@ -3173,6 +3204,7 @@
 }
 
 .ms-metrics {
+  grid-column: 3;
   justify-content: center;
   border-left: 1px solid #252e38;
   padding-left: 0.75rem;
@@ -4345,23 +4377,13 @@ button.acct-card:disabled {
   }
 
   .ms-machine {
-    grid-template-columns: minmax(0, 1fr) minmax(7.3rem, max-content);
+    grid-template-columns: auto minmax(0, 1fr) minmax(7.3rem, max-content);
     column-gap: 0.6rem;
     line-height: 2.2rem;
   }
 
   .ms-machine .ms-name {
     font-size: 1.3rem;
-  }
-
-  .ms-agent {
-    font-size: 1.2rem;
-    gap: 0.3rem;
-  }
-
-  .ms-agent .q-ring {
-    width: 1em;
-    height: 1em;
   }
 
   .ms-metrics {

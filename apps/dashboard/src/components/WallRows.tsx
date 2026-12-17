@@ -43,7 +43,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { copyOrShow } from "../lib/clipboard";
-import { RowQuota } from "./Quota";
+import { QuotaBars } from "./Quota";
 
 export type ConfKind = "confirmed" | "inferred" | "last_known";
 
@@ -249,15 +249,13 @@ function SessionBadges({
   );
 }
 
-/** The row's state icon, with the weekly quota ring of the machine's account beside it. */
+/** The row's state icon, with the weekly quota bars of the machine's accounts beside it. */
 function RowHead({
   icon,
-  provider,
   machineId,
   how,
 }: {
   icon: ReactNode;
-  provider: Provider;
   machineId: string;
   /** How the state is known, on hover; the row itself marks only the exceptions. */
   how?: string;
@@ -267,7 +265,7 @@ function RowHead({
       <span className="g-ic" title={how}>
         {icon}
       </span>
-      <RowQuota provider={provider} machineId={machineId} />
+      <QuotaBars machineId={machineId} />
     </span>
   );
 }
@@ -568,7 +566,7 @@ const DISMISS_ARM_MS = 4_000;
 const ARM_FIRST_POINTERS = new Set(["touch", "pen"]);
 
 /**
- * The Your move row's left cell (state icon, quota ring, host app, provider) doubles as its
+ * The Your move row's left cell (state icon, quota bars, host app, provider) doubles as its
  * dismiss control. The activation's own modality decides: a mouse click (hover showed
  * "Dismiss") or Enter/Space dismisses at once; a touch or pen tap arms it ("Dismiss?") and a
  * second tap within 4 s confirms. It disarms after that or on a tap anywhere else.
@@ -684,7 +682,6 @@ export function YourMoveRow({
       {/* The cell is the dismiss button, so "how we know" moves into its tooltip. */}
       <RowHead
         icon={<TurnDoneIcon />}
-        provider={item.provider}
         machineId={item.machineId}
         how={onDismiss ? undefined : how}
       />
@@ -903,7 +900,6 @@ export function SessionRowView({
           icon={
             lk ? <LastKnownIcon /> : fin ? <FinishedIcon /> : unk ? <EyeOffIcon /> : idle ? <IdleIcon /> : <WorkingIcon />
           }
-          provider={session.provider}
           machineId={session.machineId}
           how={how}
         />

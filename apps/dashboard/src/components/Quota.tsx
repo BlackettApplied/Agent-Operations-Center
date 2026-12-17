@@ -120,11 +120,49 @@ export function QuotaRing({
   );
 }
 
-/** The meter on a session row: its machine's account for that agent. */
-export function RowQuota({ provider, machineId }: { provider: Provider; machineId: string | undefined }) {
-  const q = useQuotaFor(provider, machineId);
-  const { now } = useContext(QuotaContext);
-  return q ? <QuotaRing quota={q} now={now} /> : null;
+/** Claude, Codex, Antigravity: the order every meter keeps, so a bar's place names its agent. */
+export const METER_PROVIDERS = ["claude_code", "codex", "antigravity"] as const satisfies readonly QuotaProvider[];
+
+export function barTitle(provider: QuotaProvider, q: AccountQuota | undefined, now: number): string {
+  if (!q) return `${PROVIDER_LABEL[provider]}: no account on this machine`;
+  return `${PROVIDER_LABEL[provider]} · ${quotaTitle(q, now)}`;
+}
+
+/** A machine's accounts as three bars that drain as each week is used. A slot with no
+ *  account keeps a faint track so the order holds; no accounts at all shows nothing. */
+export function QuotaBars({
+  machineId,
+  now,
+  size = "sm",
+}: {
+  machineId: string | undefined;
+  /** Defaults to the wall's clock. */
+  now?: number;
+  size?: "sm" | "lg";
+}) {
+  const ctx = useContext(QuotaContext);
+  const at = now ?? ctx.now;
+  const quotas = [
+    useQuotaFor(METER_PROVIDERS[0], machineId),
+    useQuotaFor(METER_PROVIDERS[1], machineId),
+    useQuotaFor(METER_PROVIDERS[2], machineId),
+  ];
+  if (!quotas.some(Boolean)) return null;
+  const titles = METER_PROVIDERS.map((p, i) => barTitle(p, quotas[i], at));
+  return (
+    <span className={`q-bars q-${size}`} role="img" aria-label={titles.join("; ")} title={titles.join("\n")}>
+      {METER_PROVIDERS.map((p, i) => {
+        const q = quotas[i];
+        const l = q && left(q, at);
+        const cls = l ? `q-${level(l.pct)}${l.stale ? " q-stale" : ""}` : "q-absent";
+        return (
+          <span key={p} className={`q-bar ${cls}`}>
+            {l?.pct != null && <i style={{ height: `${l.pct}%` }} />}
+          </span>
+        );
+      })}
+    </span>
+  );
 }
 
 const STAT_CLASS = { none: "muted", low: "high", warn: "warn", ok: "ok" } as const;
