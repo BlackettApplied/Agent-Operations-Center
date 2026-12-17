@@ -179,13 +179,15 @@ export function MachineStrip({
                 aria-label={`Inspect and configure ${m.name}`}
                 title={title}
               >
-                <QuotaBars machineId={m.machineId} now={boardNow} size="lg" />
                 <span className="ms-identity">
                   <span className="ms-top">
                     <span className={`ms-dot ${connectivity}`} aria-hidden="true" />
                     <span className="ms-name" title={title}>{m.name}</span>
                   </span>
-                  <MachineWarnings machine={m} sessions={sessions} />
+                  <span className="ms-below">
+                    <QuotaBars machineId={m.machineId} now={boardNow} size="lg" />
+                    <MachineWarnings machine={m} sessions={sessions} />
+                  </span>
                 </span>
 
                 <span className="ms-metrics">

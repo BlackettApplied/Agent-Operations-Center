@@ -3159,7 +3159,7 @@
 
 .ms-machine {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(6.9rem, max-content);
+  grid-template-columns: minmax(0, 1fr) minmax(6.9rem, max-content);
   column-gap: 0.8rem;
   line-height: 1.55rem;
   min-height: 3lh;
@@ -3171,22 +3171,27 @@
   min-width: 0;
 }
 
-/* Quota bars down the left edge, the name across the top, hook warnings beneath it. */
-.ms-machine > .q-bars {
-  grid-column: 1;
-}
-
+/* The name across the top; under it, the quota bars (lined up with the name, past the
+   dot) and any hook warnings beside them. */
 .ms-identity {
-  grid-column: 2;
   display: grid;
   grid-template-rows: repeat(3, 1lh);
   min-width: 0;
 }
 
-.ms-warnings {
+.ms-below {
   grid-row: 2 / 4;
   display: flex;
+  align-items: stretch;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.3rem 0 0.15rem 1.13rem;
+}
+
+.ms-warnings {
+  display: flex;
   flex-direction: column;
+  justify-content: center;
   min-width: 0;
 }
 
@@ -3204,7 +3209,6 @@
 }
 
 .ms-metrics {
-  grid-column: 3;
   justify-content: center;
   border-left: 1px solid #252e38;
   padding-left: 0.75rem;
@@ -4377,7 +4381,7 @@ button.acct-card:disabled {
   }
 
   .ms-machine {
-    grid-template-columns: auto minmax(0, 1fr) minmax(7.3rem, max-content);
+    grid-template-columns: minmax(0, 1fr) minmax(7.3rem, max-content);
     column-gap: 0.6rem;
     line-height: 2.2rem;
   }
