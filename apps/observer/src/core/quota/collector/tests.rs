@@ -54,13 +54,13 @@ fn only_numbered_homes_are_scanned_and_each_pass_rescans() {
     let gate = QuotaGate::new();
     gate.set_enabled(true, || {});
     let mut worker = Worker {
-        quiet_until: Some(Instant::now() + BACKOFF),
+        offline: true,
         ..Worker::default()
     };
     let mut account = Account::default();
     account.accept(sample("first"));
     account.save(&homes[1].path).unwrap();
-    // During shared backoff both providers use only their previous answer.
+    // Without provider calls both providers use only their previous answer.
     assert_eq!(
         worker.pass(root, &gate).unwrap().readings,
         [sample("first")]
@@ -256,7 +256,7 @@ fn pass_recovers_missing_or_partial_homes_and_cleans_abandoned_stages() {
         fs::create_dir(root.join(".new-1")).unwrap();
         assert_eq!(homes::available(root, "codex").unwrap(), "codex-2");
         let mut worker = Worker {
-            quiet_until: Some(Instant::now() + BACKOFF),
+            offline: true,
             ..Worker::default()
         };
         let pass = worker.pass(root, &gate).unwrap();
@@ -298,7 +298,7 @@ fn missing_corrupt_or_busy_accounts_never_authorize_retirement() {
     let gate = QuotaGate::new();
     gate.set_enabled(true, || {});
     let mut worker = Worker {
-        quiet_until: Some(Instant::now() + BACKOFF),
+        offline: true,
         ..Worker::default()
     };
     for content in [None, Some("malformed")] {
@@ -565,7 +565,7 @@ fn every_pass_replaces_imported_provider_settings_even_during_backoff() {
         let path = tmp.0.join(name);
         fs::create_dir(&path).unwrap();
         let mut worker = Worker {
-            quiet_until: Some(Instant::now() + BACKOFF),
+            offline: true,
             ..Worker::default()
         };
         for _ in 0..2 {
@@ -587,4 +587,16 @@ fn every_pass_replaces_imported_provider_settings_even_during_backoff() {
             }
         }
     }
+}
+
+#[test]
+fn a_rate_limited_account_does_not_quiet_the_others() {
+    let mut worker = Worker::default();
+    let limited = PathBuf::from("claude-1");
+    worker
+        .quiet_until
+        .insert(limited.clone(), Instant::now() + BACKOFF);
+    assert!(worker.quiet(&limited));
+    assert!(!worker.quiet(Path::new("claude-2")));
+    assert!(!worker.quiet(Path::new("codex-1")));
 }

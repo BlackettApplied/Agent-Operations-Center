@@ -172,10 +172,24 @@ pub(crate) fn set_enabled(data_dir: &Path, registration: Option<&str>) {
 #[derive(Default)]
 struct Worker {
     claude: HashMap<PathBuf, providers::Claude>,
-    quiet_until: Option<Instant>,
+    /// Per account: one account's rate limit must not silence the others.
+    quiet_until: HashMap<PathBuf, Instant>,
+    /// Tests: never start provider commands; reuse each account's last answer.
+    #[cfg(test)]
+    offline: bool,
 }
 
 impl Worker {
+    fn quiet(&self, path: &Path) -> bool {
+        #[cfg(test)]
+        if self.offline {
+            return true;
+        }
+        self.quiet_until
+            .get(path)
+            .is_some_and(|until| Instant::now() < *until)
+    }
+
     fn pass(&mut self, root: &Path, gate: &QuotaGate) -> Result<QuotaPass, PassAborted> {
         gate.ensure_enabled()?;
         let start = Instant::now();
@@ -189,6 +203,8 @@ impl Worker {
         folders.truncate(MAX_ACCOUNTS);
         self.claude
             .retain(|path, _| folders.iter().any(|f| f.path == *path));
+        let now = Instant::now();
+        self.quiet_until.retain(|_, until| *until > now);
         let mut readings = Vec::new();
         for (i, folder) in folders.iter().enumerate() {
             let due = REFRESH * i as u32 / folders.len() as u32;
@@ -212,10 +228,11 @@ impl Worker {
                 .provider
                 .configure(&folder.path)
                 .map_err(|_| PassAborted)?;
-            if !self.quiet_until.is_some_and(|until| Instant::now() < until) {
+            if !self.quiet(&folder.path) {
                 let cache = self.claude.entry(folder.path.clone()).or_default();
                 if account.refresh(folder, cache, gate)? {
-                    self.quiet_until = Some(Instant::now() + BACKOFF);
+                    self.quiet_until
+                        .insert(folder.path.clone(), Instant::now() + BACKOFF);
                 }
             }
             match account.reading() {
