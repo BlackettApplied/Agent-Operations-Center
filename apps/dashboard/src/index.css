@@ -2937,6 +2937,33 @@
   margin-top: 0.6rem;
   padding-top: 0.6rem;
 }
+.acct-warning {
+  font-size: 1rem;
+  color: var(--amber);
+  white-space: normal;
+}
+
+.collector-settings {
+  margin: auto;
+  width: min(34rem, 92vw);
+  padding: 1.3rem;
+  background: #0b0f14;
+  border: 1px solid var(--rule);
+  border-radius: 0.9rem;
+  color: var(--ink-2);
+  font-size: 1.15rem;
+  line-height: 1.5;
+  white-space: normal;
+}
+
+.collector-settings::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.collector-settings .ms-card {
+  margin: 0.9rem 0;
+}
+
 .acct-prov {
   font-family: var(--mono);
   font-size: 0.85rem;

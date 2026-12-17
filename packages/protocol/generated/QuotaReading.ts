@@ -39,4 +39,4 @@ observed_at: string | null,
  * `live` (asked the provider), `cache` (the agent's own cached figure), `transcript`, or
  * `none` (signed in, no figure yet).
  */
-source: string, };
+source: string, login_expires_at: string | null, signed_out: boolean, };

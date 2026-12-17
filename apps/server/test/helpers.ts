@@ -50,6 +50,7 @@ export function emptyWall(now = Date.now()): WallSnapshot {
     attention: [],
     sessions: [],
     machines: [],
+    collectors: [],
     coverage: [],
     machineAttention: [],
     quotas: [],
@@ -60,6 +61,8 @@ export const fakeWall: { snapshot: WallSnapshot } = { snapshot: emptyWall() };
 
 type AppModule = typeof import("../src/app");
 let loaded: AppModule | null = null;
+// Keep the real builder available for projection tests after loadApp installs its stub.
+export let realWallBuilder: typeof import("../src/wall/builder").buildWallSnapshot;
 
 export async function loadApp(): Promise<AppModule["app"]> {
   if (loaded) return loaded.app;
@@ -83,6 +86,7 @@ export async function loadApp(): Promise<AppModule["app"]> {
 
   const { exchangeWallFields } = await import("../src/exchange/service");
   const builder = await import("../src/wall/builder");
+  realWallBuilder = builder.buildWallSnapshot;
   mock.module("../src/wall/builder", () => ({
     ...builder,
     buildWallSnapshot: async (seq?: number): Promise<WallSnapshot> => {

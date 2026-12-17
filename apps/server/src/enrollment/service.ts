@@ -199,6 +199,10 @@ export async function submitEnrollmentRequest(params: {
     throw new EnrollmentHttpError(400, "BAD_REQUEST", "Missing challenge");
   }
 
+  if (body.role !== undefined && body.role !== "machine" && body.role !== "collector") {
+    throw new EnrollmentHttpError(400, "BAD_REQUEST", "Unknown observer role");
+  }
+  const role = body.role ?? "machine";
   const inv = body.inventory;
   if (!inv || typeof inv !== "object") {
     throw new EnrollmentHttpError(400, "BAD_REQUEST", "Missing inventory");
@@ -267,7 +271,9 @@ export async function submitEnrollmentRequest(params: {
     );
   }
 
+  // Keep the requested role with the verified claims until the owner approves.
   const normalizedInventory = {
+    role,
     hostname: inv.hostname.trim().slice(0, 128),
     os: inv.os as Os,
     os_version: inv.os_version.trim().slice(0, 128),
@@ -321,7 +327,7 @@ export async function submitEnrollmentRequest(params: {
           .from(enrollmentRequests)
           .where(eq(enrollmentRequests.id, existingReg.enrollmentRequestId))
           .limit(1);
-        if (approvedReq) {
+        if (approvedReq && (approvedReq.claimedInventory.role ?? "machine") === role) {
           return {
             statusCode: 200 as const,
             pendingChanged,
@@ -359,6 +365,9 @@ export async function submitEnrollmentRequest(params: {
 
     if (existingPending[0]) {
       const existing = existingPending[0];
+      if ((existing.claimedInventory.role ?? "machine") !== role) {
+        throw new EnrollmentHttpError(409, "ROLE_MISMATCH", "This key has a pending request for another role");
+      }
       return {
         statusCode: 200 as const,
         pendingChanged,
@@ -518,6 +527,7 @@ function mapRowToPendingEnrollment(
     requestId: row.id,
     status: row.status as EnrollmentState,
     claimedHostname: row.claimedHostname,
+    role: inv?.role ?? "machine",
     os: row.claimedOs as Os,
     osVersion: inv?.os_version || null,
     arch: inv?.arch || null,
@@ -732,12 +742,13 @@ export async function approveEnrollmentRequest(params: {
       .insert(machines)
       .values({
         alias: machineAlias,
+        role: inv?.role ?? "machine",
         hostname: row.claimedHostname,
         os: row.claimedOs,
         osVersion: inv?.os_version ?? null,
         arch: inv?.arch ?? null,
         observerVersion: inv?.observer_version ?? null,
-        rustdeskId,
+        rustdeskId: inv?.role === "collector" ? null : rustdeskId,
         connectivity: "unreachable",
         createdAt: now,
         updatedAt: now,

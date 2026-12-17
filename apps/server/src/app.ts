@@ -11,7 +11,7 @@ import type {
   SnapshotResponse,
   TelemetrySnapshot,
 } from "@aoc/protocol";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
@@ -35,6 +35,7 @@ import {
 } from "./auth/signature";
 import { db } from "./db";
 import {
+  enrollmentRequests,
   machines,
   observerRegistrations,
   telemetryEvents,
@@ -68,7 +69,7 @@ import {
 } from "./metrics/store";
 import { buildWallSnapshot } from "./wall/builder";
 import { quotaEnabled } from "./quota/config";
-import { cleanReadings, quotaHistory, recordQuotas } from "./quota/store";
+import { cleanReadings, quotaHistory, recordQuotas, retireMissingLogins } from "./quota/store";
 import {
   getAccountsUsage,
   parseWeeksParam,
@@ -150,10 +151,12 @@ async function resolveApprovedRegistration(
     .select({
       id: observerRegistrations.id,
       machineId: observerRegistrations.machineId,
+      role: machines.role,
       installationId: observerRegistrations.installationId,
       pubkey: observerRegistrations.pubkey,
     })
     .from(observerRegistrations)
+    .innerJoin(machines, eq(machines.id, observerRegistrations.machineId))
     .where(
       and(
         eq(observerRegistrations.id, regId),
@@ -167,6 +170,7 @@ async function resolveApprovedRegistration(
   if (!row) return null;
   return {
     registrationId: row.id,
+    role: row.role,
     machineId: row.machineId,
     installationId: row.installationId,
     pubkey: row.pubkey,
@@ -785,6 +789,30 @@ app.post("/api/v1/admin/enrollment/:id/reject", async (c) => {
   }
 });
 
+app.post("/api/v1/admin/collectors/:id/revoke", async (c) => {
+  const id = c.req.param("id");
+  if (!UUID_RE.test(id)) return c.json({ error: "BAD_REQUEST" }, 400);
+  const now = new Date();
+  const revoked = await db.transaction(async (tx) => {
+    const [collector] = await tx.select({ id: machines.id }).from(machines)
+      .where(and(eq(machines.id, id), eq(machines.role, "collector"))).for("update");
+    if (!collector) return false;
+    const regs = await tx.update(observerRegistrations)
+      .set({ status: "revoked", revokedAt: now, updatedAt: now })
+      .where(and(eq(observerRegistrations.machineId, id), eq(observerRegistrations.status, "approved")))
+      .returning({ requestId: observerRegistrations.enrollmentRequestId });
+    if (regs.length === 0) return false;
+    const ids = regs.flatMap((r) => r.requestId ? [r.requestId] : []);
+    await tx.update(enrollmentRequests).set({ status: "revoked", updatedAt: now })
+      .where(inArray(enrollmentRequests.id, ids));
+    await retireMissingLogins(tx, id, []);
+    return true;
+  });
+  if (!revoked) return c.json({ error: "NOT_FOUND" }, 404);
+  wallBroadcaster.notifyChange();
+  return c.json({ revoked: true });
+});
+
 app.patch("/api/v1/admin/machines/:id", async (c) => {
   const machineId = c.req.param("id");
   if (!UUID_RE.test(machineId)) {
@@ -904,6 +932,10 @@ app.post("/api/v1/telemetry/events", telemetryAuth, async (c) => {
       { error: "UNAUTHORIZED", message: "Missing registration identity" },
       401,
     );
+  }
+
+  if (reg.role === "collector") {
+    return c.json({ error: "FORBIDDEN", message: "Collectors can only send snapshots" }, 403);
   }
 
   let body: EventBatchRequest;
@@ -1036,38 +1068,64 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   }
 
   // Agent counts to pair with this snapshot's utilization sample (cached, seconds old).
-  const agents = await agentCountsFor(reg.machineId);
+  const collector = reg.role === "collector";
+  const agents = collector ? null : await agentCountsFor(reg.machineId);
   const serverNow = new Date();
   const quotasOn = quotaEnabled();
-  await db.transaction(async (tx) => {
+  const accepted = await db.transaction(async (tx) => {
+    // Revoke takes this lock first. A signature checked before we waited
+    // cannot authorize a write after revocation has committed.
+    const [machine] = await tx.select({ role: machines.role }).from(machines)
+      .where(eq(machines.id, reg.machineId)).for("update");
+    if (!machine || machine.role !== reg.role) return false;
+    const [approved] = await tx.select({ id: observerRegistrations.id }).from(observerRegistrations)
+      .where(and(
+        eq(observerRegistrations.id, reg.registrationId),
+        eq(observerRegistrations.machineId, reg.machineId),
+        eq(observerRegistrations.status, "approved"),
+        isNull(observerRegistrations.revokedAt),
+      )).limit(1);
+    if (!approved) return false;
     await applySnapshotInTx(
       tx,
       reg.machineId,
       reg.registrationId,
       body,
       serverNow,
+      reg.role,
     );
     // In a savepoint: a metrics failure must never fail the heartbeat.
-    try {
-      await tx.transaction((sp) => recordSnapshotSample(sp, reg.machineId, body, serverNow, agents));
-    } catch (err) {
-      console.error("[aoc-server] Recording utilization sample failed:", err);
+    if (agents) {
+      try {
+        await tx.transaction((sp) => recordSnapshotSample(sp, reg.machineId, body, serverNow, agents));
+      } catch (err) {
+        console.error("[aoc-server] Recording utilization sample failed:", err);
+      }
     }
     if (quotasOn) {
       const quotas = cleanReadings(body.quotas, serverNow);
-      if (quotas.length > 0) {
+      // A startup heartbeat, paused pass or malformed list is not a removal.
+      const complete = collector && body.quotas_complete === true &&
+        Array.isArray(body.quotas) && quotas.length === body.quotas.length;
+      if (quotas.length > 0 || complete) {
         try {
-          await tx.transaction((sp) => recordQuotas(sp, reg.machineId, quotas, serverNow));
+          await tx.transaction(async (sp) => {
+            await recordQuotas(sp, reg.machineId, quotas, serverNow, reg.role);
+            if (complete) await retireMissingLogins(sp, reg.machineId, quotas);
+          });
         } catch (err) {
           console.error("[aoc-server] Recording quota readings failed:", err);
         }
       }
     }
+    return true;
   });
+  if (!accepted) return c.json({ error: "PUBKEY_NOT_FOUND" }, 401);
 
   wallBroadcaster.notifyChange();
 
   const response: SnapshotResponse = {
+    role: reg.role,
     received_at: serverNow.toISOString(),
     quota_enabled: quotasOn,
   };

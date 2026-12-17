@@ -58,7 +58,9 @@
       "used_pct": 37.0,
       "resets_at": "2026-12-02T09:00:00.000Z",
       "observed_at": "2026-11-27T18:07:00.000Z",
-      "source": "live"
+      "source": "live",
+      "login_expires_at": null,
+      "signed_out": false
     },
     {
       "provider": "antigravity",
@@ -69,7 +71,9 @@
       "used_pct": 100.0,
       "resets_at": "2026-11-30T07:02:06.000Z",
       "observed_at": "2026-11-27T18:07:00.000Z",
-      "source": "live"
+      "source": "live",
+      "login_expires_at": null,
+      "signed_out": false
     },
     {
       "provider": "antigravity",
@@ -80,7 +84,9 @@
       "used_pct": 0.0,
       "resets_at": null,
       "observed_at": "2026-11-27T18:07:00.000Z",
-      "source": "live"
+      "source": "live",
+      "login_expires_at": null,
+      "signed_out": false
     }
   ]
 }

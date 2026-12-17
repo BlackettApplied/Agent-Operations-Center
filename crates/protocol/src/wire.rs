@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-pub use crate::common::{Os, Provider, QuotaProvider};
+pub use crate::common::{ObserverRole, Os, Provider, QuotaProvider};
 
 /// Wire schema version for v0 envelopes, batches, snapshots, and enrollment requests.
 pub const WIRE_VERSION: u32 = 1;
@@ -470,6 +470,11 @@ pub struct TelemetrySnapshot {
     /// read. An account appears as soon as it is signed in, before it has a figure.
     #[serde(default)]
     pub quotas: Vec<QuotaReading>,
+    // Only a completed folder scan can retire a removed login. Omitted while
+    // waiting for policy or the first pass, and by all machine observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub quotas_complete: Option<bool>,
 }
 
 /// An agent account signed in on this machine, and its weekly (7-day) usage quota as the
@@ -498,6 +503,11 @@ pub struct QuotaReading {
     /// `live` (asked the provider), `cache` (the agent's own cached figure), `transcript`, or
     /// `none` (signed in, no figure yet).
     pub source: String,
+    // Collector sign-in lifetime (RFC3339), independent of access-token renewal.
+    #[serde(default)]
+    pub login_expires_at: Option<String>,
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -594,10 +604,6 @@ pub struct SnapshotOutbox {
     pub dropped_total: u64,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -605,9 +611,14 @@ pub struct SnapshotResponse {
     /// RFC3339 UTC server receipt timestamp.
     pub received_at: String,
     /// Whether the server wants observers to collect weekly usage quotas.
-    /// Older servers omit this field, which defaults to `true`.
-    #[serde(default = "default_true")]
-    pub quota_enabled: bool,
+    /// Older servers omit this field. Only machines default to `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub quota_enabled: Option<bool>,
+    // Approved role, absent on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub role: Option<ObserverRole>,
 }
 
 // ---------------------------------------------------------------------------
@@ -685,6 +696,8 @@ pub struct EnrollmentRequest {
     /// Unpadded base64url raw 32-byte Ed25519 verifying key.
     pub pubkey: String,
     pub inventory: MinimalInventory,
+    #[serde(default)]
+    pub role: ObserverRole,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -729,21 +742,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_response_defaults_quota_enabled_to_true_when_omitted() {
+    fn enrollment_role_defaults_to_machine_and_rejects_unknown_roles() {
+        let mut request = serde_json::json!({
+            "v": 1, "installation_id": "install", "challenge": "challenge", "pubkey": "key",
+            "inventory": {"hostname":"host","os":"linux","os_version":"test",
+                          "arch":"test","observer_version":"test"}
+        });
+        let old: EnrollmentRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(old.role, ObserverRole::Machine);
+        request["role"] = "collector".into();
+        let collector: EnrollmentRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(collector.role, ObserverRole::Collector);
+        request["role"] = "other".into();
+        assert!(serde_json::from_value::<EnrollmentRequest>(request).is_err());
+    }
+
+    #[test]
+    fn snapshot_response_distinguishes_missing_policy_and_role() {
         let older: SnapshotResponse =
             serde_json::from_str(r#"{"received_at":"2026-12-07T00:00:00Z"}"#).unwrap();
-        assert!(older.quota_enabled);
+        assert_eq!(older.quota_enabled, None);
+        assert_eq!(older.role, None);
 
         let disabled: SnapshotResponse = serde_json::from_str(
             r#"{"received_at":"2026-12-07T00:00:00Z","quota_enabled":false}"#,
         )
         .unwrap();
-        assert!(!disabled.quota_enabled);
+        assert_eq!(disabled.quota_enabled, Some(false));
 
         let enabled: SnapshotResponse = serde_json::from_str(
             r#"{"received_at":"2026-12-07T00:00:00Z","quota_enabled":true}"#,
         )
         .unwrap();
-        assert!(enabled.quota_enabled);
+        assert_eq!(enabled.quota_enabled, Some(true));
     }
 }

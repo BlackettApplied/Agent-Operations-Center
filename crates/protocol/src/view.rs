@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-pub use crate::common::{Os, Provider, QuotaProvider};
+pub use crate::common::{ObserverRole, Os, Provider, QuotaProvider};
 
 /// Server-clock epoch milliseconds (exported as `number` in TypeScript).
 pub type Ts = u64;
@@ -47,6 +47,8 @@ pub struct WallSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub exchange: Option<ExchangeStatus>,
+    #[serde(default)]
+    pub collectors: Vec<Collector>,
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +166,16 @@ pub struct AccountQuota {
     pub source: String,
     /// Machines whose latest reading is this account (signed in there now).
     pub machine_ids: Vec<String>,
+    // The collector responsible for this login, independent of the winning quota source.
+    pub collector_id: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub collector_since: Option<Ts>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub collected_at: Option<Ts>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub login_expires_at: Option<Ts>,
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 /// Payload for SSE `heartbeat` events (emitted every ~2 s).
@@ -401,6 +413,19 @@ pub enum MachineConnectivity {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", ts(export))]
+pub struct Collector {
+    pub machine_id: String,
+    pub name: String,
+    pub connectivity: MachineConnectivity,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_heartbeat_at: Option<Ts>,
+    pub observer_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", ts(export))]
 pub struct Machine {
     pub machine_id: String,
     pub name: String,
@@ -520,6 +545,8 @@ pub enum EnrollmentState {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct PendingEnrollment {
+    #[serde(default)]
+    pub role: ObserverRole,
     pub request_id: String,
     pub status: EnrollmentState,
     pub claimed_hostname: String,
@@ -631,6 +658,7 @@ mod tests {
             attention: vec![],
             sessions: vec![],
             machines: vec![],
+            collectors: vec![],
             coverage: vec![],
             machine_attention: vec![],
             quotas: vec![],

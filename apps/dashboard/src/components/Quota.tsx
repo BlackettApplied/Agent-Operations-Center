@@ -1,4 +1,4 @@
-import type { AccountQuota, Provider, QuotaProvider } from "@aoc/protocol";
+import type { AccountQuota, Collector, Provider, QuotaProvider } from "@aoc/protocol";
 import { createContext, useContext } from "react";
 import { fmtAge, PROVIDER_LABEL, quotaPoolLabel, quotaPoolRank, quotaProviderLabel } from "../lib/format";
 
@@ -133,15 +133,36 @@ function pctText(l: Left): string {
   return l.reset ? "reset" : l.pct === null ? "no reading yet" : `${Math.round(l.pct)}% left`;
 }
 
+function collectorWarnings(q: AccountQuota, collectors: Collector[], now: number): string[] {
+  if (!q.collectorId) return [];
+  const warnings: string[] = [];
+  if (q.signedOut || (q.loginExpiresAt !== null && q.loginExpiresAt <= now)) {
+    warnings.push("Sign in again");
+  } else if (q.loginExpiresAt !== null && q.loginExpiresAt - now <= 3 * 86_400_000) {
+    const days = Math.ceil((q.loginExpiresAt - now) / 86_400_000);
+    warnings.push(days === 1 ? "Login ends within a day" : `Login ends within ${days} days`);
+  }
+  const since = q.collectedAt ?? q.collectorSince;
+  if (since !== null && now - since >= 30 * 60_000) {
+    warnings.push("No collector reading in 30 min");
+  }
+  if (collectors.find((c) => c.machineId === q.collectorId)?.connectivity !== "online") {
+    warnings.push("Collector offline");
+  }
+  return warnings;
+}
+
 /** Every account the system has seen and what is left of each: where to switch a machine to.
  *  (Not signed in anywhere now: dashed.) An account with several pools shows a small ring and
  *  figure per pool; it reads as low only when every pool is. */
 export function AccountStrip({
   quotas,
+  collectors = [],
   boardNow,
   onOpenAccount,
 }: {
   quotas: AccountQuota[];
+  collectors?: Collector[];
   boardNow: number;
   /** Open this account's value on the Metrics page. */
   onOpenAccount?: (provider: QuotaProvider, account: string) => void;
@@ -166,6 +187,7 @@ export function AccountStrip({
           const q = pools[0];
           // One pool (Antigravity tracks only Gemini now) gets the single account's large ring.
           const pooled = pools.length > 1;
+          const warnings = collectorWarnings(q, collectors, boardNow);
           const idle = pools.every((p) => p.machineIds.length === 0);
           const l = left(q, boardNow);
           const resets = fmtResets(q.resetsAt, boardNow);
@@ -174,7 +196,7 @@ export function AccountStrip({
               type="button"
               key={`${q.provider}:${q.account}`}
               className={`ms-card acct-card${pooled ? " pooled" : ""}${idle ? " idle" : ""}${isLow(pools) ? " bad" : ""}`}
-              title={[...pools.map((p) => quotaTitle(p, boardNow)), "Open in Metrics"].join("\n")}
+              title={[...pools.map((p) => quotaTitle(p, boardNow)), ...warnings, "Open in Metrics"].join("\n")}
               onClick={onOpenAccount ? () => onOpenAccount(q.provider, q.account) : undefined}
               disabled={!onOpenAccount}
             >
@@ -224,6 +246,7 @@ export function AccountStrip({
                     </>
                   )}
                 </div>
+                {warnings.length > 0 && <span className="acct-warning">{warnings.join(" · ")}</span>}
               </div>
             </button>
           );

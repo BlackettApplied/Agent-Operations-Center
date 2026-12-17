@@ -24,4 +24,4 @@ rustdesk_id?: string,
  * The agent accounts signed in on this machine, with each one's weekly usage quota as last
  * read. An account appears as soon as it is signed in, before it has a figure.
  */
-quotas: Array<QuotaReading>, };
+quotas: Array<QuotaReading>, quotas_complete?: boolean, };

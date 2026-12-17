@@ -628,6 +628,7 @@ function buildCalm(now: number): WallSnapshot {
     machines: baseMachines(ago),
     coverage: baseCoverage(ago),
     machineAttention: [],
+    collectors: [],
     quotas: baseQuotas(now),
   };
 }
@@ -844,6 +845,10 @@ function buildAttention(now: number): WallSnapshot {
     machines,
     coverage: baseCoverage(ago),
     machineAttention,
+    collectors: [{
+      machineId: "collector-1", name: "Account collector", connectivity: "online",
+      lastHeartbeatAt: ago(5), observerVersion: "0.2.0",
+    }],
     quotas: [
       ...baseQuotas(now),
       {
@@ -857,10 +862,16 @@ function buildAttention(now: number): WallSnapshot {
         observedAt: ago(45),
         source: "live",
         machineIds: ["m-rip", "m-node"],
+        collectorId: "collector-1", collectedAt: ago(45), collectorSince: ago(86400),
+        loginExpiresAt: null, signedOut: false,
       },
     ],
   };
 }
+
+const uncollected = {
+  collectorId: null, collectorSince: null, collectedAt: null, loginExpiresAt: null, signedOut: false,
+};
 
 function baseQuotas(now: number): AccountQuota[] {
   const ago = (s: number) => now - s * 1000;
@@ -875,6 +886,7 @@ function baseQuotas(now: number): AccountQuota[] {
       resetsAt: now + 2 * 86_400_000,
       observedAt: ago(40),
       source: "live",
+      ...uncollected,
       machineIds: ["m-desk", "m-rip"],
     },
     {
@@ -887,6 +899,7 @@ function baseQuotas(now: number): AccountQuota[] {
       resetsAt: now + 5 * 86_400_000,
       observedAt: ago(3 * 60),
       source: "cache",
+      ...uncollected,
       machineIds: ["m-mbp", "m-mini"],
     },
     {
@@ -899,6 +912,7 @@ function baseQuotas(now: number): AccountQuota[] {
       resetsAt: now + 3 * 86_400_000,
       observedAt: ago(90),
       source: "transcript",
+      ...uncollected,
       machineIds: ["m-desk", "m-air"],
     },
     {
@@ -911,6 +925,7 @@ function baseQuotas(now: number): AccountQuota[] {
       resetsAt: null,
       observedAt: null,
       source: "none",
+      ...uncollected,
       machineIds: ["m-air"],
     },
     {
@@ -923,6 +938,7 @@ function baseQuotas(now: number): AccountQuota[] {
       resetsAt: now - 86_400_000,
       observedAt: ago(9 * 86_400),
       source: "cache",
+      ...uncollected,
       machineIds: [],
     },
     // Antigravity: only its Gemini pool is tracked.
@@ -936,6 +952,7 @@ function baseQuotas(now: number): AccountQuota[] {
       resetsAt: now + 3 * 86_400_000 + 8 * 3600_000,
       observedAt: ago(50),
       source: "live",
+      ...uncollected,
       machineIds: ["m-desk", "m-mini"],
     },
   ];
@@ -1368,6 +1385,7 @@ function buildHeadless(now: number): WallSnapshot {
     machines,
     coverage: [],
     machineAttention,
+    collectors: [],
     quotas: baseQuotas(now),
   };
 }
@@ -1792,6 +1810,7 @@ function buildPhone(now: number): WallSnapshot {
     machines,
     coverage: [],
     machineAttention,
+    collectors: [],
     quotas: baseQuotas(now),
   };
 }
@@ -2253,6 +2272,7 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f8a4c2d1",
       status: "pending",
+      role: "machine",
       claimedHostname: "workstation-win-01",
       os: "windows",
       osVersion: "Windows 10 Pro 22H2",
@@ -2267,7 +2287,8 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f8a917ab",
       status: "pending",
-      claimedHostname: "build-linux-02.tailnet",
+      role: "collector",
+      claimedHostname: "collector",
       os: "linux",
       osVersion: "Ubuntu 24.04 LTS",
       arch: "x86_64",
@@ -2281,6 +2302,7 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f7120e44",
       status: "approved",
+      role: "machine",
       claimedHostname: "buildbox-win-02",
       os: "windows",
       osVersion: "Windows 11 24H2",
@@ -2295,6 +2317,7 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f609aa10",
       status: "rejected",
+      role: "machine",
       claimedHostname: "unknown-laptop-guest",
       os: "macos",
       osVersion: "macOS 15.2",
@@ -2309,6 +2332,7 @@ export function createPendingFixture(now = Date.now()): PendingEnrollment[] {
     {
       requestId: "enr_0193f4017b22",
       status: "expired",
+      role: "machine",
       claimedHostname: "mac-mini-lab",
       os: "macos",
       osVersion: "macOS 15.1",

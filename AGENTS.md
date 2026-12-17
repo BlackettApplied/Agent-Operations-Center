@@ -29,11 +29,11 @@ CI runs the same commands, and all of them must pass.
 
 ## Ground rules
 
-- **Private by design.** AOC never talks to an AOC cloud and has no telemetry. The README lists every connection AOC makes outside the network; don't add to that list. Observers send only what the wall shows; command lines, environment variables and file contents stay on the machine.
+- **Private by design.** AOC never talks to an AOC cloud and has no telemetry. The README lists every connection AOC makes outside the network, including the optional collector's Claude Code and Codex sign-ins and quota checks with Anthropic and OpenAI. Don't add to that list. Observers send only what the wall shows. Command lines, environment variables, file contents and provider credentials stay local.
 - **Tailnet only.** The deploy publishes the server on the Tailscale IP only, never every interface, and it isn't built to face the internet.
 - **One owner.** Don't add multi-user or team features.
 - **Cross-platform.** Observers run on macOS and Windows (Linux should work). Handle Windows paths, shells and process trees too.
-- **Unofficial quota lookups.** Weekly quota comes from undocumented provider sources and must stay optional. `AOC_QUOTA=off` on the server turns it off on every machine.
+- **Unofficial quota lookups.** Weekly quota comes from undocumented provider sources and must stay optional. `AOC_QUOTA=off` on the server turns it off on every machine and collector.
 - **No personal data in tracked files.** That means hostnames, IPs, tailnet names, user paths and accounts. Site settings go in the untracked `<data>/aoc.env`. Your own agent notes go in gitignored places: `.claude/` or `CLAUDE.local.md` (the tracked `CLAUDE.md` only imports this file).
 
 ## Contribute back

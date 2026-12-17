@@ -1,0 +1,8 @@
+**
+!Cargo.toml
+!Cargo.lock
+!apps/observer/Cargo.toml
+!apps/observer/src/**
+!crates/*/Cargo.toml
+!crates/*/src/**
+!crates/protocol/examples/**

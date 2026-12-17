@@ -18,6 +18,11 @@ function quota(overrides: Partial<AccountQuota> = {}): AccountQuota {
     observedAt: NOW - 60_000,
     source: "live",
     machineIds: [],
+    collectorId: null,
+    collectorSince: null,
+    collectedAt: null,
+    loginExpiresAt: null,
+    signedOut: false,
     ...overrides,
   };
 }

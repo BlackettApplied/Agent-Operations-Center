@@ -3,6 +3,7 @@ import type {
   Evidence,
   Fact,
   MinimalInventory,
+  ObserverRole,
   TelemetrySnapshot,
 } from "@aoc/protocol";
 import {
@@ -61,6 +62,7 @@ export const machines = pgTable(
   {
     id: uuid("id").defaultRandom().primaryKey(),
     alias: text("alias").notNull(),
+    role: text("role").$type<ObserverRole>().notNull().default("machine"),
     hostname: text("hostname"),
     os: text("os").notNull(),
     osVersion: text("os_version"),
@@ -98,7 +100,7 @@ export const enrollmentRequests = pgTable(
     claimedHostname: text("claimed_hostname").notNull(),
     claimedOs: text("claimed_os").notNull(),
     claimedInventory: jsonb("claimed_inventory")
-      .$type<MinimalInventory>()
+      .$type<MinimalInventory & { role?: ObserverRole }>()
       .notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     decidedByUserId: uuid("decided_by_user_id").references(() => users.id, {
@@ -450,10 +452,26 @@ export const accountQuotas = pgTable(
     observedAt: timestamp("observed_at", { withTimezone: true }),
     source: text("source").notNull(),
     firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
-    /** Last time any machine reported being signed in to it. */
+    /** Last time any observer reported this account. */
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.provider, table.account, table.pool] })],
+);
+
+/** Health belongs to one collector login. The winning quota figure is shared. */
+export const collectorLogins = pgTable(
+  "collector_logins",
+  {
+    provider: text("provider").notNull(),
+    account: text("account").notNull(),
+    pool: text("pool").notNull().default(""),
+    collectorId: uuid("collector_id").notNull().references(() => machines.id, { onDelete: "cascade" }),
+    collectorSince: timestamp("collector_since", { withTimezone: true }).notNull(),
+    collectedAt: timestamp("collected_at", { withTimezone: true }),
+    loginExpiresAt: timestamp("login_expires_at", { withTimezone: true }),
+    signedOut: boolean("signed_out").notNull().default(false),
+  },
+  (table) => [primaryKey({ columns: [table.collectorId, table.provider, table.account, table.pool] })],
 );
 
 /** Which account each machine is signed in to, per provider and pool, as of its last snapshot. */

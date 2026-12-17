@@ -3,6 +3,7 @@ import type {
   EventEnvelope,
   Evidence,
   MachineConnectivity,
+  ObserverRole,
   SignalKind,
   TelemetrySnapshot,
 } from "@aoc/protocol";
@@ -2238,6 +2239,7 @@ export async function applySnapshotInTx(
   registrationId: string,
   snapshot: TelemetrySnapshot,
   serverNow: Date,
+  role: ObserverRole = "machine",
 ): Promise<void> {
   await tx
     .update(machines)
@@ -2248,7 +2250,8 @@ export async function applySnapshotInTx(
       lastStreamId: snapshot.stream_id,
       reconciledThroughSeq: snapshot.reconciled_through_seq,
       observerVersion: snapshot.heartbeat.observer_version,
-      latestSnapshot: snapshot,
+      // Collector payloads have no machine projection. Only retain heartbeat fields.
+      latestSnapshot: role === "collector" ? null : snapshot,
       updatedAt: serverNow,
     })
     .where(eq(machines.id, machineId));

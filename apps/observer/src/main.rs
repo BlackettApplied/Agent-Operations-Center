@@ -19,6 +19,9 @@ struct Cli {
 enum Command {
     /// Run the observer daemon loop
     Run(core::RunArgs),
+    /// Manage the Linux account collector
+    #[command(subcommand)]
+    Collect(core::quota::collector::Collect),
     /// Show enrollment status, verification code, and key fingerprint
     Status(core::StatusArgs),
     /// Install the running binary to ~/.aoc/bin and add it to the user PATH
@@ -61,6 +64,7 @@ fn main() -> ExitCode {
 
     match cli.command {
         Command::Run(args) => report("run", core::run(args)),
+        Command::Collect(cmd) => report("collect", cmd.execute()),
         Command::Status(args) => report("status", core::status(args)),
         Command::Install(args) => report("install", core::install(args)),
         Command::Service(args) => report("service", core::service(args)),

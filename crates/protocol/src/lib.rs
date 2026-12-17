@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-pub use common::{Os, Provider, QuotaProvider};
+pub use common::{ObserverRole, Os, Provider, QuotaProvider};
 
 /// Protocol metadata version for health checks and handshake diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

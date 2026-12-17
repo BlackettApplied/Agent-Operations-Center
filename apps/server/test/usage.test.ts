@@ -381,11 +381,11 @@ describe("signed POST /api/v1/telemetry/events end-to-end for usage.tokens", () 
     const origTransaction = db.transaction;
 
     (db as unknown as Record<string, unknown>).select = () => ({
-      from: () => ({
+      from: () => ({ innerJoin: () => ({
         where: () => ({
           limit: async () => [{ id: regId, machineId, installationId, pubkey: pubkeyB64 }],
         }),
-      }),
+      }) }),
     });
     (db as unknown as Record<string, unknown>).transaction = async (
       fn: (tx: unknown) => Promise<unknown>,
@@ -574,11 +574,11 @@ describe("signed POST /api/v1/telemetry/events end-to-end for usage.tokens", () 
 
     let activeReg = { id: reg1, machineId: machine1, installationId, pubkey: pub1 };
     (db as unknown as Record<string, unknown>).select = () => ({
-      from: () => ({
+      from: () => ({ innerJoin: () => ({
         where: () => ({
           limit: async () => [activeReg],
         }),
-      }),
+      }) }),
     });
     (db as unknown as Record<string, unknown>).transaction = async (
       fn: (tx: unknown) => Promise<unknown>,
@@ -1100,6 +1100,8 @@ describe("recordQuotas atomic WINS upsert and history guard", () => {
     const machineId = "11111111-1111-4111-8111-111111111111";
 
     const mkReading = (over: Partial<QuotaReading>): QuotaReading => ({
+      signed_out: false,
+      login_expires_at: null,
       provider: "claude_code",
       account: "aaaa1111bbbb2222",
       pool: null,

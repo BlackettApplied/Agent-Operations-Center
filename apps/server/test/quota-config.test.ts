@@ -12,7 +12,7 @@ import {
 } from "../src/auth/signature";
 import { db } from "../src/db";
 import { quotaEnabled } from "../src/quota/config";
-import { pruneQuotas, wallQuotas } from "../src/quota/store";
+import { cleanReadings, pruneQuotas, recordQuotas, wallQuotas } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
 import { loadApp, OWNER_COOKIE } from "./helpers";
 
@@ -53,6 +53,7 @@ async function signTelemetryPost(params: {
 function makeSnapshotBody(nowIso: string): string {
   return JSON.stringify({
     v: 1,
+    role: "collector", // ignored, only the approved registration sets the role
     stream_id: "st-quota-test",
     reconciled_through_seq: 1,
     taken_at: nowIso,
@@ -184,20 +185,34 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
     const path = "/api/v1/telemetry/snapshot";
     const { audience } = await import("../src/app");
 
+    let role = "machine";
+    let revoked = false;
     let executedSql: string[] = [];
     const origSelect = db.select;
     const origTransaction = db.transaction;
 
     (db as unknown as Record<string, unknown>).select = () => ({
-      from: () => ({
+      from: () => ({ innerJoin: () => ({
         where: () => ({
-          limit: async () => [{ id: regId, machineId, installationId, pubkey: pubkeyB64 }],
+          limit: async () => [{ id: regId, machineId, installationId, pubkey: pubkeyB64, role }],
         }),
-      }),
+      }) }),
     });
 
     const makeFakeTx = () => {
+      let locked = false;
       const fakeTx = {
+        select: () => ({ from: () => ({ where: () => ({
+          for: async (mode: string) => {
+            expect(mode).toBe("update");
+            locked = true;
+            return [{ role }];
+          },
+          limit: async () => {
+            expect(locked).toBe(true);
+            return revoked ? [] : [{ id: regId }];
+          },
+        }) }) }),
         update: () => ({
           set: () => ({
             where: async () => [],
@@ -250,12 +265,87 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       expect(onResp.status).toBe(200);
       const onJson = (await onResp.json()) as SnapshotResponse;
       expect(onJson.quota_enabled).toBe(true);
+      expect(onJson.role).toBe("machine");
       expect(executedSql.some((s) => s.includes("INSERT INTO machine_accounts"))).toBe(true);
       expect(executedSql.some((s) => s.includes("INSERT INTO account_quotas"))).toBe(true);
       expect(executedSql.some((s) => s.includes("INSERT INTO account_quota_minutes"))).toBe(true);
+      expect(executedSql.join(" ")).not.toContain("collected_at");
+
+      role = "collector";
+      executedSql = [];
+      const collectorBody = JSON.stringify({ ...JSON.parse(body), role: "machine", metrics: { cpu_pct: 55 } });
+      const collected = await app.request(path, {
+        method: "POST",
+        headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body: collectorBody }),
+        body: collectorBody,
+      });
+      expect(collected.status).toBe(200);
+      expect(await collected.json()).toMatchObject({ role: "collector", quota_enabled: true });
+      const sql = executedSql.join(" ");
+      expect(sql).not.toContain("machine_accounts");
+      expect(sql).not.toContain("machine_metric_minutes");
+      expect(sql).toContain("INSERT INTO account_quotas");
+      expect(sql).toContain("ON CONFLICT (collector_id, provider, account, pool)");
+      expect(sql).toContain("GREATEST(l.collected_at, EXCLUDED.collected_at)");
+      expect(sql).toContain("login_expires_at");
+      expect(sql).toContain("signed_out");
+
+      for (const complete of [false, true]) {
+        const empty = JSON.stringify({ ...JSON.parse(body), quotas: [], quotas_complete: complete });
+        executedSql = [];
+        const heartbeat = await app.request(path, {
+          method: "POST",
+          headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body: empty }),
+          body: empty,
+        });
+        expect(heartbeat.status).toBe(200);
+        expect(executedSql.join(" ").includes("DELETE FROM collector_logins")).toBe(complete);
+      }
+
+      // The middleware still finds the key, but revoke wins the machine lock.
+      revoked = true;
+      executedSql = [];
+      const late = await app.request(path, {
+        method: "POST",
+        headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body }),
+        body,
+      });
+      expect(late.status).toBe(401);
+      expect(executedSql).toEqual([]);
+
+      const events = "/api/v1/telemetry/events";
+      expect((await app.request(events, {
+        method: "POST",
+        headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path: events, audience, body }),
+        body,
+      })).status).toBe(403);
     } finally {
       (db as unknown as Record<string, unknown>).select = origSelect;
       (db as unknown as Record<string, unknown>).transaction = origTransaction;
     }
   });
+});
+test("collectors lock shared accounts in a fixed order and future-clamped figures cannot renew health", async () => {
+  const rows = [
+    ["codex", "aa", "z"], ["codex", "bb", null], ["claude_code", "bb", null], ["codex", "aa", "a"],
+  ].map(([provider, account, pool]) => ({
+    provider, account, pool, observed_at: "2030-01-01T00:00:00Z", used_pct: 12,
+  }));
+  for (const [i, input] of [rows, [...rows].reverse()].entries()) {
+    const now = new Date(Date.UTC(2029, 11, 31, 20 + i));
+    const locks: unknown[][] = [];
+    const health: unknown[] = [];
+    const tx = { execute: async (query: SQL) => {
+      const { sql, params } = pgDialect.sqlToQuery(query);
+      if (sql.includes("INSERT INTO account_quotas")) locks.push(params.slice(0, 3));
+      if (sql.includes("INSERT INTO collector_logins")) health.push(params[5]);
+      return [];
+    }};
+    await recordQuotas(tx as unknown as Parameters<typeof recordQuotas>[0],
+      "fixture", cleanReadings(input, now), now, "collector");
+    expect(locks).toEqual([
+      ["claude_code", "bb", ""], ["codex", "aa", "a"], ["codex", "aa", "z"], ["codex", "bb", ""],
+    ]);
+    expect(health).toEqual([null, null, null, null]);
+  }
 });

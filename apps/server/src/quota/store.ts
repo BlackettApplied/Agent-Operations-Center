@@ -22,6 +22,7 @@ import {
   METRICS_RANGE_STEP_SEC,
   type AccountQuota,
   type MetricsRange,
+  type ObserverRole,
   type QuotaHistory,
   type QuotaHistoryAccount,
   type QuotaProvider,
@@ -42,7 +43,7 @@ const RETENTION_DAYS = 90;
 const BIN_ORIGIN = sql`TIMESTAMPTZ '2000-01-01 00:00:00+00'`;
 const PROVIDERS = new Set<QuotaProvider>(["claude_code", "codex", "antigravity"]);
 /** Readings per snapshot taken at most (Antigravity reports one per pool). */
-const MAX_READINGS = 16;
+const MAX_READINGS = 64;
 const POOL_RE = /^[a-z0-9-]{1,32}$/;
 /** Pools not tracked. Antigravity's Claude + GPT pool (`3p`) is a small side allowance the owner
  *  doesn't use (it ran out on first use); only its main Gemini pool is shown, like the one
@@ -98,10 +99,13 @@ function poolOf(v: unknown): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
+// Internal only. A clamped wall timestamp cannot prove collector freshness.
+type CleanReading = QuotaReading & { clamped?: boolean };
+
 /** The well-formed readings of a snapshot; anything malformed is dropped. */
-export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
+export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
   if (!Array.isArray(raw)) return [];
-  const out: QuotaReading[] = [];
+  const out: CleanReading[] = [];
   for (const r of raw.slice(0, MAX_READINGS)) {
     if (!r || typeof r !== "object") continue;
     const q = r as Record<string, unknown>;
@@ -113,6 +117,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
     const pool = poolOf(q.pool);
     if (pool !== null && !POOL_RE.test(pool)) continue;
     if (pool !== null && IGNORED_POOLS.has(`${provider}:${pool}`)) continue;
+    const expires = typeof q.login_expires_at === "string" ? Date.parse(q.login_expires_at) : NaN;
     const observed = typeof q.observed_at === "string" ? Date.parse(q.observed_at) : NaN;
     const used = typeof q.used_pct === "number" ? q.used_pct : NaN;
     // Without a figure the account is still signed in.
@@ -123,9 +128,12 @@ export function cleanReadings(raw: unknown, serverNow: Date): QuotaReading[] {
       account,
       pool,
       label: text(q.label, 200),
+      login_expires_at: Number.isFinite(expires) ? new Date(expires).toISOString() : null,
+      signed_out: q.signed_out === true,
       plan: text(q.plan, 64),
       used_pct: figure ? Math.min(100, Math.max(0, used)) : null,
       resets_at: figure && Number.isFinite(resets) ? new Date(resets).toISOString() : null,
+      ...(observed > serverNow.getTime() ? { clamped: true } : {}),
       // Shown as "as of"; a clock running ahead must not show a time from the future.
       observed_at: figure ? new Date(Math.min(observed, serverNow.getTime())).toISOString() : null,
       source: figure ? (text(q.source, 16) ?? "unknown") : "none",
@@ -156,22 +164,39 @@ export function quotaMinuteValueToRecord(
   return Number(used);
 }
 
+/** Drop only the login association. Keep the last figure and history after removal or revocation. */
+export async function retireMissingLogins(tx: DbTx, collectorId: string, readings: QuotaReading[]) {
+  const keep = readings.map((r) => sql`(${r.provider}, ${r.account}, ${poolKey(r.pool)})`);
+  await tx.execute(sql`
+    DELETE FROM collector_logins
+    WHERE collector_id = ${collectorId}
+    ${keep.length ? sql`AND (provider, account, pool) NOT IN (${sql.join(keep, sql`, `)})` : sql``}
+  `);
+}
+
 /** Record one snapshot's readings (inside the ingest transaction). */
 export async function recordQuotas(
   tx: DbTx,
   machineId: string,
-  readings: QuotaReading[],
+  readings: CleanReading[],
   serverNow: Date,
+  role: ObserverRole = "machine",
 ): Promise<void> {
   if (!quotaEnabled()) return;
   const now = serverNow.toISOString();
-  for (const r of readings) {
+  // Overlapping snapshots must acquire shared quota rows in the same order.
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  const ordered = [...readings].sort((a, b) => compare(a.provider, b.provider)
+    || compare(a.account, b.account) || compare(poolKey(a.pool), poolKey(b.pool)));
+  for (const r of ordered) {
     const pool = poolKey(r.pool);
-    await tx.execute(sql`
-      INSERT INTO machine_accounts (machine_id, provider, pool, account, seen_at)
-      VALUES (${machineId}, ${r.provider}, ${pool}, ${r.account}, ${now})
-      ON CONFLICT (machine_id, provider, pool) DO UPDATE SET account = EXCLUDED.account, seen_at = EXCLUDED.seen_at
-    `);
+    if (role === "machine") {
+      await tx.execute(sql`
+        INSERT INTO machine_accounts (machine_id, provider, pool, account, seen_at)
+        VALUES (${machineId}, ${r.provider}, ${pool}, ${r.account}, ${now})
+        ON CONFLICT (machine_id, provider, pool) DO UPDATE SET account = EXCLUDED.account, seen_at = EXCLUDED.seen_at
+      `);
+    }
     // Atomic upsert: inserts a new account or updates an existing row only when `WINS` holds
     // against the locked row. `RETURNING` yields a row iff inserted or actually updated by `WINS`.
     const held = await rows(
@@ -191,6 +216,21 @@ export async function recordQuotas(
       RETURNING q.used_pct
     `,
     );
+    if (role === "collector") {
+      // Login health is independent of the winning figure. Replaying the same cached
+      // answer every heartbeat must never make a stalled collector look current.
+      const collected = !r.clamped && r.observed_at && Date.parse(r.observed_at) <= serverNow.getTime()
+        ? r.observed_at : null;
+      await tx.execute(sql`
+        INSERT INTO collector_logins AS l
+          (collector_id, provider, account, pool, collector_since, collected_at, login_expires_at, signed_out)
+        VALUES (${machineId}, ${r.provider}, ${r.account}, ${pool}, ${now}, ${collected}, ${r.login_expires_at}, ${r.signed_out})
+        ON CONFLICT (collector_id, provider, account, pool) DO UPDATE SET
+          collected_at = GREATEST(l.collected_at, EXCLUDED.collected_at),
+          login_expires_at = EXCLUDED.login_expires_at,
+          signed_out = EXCLUDED.signed_out
+      `);
+    }
     if (held.length === 0) {
       // Non-winning reading on an existing account: refresh presence metadata and advance
       // `observed_at` for `SAME` without overwriting the held figure or writing quota history.
@@ -224,12 +264,13 @@ export async function recordQuotas(
 }
 
 /** Every account (and pool) heard of recently, with the machines signed in to it now. */
-export async function wallQuotas(): Promise<AccountQuota[]> {
+export async function wallQuotas(executor: Pick<DbTx, "execute"> = db): Promise<AccountQuota[]> {
   if (!quotaEnabled()) return [];
   const list = await rows(
-    db,
+    executor,
     sql`
       SELECT q.provider, q.account, q.pool, q.label, q.plan, q.used_pct, q.resets_at, q.observed_at, q.source,
+        best.collector_id, best.collector_since, best.collected_at, best.login_expires_at, best.signed_out,
         COALESCE(
           (SELECT array_agg(m.machine_id::text ORDER BY m.machine_id)
              FROM machine_accounts m
@@ -238,6 +279,18 @@ export async function wallQuotas(): Promise<AccountQuota[]> {
           '{}'
         ) AS machine_ids
       FROM account_quotas q
+      -- Choose one whole login. Prefer a working collector without any wall
+      -- warnings, then the most recent real reading. Never mix login fields.
+      LEFT JOIN LATERAL (
+        SELECT l.* FROM collector_logins l JOIN machines c ON c.id = l.collector_id
+        WHERE (l.provider, l.account, l.pool) = (q.provider, q.account, q.pool)
+        ORDER BY (c.connectivity = 'online') DESC,
+          (l.signed_out OR COALESCE(l.login_expires_at <= now(), false)),
+          (COALESCE(l.collected_at, l.collector_since) > now() - interval '30 minutes') DESC,
+          (l.login_expires_at IS NULL OR l.login_expires_at > now() + interval '3 days') DESC,
+          l.collected_at DESC NULLS LAST, l.collector_id
+        LIMIT 1
+      ) best ON true
       WHERE q.last_seen_at > now() - make_interval(days => ${FORGET_DAYS})
       ORDER BY q.provider, q.label NULLS LAST, q.account, q.pool
     `,
@@ -253,6 +306,11 @@ export async function wallQuotas(): Promise<AccountQuota[]> {
     observedAt: r.observed_at ? new Date(r.observed_at as string).getTime() : null,
     source: String(r.source),
     machineIds: (r.machine_ids as string[]) ?? [],
+    collectorId: (r.collector_id as string | null) ?? null,
+    collectorSince: r.collector_since ? new Date(r.collector_since as string).getTime() : null,
+    collectedAt: r.collected_at ? new Date(r.collected_at as string).getTime() : null,
+    loginExpiresAt: r.login_expires_at ? new Date(r.login_expires_at as string).getTime() : null,
+    signedOut: r.signed_out === true,
   }));
 }
 

@@ -299,8 +299,11 @@ fn build_snapshot() -> TelemetrySnapshot {
             dropped_total: 0,
         },
         rustdesk_id: None,
+        quotas_complete: None,
         quotas: vec![
             QuotaReading {
+                login_expires_at: None,
+                signed_out: false,
                 provider: QuotaProvider::ClaudeCode,
                 account: "3f9a1c0d2b7e4a51".to_string(),
                 pool: None,
@@ -313,6 +316,8 @@ fn build_snapshot() -> TelemetrySnapshot {
             },
             // Antigravity: one reading per pool, each with its own week.
             QuotaReading {
+                login_expires_at: None,
+                signed_out: false,
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("gemini".to_string()),
@@ -324,6 +329,8 @@ fn build_snapshot() -> TelemetrySnapshot {
                 source: "live".to_string(),
             },
             QuotaReading {
+                login_expires_at: None,
+                signed_out: false,
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("3p".to_string()),
@@ -936,10 +943,16 @@ fn build_wall_attention() -> WallSnapshot {
         attention,
         sessions,
         machines,
+        collectors: vec![],
         coverage,
         machine_attention: vec![],
         quotas: vec![
             AccountQuota {
+                collector_id: None,
+                collector_since: None,
+                collected_at: None,
+                login_expires_at: None,
+                signed_out: false,
                 provider: QuotaProvider::ClaudeCode,
                 account: "3f9a1c0d2b7e4a51".to_string(),
                 pool: None,
@@ -952,6 +965,11 @@ fn build_wall_attention() -> WallSnapshot {
                 machine_ids: vec!["m-desk".to_string(), "m-mbp".to_string()],
             },
             AccountQuota {
+                collector_id: None,
+                collector_since: None,
+                collected_at: None,
+                login_expires_at: None,
+                signed_out: false,
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("gemini".to_string()),
@@ -964,6 +982,11 @@ fn build_wall_attention() -> WallSnapshot {
                 machine_ids: vec!["m-desk".to_string()],
             },
             AccountQuota {
+                collector_id: None,
+                collector_since: None,
+                collected_at: None,
+                login_expires_at: None,
+                signed_out: false,
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("3p".to_string()),

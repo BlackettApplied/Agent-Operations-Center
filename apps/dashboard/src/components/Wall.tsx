@@ -34,6 +34,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { type MachineWork, MachinePanel, MachineStrip } from "./MachinePanel";
+import { CollectorSettings } from "./CollectorSettings";
 import { AccountStrip, QuotaContext } from "./Quota";
 import { NotifyControl } from "./NotifyControl";
 import {
@@ -492,7 +493,7 @@ export function Wall({
               >
                 <PendingMachineIcon />
                 <span className="pending-full">
-                  {`${pendingCount} ${pendingCount === 1 ? "machine" : "machines"} waiting for approval`}
+                  {`${pendingCount} ${pendingCount === 1 ? "request" : "requests"} waiting for approval`}
                 </span>
                 <span className="pending-short">{`${pendingCount} pending`}</span>
               </a>
@@ -511,6 +512,10 @@ export function Wall({
           </div>
 
           <div className="link">
+            {snapshot && snapshot.collectors?.length > 0 && (
+              <CollectorSettings collectors={snapshot.collectors} now={boardNow}
+                fixture={Boolean(activeFixture)} onUnauthorized={onUnauthorized} />
+            )}
             <NotifyControl />
             {chime.audioSupported && (
               <div className="sound-ctrl">
@@ -795,7 +800,7 @@ export function Wall({
         )}
 
         {snapshot && (snapshot.quotas?.length ?? 0) > 0 && (
-          <AccountStrip quotas={snapshot.quotas} boardNow={boardNow} onOpenAccount={onOpenAccount} />
+          <AccountStrip quotas={snapshot.quotas} collectors={snapshot.collectors} boardNow={boardNow} onOpenAccount={onOpenAccount} />
         )}
 
         <footer className="foot">

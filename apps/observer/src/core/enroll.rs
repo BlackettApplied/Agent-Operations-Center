@@ -19,7 +19,7 @@ use rusqlite::Connection;
 
 use crate::core::config::{split_server_url, ObserverConfig};
 use crate::core::identity::{key_fingerprint, pubkey_b64url};
-use crate::core::platform::{gather_inventory, shutdown_signal};
+use crate::core::platform::gather_inventory;
 use crate::outbox::schema::{
     META_ENROLLMENT_CODE, META_ENROLLMENT_EXPIRES_AT, META_ENROLLMENT_FINGERPRINT,
     META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_MACHINE_ID, META_REGISTRATION_ID,
@@ -58,6 +58,7 @@ pub async fn ensure_enrolled(
     server_url: &str,
     audience: &str,
     cfg: &ObserverConfig,
+    role: aoc_protocol::ObserverRole,
     installation_id: &str,
     signing_key: &SigningKey,
 ) -> Result<EnrollmentOutcome, String> {
@@ -87,12 +88,12 @@ pub async fn ensure_enrolled(
         }
         Some("rejected") => {
             eprintln!("Enrollment was REJECTED by the server.");
-            eprintln!("Telemetry will not be sent. Run `aoc run --re-enroll` to explicitly retry enrollment.");
+            eprintln!("Telemetry will not be sent. Restart this observer with `--re-enroll` to explicitly retry enrollment.");
             return Ok(EnrollmentOutcome::Rejected);
         }
         Some("revoked") => {
             eprintln!("This observer registration has been REVOKED.");
-            eprintln!("Telemetry will not be sent. Run `aoc run --re-enroll` to generate a new key and request fresh approval.");
+            eprintln!("Telemetry will not be sent. Restart this observer with `--re-enroll` to generate a new key and request fresh approval.");
             return Ok(EnrollmentOutcome::Revoked);
         }
         _ => {}
@@ -133,6 +134,7 @@ pub async fn ensure_enrolled(
                 &base_path,
                 audience,
                 cfg,
+                role,
                 installation_id,
                 signing_key,
             )
@@ -189,9 +191,7 @@ pub async fn ensure_enrolled(
                         error = %err,
                         "enrollment request failed; retrying after backoff"
                     );
-                    if sleep_or_ctrl_c(delay).await {
-                        return Ok(EnrollmentOutcome::Interrupted);
-                    }
+                    tokio::time::sleep(delay).await;
                     continue;
                 }
             }
@@ -200,9 +200,7 @@ pub async fn ensure_enrolled(
         let Some(request_id) = active_request_id else {
             request_retry_attempt = request_retry_attempt.saturating_add(1);
             let delay = jittered_backoff(request_retry_attempt, 5_000, 30_000);
-            if sleep_or_ctrl_c(delay).await {
-                return Ok(EnrollmentOutcome::Interrupted);
-            }
+            tokio::time::sleep(delay).await;
             continue;
         };
 
@@ -211,9 +209,7 @@ pub async fn ensure_enrolled(
         loop {
             poll_attempt = poll_attempt.saturating_add(1);
             let delay = poll_backoff(poll_attempt);
-            if sleep_or_ctrl_c(delay).await {
-                return Ok(EnrollmentOutcome::Interrupted);
-            }
+            tokio::time::sleep(delay).await;
 
             match poll_enrollment_status(
                 http,
@@ -291,7 +287,7 @@ pub async fn ensure_enrolled(
                                 "Request {} was rejected by the owner. Stopping telemetry.",
                                 resp.request_id
                             );
-                            eprintln!("Run `aoc run --re-enroll` to explicitly request enrollment again.");
+                            eprintln!("Restart this observer with `--re-enroll` to explicitly request enrollment again.");
                             return Ok(EnrollmentOutcome::Rejected);
                         }
                         EnrollmentStatus::Revoked => {
@@ -299,7 +295,7 @@ pub async fn ensure_enrolled(
                             let _ = meta_delete(conn, META_ENROLLMENT_EXPIRES_AT);
                             eprintln!("=== AOC Observer Registration Revoked ===");
                             eprintln!("This installation was revoked. Stopping telemetry.");
-                            eprintln!("Run `aoc run --re-enroll` to generate a new key and request fresh approval.");
+                            eprintln!("Restart this observer with `--re-enroll` to generate a new key and request fresh approval.");
                             return Ok(EnrollmentOutcome::Revoked);
                         }
                         EnrollmentStatus::Expired => {
@@ -312,9 +308,7 @@ pub async fn ensure_enrolled(
                             let _ = meta_delete(conn, META_ENROLLMENT_EXPIRES_AT);
                             request_retry_attempt = request_retry_attempt.saturating_add(1);
                             let retry_delay = jittered_backoff(request_retry_attempt, 5_000, 30_000);
-                            if sleep_or_ctrl_c(retry_delay).await {
-                                return Ok(EnrollmentOutcome::Interrupted);
-                            }
+                            tokio::time::sleep(retry_delay).await;
                             break;
                         }
                     }
@@ -330,9 +324,7 @@ pub async fn ensure_enrolled(
                     let _ = meta_delete(conn, META_ENROLLMENT_EXPIRES_AT);
                     request_retry_attempt = request_retry_attempt.saturating_add(1);
                     let retry_delay = jittered_backoff(request_retry_attempt, 3_000, 30_000);
-                    if sleep_or_ctrl_c(retry_delay).await {
-                        return Ok(EnrollmentOutcome::Interrupted);
-                    }
+                    tokio::time::sleep(retry_delay).await;
                     break;
                 }
                 Ok(PollResult::Revoked) => {
@@ -388,6 +380,7 @@ async fn request_challenge_and_enroll(
     base_path: &str,
     audience: &str,
     cfg: &ObserverConfig,
+    role: aoc_protocol::ObserverRole,
     installation_id: &str,
     signing_key: &SigningKey,
 ) -> Result<EnrollmentPendingResponse, String> {
@@ -418,6 +411,7 @@ async fn request_challenge_and_enroll(
 
     // 2. Submit signed enrollment request proving key possession + challenge binding
     let req_body = EnrollmentRequest {
+        role,
         v: WIRE_VERSION,
         installation_id: installation_id.to_string(),
         challenge: challenge.challenge,
@@ -532,7 +526,7 @@ fn print_pending_banner(
     println!("Verification Code: {verification_code}");
     println!("Key Fingerprint:   {key_fingerprint}");
     println!("Expires At:        {expires_at}");
-    println!("Compare the verification code and fingerprint on the dashboard to approve this machine.");
+    println!("Compare the verification code and fingerprint on the dashboard to approve this observer.");
 }
 
 /// Gentle polling backoff: 2s, 3s, 5s, 8s, capped at 10s with ±20% jitter.
@@ -559,13 +553,6 @@ fn apply_jitter(base_ms: u64, fraction: f64) -> Duration {
     let factor: f64 = rng.gen_range((1.0 - fraction)..=(1.0 + fraction));
     let ms = ((base_ms as f64) * factor).round().max(100.0) as u64;
     Duration::from_millis(ms)
-}
-
-async fn sleep_or_ctrl_c(duration: Duration) -> bool {
-    tokio::select! {
-        _ = tokio::time::sleep(duration) => false,
-        _ = shutdown_signal() => true,
-    }
 }
 
 fn snippet(s: &str) -> String {

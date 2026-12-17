@@ -11,6 +11,7 @@
  *   X-AOC-Install, X-AOC-Pubkey, X-AOC-Ts, X-AOC-Nonce, X-AOC-Sig
  */
 
+import type { ObserverRole } from "@aoc/protocol";
 import type { MiddlewareHandler } from "hono";
 
 export const SIGNATURE_VERSION = "v1";
@@ -405,6 +406,7 @@ export async function verifySignedRequest(
 }
 
 export interface ResolvedRegistration {
+  role: ObserverRole;
   registrationId: string;
   machineId: string;
   installationId: string;

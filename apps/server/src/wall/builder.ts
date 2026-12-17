@@ -190,6 +190,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   const {
     pendingEnrollmentCount,
     machineRows,
+    collectors,
     sessionRows,
     openConditions,
   } = await db.transaction(
@@ -222,6 +223,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       if (approvedMachineIds.length === 0) {
         return {
           pendingEnrollmentCount: pendingCount,
+          collectors: [],
           machineRows: [] as (typeof machines.$inferSelect)[],
           sessionRows: [] as (typeof agentSessions.$inferSelect)[],
           openConditions: [] as (typeof conditions.$inferSelect)[],
@@ -234,13 +236,23 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         .where(inArray(machines.id, approvedMachineIds))
         .orderBy(asc(machines.createdAt), asc(machines.alias), asc(machines.id));
 
+      const machineRows = mRows.filter((m) => m.role !== "collector");
+      const machineIds = machineRows.map((m) => m.id);
+      const collectors = mRows.filter((m) => m.role === "collector").map((m) => ({
+        machineId: m.id,
+        name: m.alias,
+        connectivity: m.connectivity as MachineConnectivity,
+        lastHeartbeatAt: m.lastHeartbeatAt?.getTime() ?? null,
+        observerVersion: m.observerVersion,
+      }));
+
       // Active sessions (endedAt IS NULL) PLUS recently ended headless runs (`finished` for 10 min)
       const sRows = await tx
         .select()
         .from(agentSessions)
         .where(
           and(
-            inArray(agentSessions.machineId, approvedMachineIds),
+            inArray(agentSessions.machineId, machineIds),
             or(
               isNull(agentSessions.endedAt),
               and(
@@ -257,14 +269,15 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         .from(conditions)
         .where(
           and(
-            inArray(conditions.machineId, approvedMachineIds),
+            inArray(conditions.machineId, machineIds),
             inArray(conditions.status, ["open", "stale"]),
           ),
         );
 
       return {
         pendingEnrollmentCount: pendingCount,
-        machineRows: mRows,
+        machineRows,
+        collectors,
         sessionRows: sRows,
         openConditions: cRows,
       };
@@ -298,6 +311,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       attention: [],
       sessions: [],
       machines: [],
+      collectors,
       coverage: [],
       machineAttention: [],
       quotas: await wallQuotas(),
@@ -697,6 +711,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     attention: attentionDtos,
     sessions: sessionDtos,
     machines: machineDtos,
+    collectors,
     coverage: coverageDtos,
     machineAttention: machineAttentionDtos,
     quotas: await wallQuotas(),

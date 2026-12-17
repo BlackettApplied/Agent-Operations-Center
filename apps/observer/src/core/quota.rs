@@ -21,6 +21,8 @@
 //!
 //! A background thread reads all three on its own schedule; snapshots take the cached answer.
 
+pub mod collector;
+
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -74,9 +76,16 @@ impl QuotaPolicy {
 #[derive(Debug, PartialEq, Eq)]
 struct PassAborted;
 
+#[derive(Clone, Debug, PartialEq)]
+struct QuotaPass {
+    readings: Vec<QuotaReading>,
+    complete: bool,
+}
+
 struct QuotaGate {
     policy: AtomicU8,
-    cache: Mutex<Vec<QuotaReading>>,
+    cache: Mutex<Option<QuotaPass>>,
+    collector_policy: std::sync::OnceLock<std::sync::Arc<collector::Policy>>,
     wake: (Mutex<u64>, Condvar),
     started: AtomicBool,
 }
@@ -85,7 +94,8 @@ impl QuotaGate {
     const fn new() -> Self {
         Self {
             policy: AtomicU8::new(POLICY_UNKNOWN),
-            cache: Mutex::new(Vec::new()),
+            cache: Mutex::new(None),
+            collector_policy: std::sync::OnceLock::new(),
             wake: (Mutex::new(0), Condvar::new()),
             started: AtomicBool::new(false),
         }
@@ -97,6 +107,7 @@ impl QuotaGate {
 
     fn is_enabled(&self) -> bool {
         self.policy() == QuotaPolicy::Enabled
+            && self.collector_policy.get().is_none_or(|p| p.enabled())
     }
 
     /// Gate check called immediately before and after every individual provider step or sleep.
@@ -150,8 +161,12 @@ impl QuotaGate {
             let prev = self.policy.swap(next, Ordering::AcqRel);
             if !enabled {
                 if let Ok(mut c) = self.cache.lock() {
-                    c.clear();
+                    *c = None;
                 }
+            }
+            // A fresh heartbeat can also renew an expired collector policy.
+            if enabled && self.collector_policy.get().is_some() {
+                cvar.notify_all();
             }
             if prev != next {
                 *generation = generation.wrapping_add(1);
@@ -166,37 +181,46 @@ impl QuotaGate {
         }
     }
 
-    fn readings(&self) -> Vec<QuotaReading> {
-        if !self.is_enabled() {
-            return Vec::new();
+    fn completed_pass(&self) -> Option<QuotaPass> {
+        let cache = self.cache.lock().ok()?;
+        if self.is_enabled() {
+            cache.clone()
+        } else {
+            None
         }
-        self.cache.lock().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    fn readings(&self) -> Vec<QuotaReading> {
+        self.completed_pass().map(|pass| pass.readings).unwrap_or_default()
     }
 
     fn poll_once(
         &self,
         collect: &mut impl FnMut() -> Result<Vec<QuotaReading>, PassAborted>,
     ) -> bool {
+        self.poll_scan(|| collect().map(|readings| QuotaPass { readings, complete: true }))
+    }
+
+    fn poll_scan(&self, collect: impl FnOnce() -> Result<QuotaPass, PassAborted>) -> bool {
         if !self.is_enabled() {
             if let Ok(mut c) = self.cache.lock() {
-                c.clear();
+                *c = None;
             }
             return false;
         }
         let Ok(out) = collect() else {
-            if !self.is_enabled() {
-                if let Ok(mut c) = self.cache.lock() {
-                    c.clear();
-                }
+            // A failed scan cannot repeat an earlier authoritative inventory.
+            if let Ok(mut c) = self.cache.lock() {
+                *c = None;
             }
             return false;
         };
         if let Ok(mut c) = self.cache.lock() {
             if self.is_enabled() {
-                *c = out;
+                *c = Some(out);
                 return true;
             }
-            c.clear();
+            *c = None;
         }
         false
     }
@@ -216,7 +240,7 @@ impl QuotaGate {
             }
             drop(guard);
             if let Ok(mut c) = self.cache.lock() {
-                c.clear();
+                *c = None;
             }
             guard = match lock.lock() {
                 Ok(g) => g,
@@ -535,6 +559,16 @@ fn str_at<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
     v.pointer(path).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
+/// A plan name from Claude's rate-limit tier, for profiles without a display name.
+fn tier_plan(tier: &str) -> String {
+    match tier {
+        "default_claude_ai" => "Pro".into(),
+        "default_claude_max_5x" => "Max 5x".into(),
+        "default_claude_max_20x" => "Max 20x".into(),
+        other => other.into(),
+    }
+}
+
 /// Whose account: the provider's id (hashed before it leaves this module), email and plan.
 #[derive(Clone, Debug, PartialEq)]
 struct Identity {
@@ -556,6 +590,8 @@ struct Figure {
 fn reading(provider: QuotaProvider, who: &Identity, pool: Option<&str>, fig: Option<&Figure>) -> QuotaReading {
     QuotaReading {
         account: account_key(provider.as_str(), &who.id),
+        login_expires_at: None,
+        signed_out: false,
         provider,
         pool: pool.map(str::to_string),
         label: who.email.clone(),
@@ -608,8 +644,18 @@ impl ClaudeLive {
         let Some((config_path, creds_dir)) = claude_paths() else {
             return Ok(None);
         };
+        self.read_paths(&config_path, &creds_dir, &CLAUDE_ACCOUNT_CACHE, gate)
+    }
+
+    fn read_paths(
+        &mut self,
+        config_path: &Path,
+        creds_dir: &Path,
+        account_cache: &Mutex<Option<ClaudeAccountCacheEntry>>,
+        gate: &QuotaGate,
+    ) -> Result<Option<QuotaReading>, PassAborted> {
         let mut client: Option<reqwest::blocking::Client> = None;
-        self.read_with(&config_path, &creds_dir, &CLAUDE_ACCOUNT_CACHE, gate, |live, url, token, fp| {
+        self.read_with(config_path, creds_dir, account_cache, gate, |live, url, token, fp| {
             let client = match client.as_ref() {
                 Some(c) => c,
                 None => {
@@ -723,6 +769,8 @@ impl ClaudeLive {
         if expires <= now_ms() + 60_000 || self.refused == Some(fingerprint) {
             return Ok(AskOutcome::NoUsableToken);
         }
+        // A replacement credential must not inherit a previous login's refusal.
+        self.refused = None;
         let known = self.profile.as_ref().filter(|(fp, _)| *fp == fingerprint).map(|(_, who)| who.clone());
         if self.quiet_until.is_some_and(|t| Instant::now() < t) {
             gate.ensure_enabled()?;
@@ -756,8 +804,8 @@ impl ClaudeLive {
                     id: id.to_string(),
                     email: str_at(&body, "/account/email").map(str::to_string),
                     plan: str_at(&body, "/organization/plan_display_name")
-                        .or_else(|| str_at(&body, "/organization/rate_limit_tier"))
-                        .map(str::to_string),
+                        .map(str::to_string)
+                        .or_else(|| str_at(&body, "/organization/rate_limit_tier").map(tier_plan)),
                 };
                 new_profile = Some((fingerprint, who.clone()));
                 who
@@ -1353,6 +1401,13 @@ fn agy_figure(bucket: &Value, now: i64) -> Option<Figure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tier_plan_names_known_tiers() {
+        assert_eq!(tier_plan("default_claude_ai"), "Pro");
+        assert_eq!(tier_plan("default_claude_max_20x"), "Max 20x");
+        assert_eq!(tier_plan("something_new"), "something_new");
+    }
 
     #[test]
     fn base64url_decodes_jwt_segments() {

@@ -804,7 +804,12 @@
       "machineIds": [
         "m-desk",
         "m-mbp"
-      ]
+      ],
+      "collectorId": null,
+      "collectorSince": null,
+      "collectedAt": null,
+      "loginExpiresAt": null,
+      "signedOut": false
     },
     {
       "provider": "antigravity",
@@ -818,7 +823,12 @@
       "source": "live",
       "machineIds": [
         "m-desk"
-      ]
+      ],
+      "collectorId": null,
+      "collectorSince": null,
+      "collectedAt": null,
+      "loginExpiresAt": null,
+      "signedOut": false
     },
     {
       "provider": "antigravity",
@@ -832,7 +842,13 @@
       "source": "live",
       "machineIds": [
         "m-desk"
-      ]
+      ],
+      "collectorId": null,
+      "collectorSince": null,
+      "collectedAt": null,
+      "loginExpiresAt": null,
+      "signedOut": false
     }
-  ]
+  ],
+  "collectors": []
 }

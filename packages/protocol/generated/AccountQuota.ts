@@ -21,4 +21,4 @@ observedAt: number | null, source: string,
 /**
  * Machines whose latest reading is this account (signed in there now).
  */
-machineIds: Array<string>, };
+machineIds: Array<string>, collectorId: string | null, collectorSince: number | null, collectedAt: number | null, loginExpiresAt: number | null, signedOut: boolean, };

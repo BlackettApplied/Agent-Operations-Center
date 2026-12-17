@@ -26,7 +26,7 @@ use crate::core::enroll::{check_enrollment_status_once, jittered_backoff};
 use crate::core::metrics::MetricsCollector;
 #[cfg(feature = "adapter-test-double")]
 use crate::core::platform::detect_claude_hooks_installed;
-use crate::core::platform::{current_arch, current_os, shutdown_signal, OBSERVER_VERSION};
+use crate::core::platform::{current_arch, current_os, OBSERVER_VERSION};
 use crate::outbox::api::{outbox_enqueue, EnqueueMeta};
 use crate::outbox::schema::{
     META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_LAST_SEND_AT, META_LAST_SNAPSHOT_AT,
@@ -64,10 +64,49 @@ pub async fn run_telemetry_loop(
     installation_id: &str,
     registration_id: &str,
     signing_key: &SigningKey,
-    metrics: &mut MetricsCollector,
+    metrics: Option<&mut MetricsCollector>,
+    mut shutdown: impl std::future::Future<Output = ()> + Unpin,
 ) -> Result<(), String> {
     let (origin, base_path) = split_server_url(server_url);
     let started_at = Instant::now();
+
+    // A collector shares registration, signing and revocation with a machine. It sends
+    // only heartbeats and quota, and never initializes any of the machine workers.
+    let Some(metrics) = metrics else {
+        let mut failures = 0;
+        let mut ticks = tokio::time::interval(Duration::from_secs(SNAPSHOT_INTERVAL_SECS));
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        use crate::core::quota::collector;
+        let result = tokio::select! {
+            biased;
+            _ = &mut shutdown => Ok(()),
+            result = async {
+                loop {
+                    ticks.tick().await;
+                    match send_snapshot(
+                        conn, http, data_dir, &origin, &base_path, audience, registration_id,
+                        signing_key, started_at, None,
+                    ).await {
+                        SendOutcome::Delivered => failures = 0,
+                        SendOutcome::TransientFailure(err) => {
+                            collector::set_enabled(data_dir, None);
+                            tracing::warn!(%err, "collector heartbeat failed");
+                        }
+                        SendOutcome::Revoked(reason) => {
+                            collector::set_enabled(data_dir, None);
+                            if confirm_or_mark_revoked(
+                                conn, http, server_url, audience, installation_id, signing_key, &reason, &mut failures,
+                            ).await? {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            } => result,
+        };
+        collector::set_enabled(data_dir, None);
+        return result;
+    };
 
     // Emit observer.started on startup.
     let started_event = WireEvent::ObserverStarted(ObserverStartedPayload {
@@ -106,7 +145,7 @@ pub async fn run_telemetry_loop(
     if let Some(delay) = metrics.remaining_prime_delay() {
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
-            _ = shutdown_signal() => {
+            _ = &mut shutdown => {
                 tracing::info!("received shutdown signal, exiting observer daemon");
                 return Ok(());
             }
@@ -124,7 +163,7 @@ pub async fn run_telemetry_loop(
         registration_id,
         signing_key,
         started_at,
-        metrics,
+        Some(metrics),
     )
     .await
     {
@@ -166,7 +205,7 @@ pub async fn run_telemetry_loop(
 
     loop {
         tokio::select! {
-            _ = shutdown_signal() => {
+            _ = &mut shutdown => {
                 tracing::info!("received shutdown signal, shutting down observer daemon");
                 return Ok(());
             }
@@ -270,7 +309,7 @@ pub async fn run_telemetry_loop(
                     registration_id,
                     signing_key,
                     started_at,
-                    metrics,
+                    Some(metrics),
                 )
                 .await
                 {
@@ -503,40 +542,51 @@ async fn send_snapshot(
     registration_id: &str,
     signing_key: &SigningKey,
     started_at: Instant,
-    metrics: &mut MetricsCollector,
+    metrics: Option<&mut MetricsCollector>,
 ) -> SendOutcome {
     let stream_id = match ensure_stream_id(conn) {
         Ok(id) => id,
         Err(err) => return SendOutcome::TransientFailure(err),
     };
-    let stats = match outbox_stats(conn) {
-        Ok(s) => s,
-        Err(err) => return SendOutcome::TransientFailure(err),
+    let (seq, outbox, coverage, rustdesk_id) = if metrics.is_some() {
+        let stats = match outbox_stats(conn) {
+            Ok(s) => s,
+            Err(err) => return SendOutcome::TransientFailure(err),
+        };
+        (
+            stats.reconciled_through_seq,
+            SnapshotOutbox { depth: stats.depth, dropped_total: stats.dropped_total() },
+            collect_provider_coverage(conn, data_dir, stats.inbox_dropped),
+            crate::core::rustdesk::local_id(),
+        )
+    } else {
+        (0, SnapshotOutbox { depth: 0, dropped_total: 0 }, vec![], None)
     };
-    let host_metrics = metrics.sample();
-    let coverage = collect_provider_coverage(conn, data_dir, stats.inbox_dropped);
 
+    let (quotas, quotas_complete) = if metrics.is_some() {
+        (crate::core::quota::readings(), None)
+    } else {
+        crate::core::quota::collector::snapshot_readings()
+    };
     let snapshot = TelemetrySnapshot {
         v: WIRE_VERSION,
         stream_id,
-        reconciled_through_seq: stats.reconciled_through_seq,
+        reconciled_through_seq: seq,
         taken_at: now_rfc3339_utc(),
         heartbeat: SnapshotHeartbeat {
             uptime_s: started_at.elapsed().as_secs(),
             observer_version: OBSERVER_VERSION.to_string(),
         },
-        metrics: Some(host_metrics.clone()),
+        metrics: metrics.map(|m| m.sample()),
         coverage,
         sessions: SnapshotSessions {
             complete: false,
             items: Vec::new(),
         },
-        outbox: SnapshotOutbox {
-            depth: stats.depth,
-            dropped_total: stats.dropped_total(),
-        },
-        rustdesk_id: crate::core::rustdesk::local_id(),
-        quotas: crate::core::quota::readings(),
+        outbox,
+        rustdesk_id,
+        quotas,
+        quotas_complete,
     };
 
     let body = match serde_json::to_vec(&snapshot) {
@@ -568,35 +618,40 @@ async fn send_snapshot(
 
     if status.is_success() {
         let now = now_rfc3339_utc();
+        let response = serde_json::from_str::<SnapshotResponse>(&resp_text).ok();
+        if snapshot.metrics.is_none() {
+            let enabled = crate::core::quota::collector::acknowledged(response.as_ref());
+            crate::core::quota::collector::set_enabled(data_dir, enabled.then_some(registration_id));
+        } else if let Some(r) = &response {
+            crate::core::quota::set_enabled(r.quota_enabled.unwrap_or(true));
+        }
         let _ = meta_set(conn, META_LAST_SEND_AT, &now);
         let _ = meta_set(conn, META_LAST_SNAPSHOT_AT, &now);
-        let (received_at, quota_enabled) = match serde_json::from_str::<SnapshotResponse>(&resp_text) {
-            Ok(r) => {
-                crate::core::quota::set_enabled(r.quota_enabled);
-                (r.received_at, Some(r.quota_enabled))
-            }
-            Err(_) => ("-".to_string(), None),
-        };
-        tracing::debug!(
-            reconciled_through_seq = snapshot.reconciled_through_seq,
-            outbox_depth = snapshot.outbox.depth,
-            dropped_total = snapshot.outbox.dropped_total,
-            cpu_pct = host_metrics.cpu_pct,
-            core_max_pct = ?host_metrics.core_max_pct,
-            mem_used_mb = host_metrics.mem_used_mb,
-            mem_total_mb = host_metrics.mem_total_mb,
-            swap_used_mb = ?host_metrics.swap_used_mb,
-            swap_total_mb = ?host_metrics.swap_total_mb,
-            disk_free_mb = host_metrics.disk_free_mb,
-            gpu_pct = ?host_metrics.gpu_pct,
-            vram_used_mb = ?host_metrics.vram_used_mb,
-            vram_total_mb = ?host_metrics.vram_total_mb,
-            gpu_name = ?host_metrics.gpu_name,
-            coverage_count = snapshot.coverage.len(),
-            quota_enabled = ?quota_enabled,
-            server_received_at = %received_at,
-            "sent telemetry snapshot"
-        );
+        let (received_at, quota_enabled) = response
+            .map(|r| (r.received_at, r.quota_enabled))
+            .unwrap_or_else(|| ("-".to_string(), None));
+        if let Some(host_metrics) = snapshot.metrics {
+            tracing::debug!(
+                reconciled_through_seq = snapshot.reconciled_through_seq,
+                outbox_depth = snapshot.outbox.depth,
+                dropped_total = snapshot.outbox.dropped_total,
+                cpu_pct = host_metrics.cpu_pct,
+                core_max_pct = ?host_metrics.core_max_pct,
+                mem_used_mb = host_metrics.mem_used_mb,
+                mem_total_mb = host_metrics.mem_total_mb,
+                swap_used_mb = ?host_metrics.swap_used_mb,
+                swap_total_mb = ?host_metrics.swap_total_mb,
+                disk_free_mb = host_metrics.disk_free_mb,
+                gpu_pct = ?host_metrics.gpu_pct,
+                vram_used_mb = ?host_metrics.vram_used_mb,
+                vram_total_mb = ?host_metrics.vram_total_mb,
+                gpu_name = ?host_metrics.gpu_name,
+                coverage_count = snapshot.coverage.len(),
+                quota_enabled = ?quota_enabled,
+                server_received_at = %received_at,
+                "sent telemetry snapshot"
+            );
+        }
         return SendOutcome::Delivered;
     }
 
@@ -644,14 +699,14 @@ async fn confirm_or_mark_revoked(
         meta_set(conn, META_ENROLLMENT_STATE, "revoked")?;
         eprintln!("=== AOC Observer Registration Revoked ===");
         eprintln!("Server rejected telemetry ({reason}). Stopping telemetry.");
-        eprintln!("Run `aoc run --re-enroll` to generate a new key and request fresh approval.");
+        eprintln!("Restart this observer with `--re-enroll` to generate a new key and request fresh approval.");
         return Ok(true);
     }
     if upper.contains("REJECTED") {
         meta_set(conn, META_ENROLLMENT_STATE, "rejected")?;
         eprintln!("=== AOC Observer Enrollment Rejected ===");
         eprintln!("Server rejected telemetry ({reason}). Stopping telemetry.");
-        eprintln!("Run `aoc run --re-enroll` to explicitly retry enrollment.");
+        eprintln!("Restart this observer with `--re-enroll` to explicitly retry enrollment.");
         return Ok(true);
     }
 
@@ -693,7 +748,7 @@ async fn confirm_or_mark_revoked(
             "Server rejected telemetry {} consecutive times ({reason}). Stopping telemetry.",
             *consecutive_auth_unknown
         );
-        eprintln!("Run `aoc run --re-enroll` to generate a new key and request fresh approval.");
+        eprintln!("Restart this observer with `--re-enroll` to generate a new key and request fresh approval.");
         return Ok(true);
     }
 

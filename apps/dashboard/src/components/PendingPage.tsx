@@ -273,7 +273,7 @@ export function PendingPage({
             <div className="brand">
               <BeaconIcon />
               <b>AOC</b>
-              <span>Pending Machines</span>
+              <span>Pending approvals</span>
             </div>
             <a
               href={fixtureMode ? "/?fixture=attention" : "/"}
@@ -310,20 +310,20 @@ export function PendingPage({
               <h1>
                 <span>
                   <b>{pendingRows.length}</b>
-                  {` ${pendingRows.length === 1 ? "machine" : "machines"} waiting for approval`}
+                  {` ${pendingRows.length === 1 ? "request" : "requests"} waiting for approval`}
                 </span>
               </h1>
               <p>
                 <span>
                   Compare the verification code and key fingerprint against{" "}
-                  <code className="inline-cmd">aoc status</code> on the machine before approving.
+                  <code className="inline-cmd">aoc status</code> on the enrolling observer before approving.
                 </span>
               </p>
             </>
           ) : (
             <>
               <h1>
-                <span>No machines waiting for approval</span>
+                <span>No requests waiting for approval</span>
               </h1>
               <p>
                 <span>
@@ -372,6 +372,7 @@ export function PendingPage({
                         >
                           <div className="enr-head">
                             <div className="enr-identity">
+                              <strong>{row.role === "collector" ? "Account collector" : "Machine"}</strong>
                               <span className="enr-host">{row.claimedHostname}</span>
                               <span
                                 className="unverified-badge"
@@ -442,7 +443,7 @@ export function PendingPage({
                               onClick={() => void handleDecision(row, "approve")}
                             >
                               <OkIcon />
-                              <span>{busy === "approve" ? "Approving…" : "Approve machine"}</span>
+                              <span>{busy === "approve" ? "Approving…" : row.role === "collector" ? "Approve collector" : "Approve machine"}</span>
                             </button>
 
                             <button
@@ -485,7 +486,7 @@ export function PendingPage({
                         </div>
                         <div className="h-host">
                           <span className="h-name">{row.claimedHostname}</span>
-                          <span className="h-claimed">claimed · self-reported</span>
+                          <span className="h-claimed">{row.role === "collector" ? "collector" : "machine"} · self-reported</span>
                         </div>
                         <div className="h-os">{formatOsSummary(row)}</div>
                         <div className="h-obs">{row.observerVersion}</div>

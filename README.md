@@ -25,7 +25,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 - **For one person.** It's built for an individual running their own fleet, not a team.
 - **Run it from source.** Clone it, build it, run it. You don't have to trust anyone's binaries, and when you or your agents improve something, send it back.
 
-AOC connects outside your network in only three ways: the server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm); phone alerts go through your browser's push service, end-to-end encrypted; and each machine asks Anthropic for its Claude Code quota, using the login Claude Code already has (see [Unofficial parts](#unofficial-parts)). Codex and Antigravity quota is read on the machine itself.
+The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. These are AOC's only outside connections.
 
 ## How it works
 
@@ -60,9 +60,15 @@ On Windows, turn on OpenSSH Server first ([how](docs/onboarding-a-machine.md#wor
 
 More detail: [Onboarding a machine](docs/onboarding-a-machine.md).
 
+## Account collector
+
+An optional Linux container keeps weekly quota visible for up to 64 Claude Code and Codex accounts, even when no dashboard machine is signed in. It uses its own logins. Machine rings still show the accounts in use on each machine. The Accounts row warns when a reading is late, a login needs attention or the collector goes offline.
+
+[Set up the collector](deploy/collector/README.md) on the server host. Approve it on the wall, then add accounts from a terminal. You can revoke it in Settings.
+
 ## Unofficial parts
 
-Weekly quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time. To turn quota collection off on every machine, set `AOC_QUOTA=off` in the server's `aoc.env` ([deploy/server](deploy/server/README.md)) and restart the server; the account cards disappear, and token usage keeps working.
+Weekly quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time. To pause quota collection on all machines and collectors, set `AOC_QUOTA=off` in the server's `aoc.env` ([deploy/server](deploy/server/README.md)) and restart the server. Account cards disappear and token usage keeps working.
 
 ## Development
 
