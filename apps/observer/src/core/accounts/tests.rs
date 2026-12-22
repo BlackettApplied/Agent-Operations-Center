@@ -2042,3 +2042,32 @@ fn a_new_usable_fleet_choice_matters_only_for_ordinary_moves() {
         }
     }
 }
+
+// Uses the real login Keychain with a throwaway entry, so run it by hand in a desktop session:
+// cargo test -p aoc-observer real_keychain -- --ignored
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn real_keychain_round_trip() {
+    let keys = keychain::Login::default();
+    let service = format!("aoc-test-{}", std::process::id());
+    assert_eq!(keys.read(&service).unwrap(), None);
+    let login = |token: &str| {
+        json!({
+            "claudeAiOauth": { "accessToken": token, "refreshToken": "x".repeat(108), "expiresAt": 1 },
+            "mcpOAuth": { "it's \"quoted\" \\ back": { "note": "caf\u{e9}", "pad": "y".repeat(1500) } }
+        })
+    };
+    let (first, second) = (login("dummy-one"), login("dummy-two"));
+    let wrote = keys.write(&service, Some(&first));
+    let read = keys.read(&service);
+    let updated = keys.write(&service, Some(&second));
+    let reread = keys.read(&service);
+    let removed = keys.write(&service, None);
+    assert_eq!(wrote, Ok(()));
+    assert_eq!(read, Ok(Some(first)));
+    assert_eq!(updated, Ok(()));
+    assert_eq!(reread, Ok(Some(second)));
+    assert_eq!(removed, Ok(()));
+    assert_eq!(keys.read(&service), Ok(None));
+}
