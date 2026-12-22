@@ -119,6 +119,13 @@ fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<Strin
 ///
 /// Returns the number of inbox rows processed and acknowledged in this batch.
 pub fn process_inbox(conn: &Connection) -> Result<usize, String> {
+    process_inbox_with_limits(conn, |_, _| {})
+}
+
+pub(crate) fn process_inbox_with_limits(
+    conn: &Connection,
+    mut stopped: impl FnMut(i64, crate::core::accounts::Limit),
+) -> Result<usize, String> {
     // Events that missed the lock wait in the spool; they go ahead of anything newer.
     if let Some(db_path) = conn.path().filter(|p| !p.is_empty()) {
         if let Err(err) = spool::drain(conn, std::path::Path::new(db_path)) {
@@ -153,7 +160,18 @@ pub fn process_inbox(conn: &Connection) -> Result<usize, String> {
         };
 
         match res {
-            Ok(_) => acked_ids.push(row.id),
+            Ok(_) => {
+                if row.record.event == "StopFailure" && row.record.provider == "claude_code" {
+                    if let Some(limit) =
+                        serde_json::from_str::<emit::AllowlistedHookFields>(&row.record.fields_json)
+                            .ok()
+                            .and_then(|f| f.limit)
+                    {
+                        stopped(row.record.received_at_ms, limit);
+                    }
+                }
+                acked_ids.push(row.id);
+            }
             Err(err) => {
                 // Acknowledge rows already enqueued before returning error to avoid duplicate outbox rows.
                 if !acked_ids.is_empty() {

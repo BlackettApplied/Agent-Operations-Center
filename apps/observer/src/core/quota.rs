@@ -420,6 +420,17 @@ pub fn set_enabled(enabled: bool) {
     GATE.set_enabled(enabled, spawn_quota_thread);
 }
 
+/// Wake the existing machine reader without bypassing policy or provider backoff.
+pub(super) fn request_refresh() {
+    if GATE.is_enabled() {
+        let (generation, wake) = &GATE.wake;
+        if let Ok(mut g) = generation.lock() {
+            *g = g.wrapping_add(1);
+            wake.notify_all();
+        }
+    }
+}
+
 /// The latest readings. Empty until the server reports `quota_enabled: true`, and empty while
 /// disabled.
 pub fn readings() -> Vec<QuotaReading> {

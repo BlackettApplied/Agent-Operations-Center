@@ -145,8 +145,7 @@ pub(super) fn overrides_login(name: &str) -> bool {
 }
 
 // Keep the OS home and desktop session. Only a duplicate check can target a live login.
-fn command(program: &Path, provider: Provider, dir: &Path, live: Option<&Home>) -> Command {
-    let mut cmd = Command::new(program);
+fn command(mut cmd: Command, provider: Provider, dir: &Path, live: Option<&Home>) -> Command {
     cmd.current_dir(dir);
     for (key, _) in env::vars_os() {
         if overrides_login(&key.to_string_lossy()) {
@@ -213,7 +212,7 @@ impl Native<'_> {
         provider
             .configure(dir)
             .map_err(|_| "Cannot prepare the private sign-in folder.")?;
-        let mut cmd = command(program, provider, dir, None);
+        let mut cmd = command(Command::new(program), provider, dir, None);
         match provider {
             Provider::Claude => {
                 cmd.args(["auth", "login"]);
@@ -239,7 +238,8 @@ impl Native<'_> {
             .configure(dir)
             .map_err(|_| "Cannot prepare the private sign-in folder.")?;
         let run = |kind| {
-            let mut cmd = command(program, provider, dir, live);
+            let hidden = crate::core::platform::hidden_command(program);
+            let mut cmd = command(hidden, provider, dir, live);
             match kind {
                 Check::Usage => cmd.args(["-p", "/usage"]),
                 Check::Status => cmd.args(["auth", "status", "--json"]),

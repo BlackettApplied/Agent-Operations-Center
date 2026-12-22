@@ -21,6 +21,7 @@ use aoc_protocol::Provider;
 use rusqlite::Connection;
 use tokio::time::MissedTickBehavior;
 
+use crate::core::accounts::Worker;
 use crate::core::config::split_server_url;
 use crate::core::enroll::{check_enrollment_status_once, jittered_backoff};
 use crate::core::metrics::MetricsCollector;
@@ -85,7 +86,7 @@ pub async fn run_telemetry_loop(
                     ticks.tick().await;
                     match send_snapshot(
                         conn, http, data_dir, &origin, &base_path, audience, registration_id,
-                        signing_key, started_at, None,
+                        signing_key, started_at, None, None,
                     ).await {
                         SendOutcome::Delivered => failures = 0,
                         SendOutcome::TransientFailure(err) => {
@@ -152,6 +153,8 @@ pub async fn run_telemetry_loop(
         }
     }
 
+    let accounts = Worker::start(data_dir, installation_id);
+
     // Initial snapshot + immediate first drain so the machine appears online right away.
     match send_snapshot(
         conn,
@@ -164,6 +167,7 @@ pub async fn run_telemetry_loop(
         signing_key,
         started_at,
         Some(metrics),
+        Some(&accounts),
     )
     .await
     {
@@ -171,9 +175,11 @@ pub async fn run_telemetry_loop(
             consecutive_auth_unknown = 0;
         }
         SendOutcome::TransientFailure(reason) => {
+            accounts.update(None);
             tracing::warn!(error = %reason, "initial snapshot failed; will retry on next interval");
         }
         SendOutcome::Revoked(reason) => {
+            accounts.update(None);
             if confirm_or_mark_revoked(
                 conn,
                 http,
@@ -210,7 +216,7 @@ pub async fn run_telemetry_loop(
                 return Ok(());
             }
             _ = fast_interval.tick() => {
-                if let Err(err) = crate::adapters::process_inbox(conn) {
+                if let Err(err) = crate::adapters::process_inbox_with_limits(conn, |at, limit| accounts.stopped(at, limit)) {
                     tracing::warn!(error = %err, "adapters::process_inbox returned error");
                 }
                 background.tick(conn);
@@ -246,6 +252,7 @@ pub async fn run_telemetry_loop(
                             consecutive_auth_unknown = 0;
                         }
                         SendOutcome::TransientFailure(reason) => {
+                            accounts.update(None);
                             consecutive_batch_failures = consecutive_batch_failures.saturating_add(1);
                             let delay = jittered_backoff(
                                 consecutive_batch_failures,
@@ -268,6 +275,7 @@ pub async fn run_telemetry_loop(
                             break;
                         }
                         SendOutcome::Revoked(reason) => {
+                            accounts.update(None);
                             if confirm_or_mark_revoked(
                                 conn,
                                 http,
@@ -310,6 +318,7 @@ pub async fn run_telemetry_loop(
                     signing_key,
                     started_at,
                     Some(metrics),
+                    Some(&accounts),
                 )
                 .await
                 {
@@ -317,9 +326,11 @@ pub async fn run_telemetry_loop(
                         consecutive_auth_unknown = 0;
                     }
                     SendOutcome::TransientFailure(reason) => {
+                        accounts.update(None);
                         tracing::warn!(error = %reason, "snapshot send failed");
                     }
                     SendOutcome::Revoked(reason) => {
+                        accounts.update(None);
                         if confirm_or_mark_revoked(
                             conn,
                             http,
@@ -543,6 +554,7 @@ async fn send_snapshot(
     signing_key: &SigningKey,
     started_at: Instant,
     metrics: Option<&mut MetricsCollector>,
+    accounts: Option<&Worker>,
 ) -> SendOutcome {
     let stream_id = match ensure_stream_id(conn) {
         Ok(id) => id,
@@ -587,6 +599,7 @@ async fn send_snapshot(
         rustdesk_id,
         quotas,
         quotas_complete,
+        account_status: accounts.and_then(Worker::status),
     };
 
     let body = match serde_json::to_vec(&snapshot) {
@@ -624,6 +637,9 @@ async fn send_snapshot(
             crate::core::quota::collector::set_enabled(data_dir, enabled.then_some(registration_id));
         } else if let Some(r) = &response {
             crate::core::quota::set_enabled(r.quota_enabled.unwrap_or(true));
+        }
+        if let Some(worker) = accounts {
+            worker.update(response.as_ref());
         }
         let _ = meta_set(conn, META_LAST_SEND_AT, &now);
         let _ = meta_set(conn, META_LAST_SNAPSHOT_AT, &now);

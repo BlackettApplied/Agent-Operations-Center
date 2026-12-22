@@ -46,6 +46,8 @@ pub struct AllowlistedHookFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) limit: Option<crate::core::accounts::Limit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
@@ -211,6 +213,47 @@ fn enqueue(db_path: &Path, record: &crate::outbox::api::InboxRecord) -> bool {
     super::spool::write(db_path, record).is_ok()
 }
 
+// A plain 429 covers throttling too. Keep only the classification in the inbox.
+fn stop_limit(obj: &Map<String, Value>) -> Option<crate::core::accounts::Limit> {
+    use crate::core::accounts::Limit;
+    if obj.get("error")?.as_str()? != "rate_limit" {
+        return None;
+    }
+    for field in ["error_details", "last_assistant_message"] {
+        let Some(raw) = obj.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        let s = raw.to_ascii_lowercase();
+        if [
+            "per minute",
+            "per second",
+            "throttl",
+            "overload",
+            "requests/min",
+        ]
+        .iter()
+        .any(|term| s.contains(term))
+        {
+            return Some(Limit::Refresh);
+        }
+        if s.contains("weekly limit") || s.contains("weekly usage limit") {
+            return Some(Limit::Week);
+        }
+        if s.contains("session limit") || s.contains("5-hour limit") || s.contains("5 hour limit") {
+            return Some(Limit::Session);
+        }
+        if s.contains("usage limit reached")
+            || s.contains("usage limit exceeded")
+            || s.contains("hit your usage limit")
+            || s.contains("reached your usage limit")
+            || (s.contains("hit your limit") && s.contains("reset"))
+        {
+            return Some(Limit::Usage);
+        }
+    }
+    Some(Limit::Refresh)
+}
+
 /// Construct an allowlisted `InboxRecord` from a parsed raw hook JSON object.
 pub fn build_inbox_record(
     provider: &str,
@@ -284,7 +327,12 @@ pub fn build_inbox_record(
     } else {
         None
     };
-    let last_message = if matches!(event.as_str(), "Stop" | "StopFailure") {
+    let limit = if is_claude && event == "StopFailure" {
+        stop_limit(obj)
+    } else {
+        None
+    };
+    let last_message = if event == "Stop" || (!is_claude && event == "StopFailure") {
         obj.get("last_assistant_message")
             .and_then(Value::as_str)
             .and_then(super::context::message_preview)
@@ -311,6 +359,7 @@ pub fn build_inbox_record(
         hook_event_name,
         source: get_str(obj, "source"),
         reason,
+        limit,
         permission_mode: get_str(obj, "permission_mode"),
         tool_name,
         tool_use_id: get_str(obj, "tool_use_id"),
@@ -811,4 +860,37 @@ pub fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[test]
+fn stop_failure_distinguishes_explicit_limits_from_ambiguous_throttles() {
+    use crate::core::accounts::Limit::*;
+    for (error, detail, message, expected) in [
+        ("server_error", "529 overloaded", "", None),
+        (
+            "rate_limit",
+            "429 Too Many Requests",
+            "API Error: Rate limit reached",
+            Some(Refresh),
+        ),
+        (
+            "rate_limit",
+            "usage limit exceeded for requests per minute",
+            "",
+            Some(Refresh),
+        ),
+        ("rate_limit", "", "You've hit your weekly limit", Some(Week)),
+        ("rate_limit", "5-hour limit reached", "", Some(Session)),
+        (
+            "rate_limit",
+            "",
+            "You've hit your limit · resets at noon",
+            Some(Usage),
+        ),
+    ] {
+        let input = serde_json::json!({
+            "error": error, "error_details": detail, "last_assistant_message": message,
+        });
+        assert_eq!(stop_limit(input.as_object().unwrap()), expected);
+    }
 }

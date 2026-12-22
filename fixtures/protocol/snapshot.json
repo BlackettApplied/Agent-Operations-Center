@@ -106,5 +106,19 @@
       "login_expires_at": null,
       "signed_out": false
     }
-  ]
+  ],
+  "account_status": {
+    "automation": "on",
+    "held": [
+      {
+        "provider": "claude_code",
+        "account": "3f9a1c0d2b7e4a51",
+        "usable": true,
+        "in_use": true,
+        "login_expires_at": null
+      }
+    ],
+    "last_switch": null,
+    "deferred": null
+  }
 }

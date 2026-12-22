@@ -475,6 +475,108 @@ pub struct TelemetrySnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub quotas_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account_status: Option<AccountStatus>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum AccountAutomation {
+    #[default]
+    Off,
+    On,
+    PausedByHand,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchReason {
+    Manual,
+    Fleet,
+    Limit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchDeferred {
+    Busy,
+    LoginChanged,
+    NoLogin,
+    Dwell,
+    HourlyCap,
+    Delay,
+    Verification,
+    Unavailable,
+    NoPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct HeldAccount {
+    pub provider: Provider,
+    pub account: String,
+    pub usable: bool,
+    pub in_use: bool,
+    pub login_expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AccountSwitch {
+    pub provider: Provider,
+    pub from: Option<String>,
+    pub to: String,
+    pub at: String,
+    pub reason: SwitchReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AccountStatus {
+    pub automation: AccountAutomation,
+    pub held: Vec<HeldAccount>,
+    pub last_switch: Option<AccountSwitch>,
+    pub deferred: Option<SwitchDeferred>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct RankedAccount {
+    pub account: String,
+    pub blocked_models: Vec<String>,
+    /// Distinguishes a new reading from a replay after a local limit stop.
+    pub observed_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct ProviderPlan {
+    pub provider: Provider,
+    /// The account reported in use is exhausted. Missing readings do not imply this.
+    pub current_out: bool,
+    pub ranked: Vec<RankedAccount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AccountPlan {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub version: i64,
+    pub expires_at: String,
+    pub providers: Vec<ProviderPlan>,
 }
 
 /// An agent account signed in on this machine, and its weekly (7-day) usage quota as the
@@ -646,6 +748,9 @@ pub struct SnapshotResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub role: Option<ObserverRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account_plan: Option<AccountPlan>,
 }
 
 // ---------------------------------------------------------------------------
@@ -798,9 +903,23 @@ mod tests {
     }
 
     #[test]
+    fn an_old_observer_does_not_report_automation() {
+        let mut old: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/protocol/snapshot.json")).unwrap();
+        old.as_object_mut().unwrap().remove("account_status");
+        let snapshot: TelemetrySnapshot = serde_json::from_value(old).unwrap();
+        assert_eq!(snapshot.account_status, None);
+        assert!(serde_json::to_value(snapshot)
+            .unwrap()
+            .get("account_status")
+            .is_none());
+    }
+
+    #[test]
     fn snapshot_response_distinguishes_missing_policy_and_role() {
         let older: SnapshotResponse =
             serde_json::from_str(r#"{"received_at":"2026-12-07T00:00:00Z"}"#).unwrap();
+        assert_eq!(older.account_plan, None);
         assert_eq!(older.quota_enabled, None);
         assert_eq!(older.role, None);
 

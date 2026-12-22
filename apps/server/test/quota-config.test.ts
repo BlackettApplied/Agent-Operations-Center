@@ -11,6 +11,8 @@ import {
   HEADER_TS,
 } from "../src/auth/signature";
 import { db } from "../src/db";
+import { quotaSamples } from "../src/db/schema";
+import type { StoredSnapshot } from "../src/quota/accounts";
 import { quotaEnabled } from "../src/quota/config";
 import { simulate } from "../src/quota/simulation";
 import { cleanReadings, pruneQuotas, recordQuotas, wallQuotas } from "../src/quota/store";
@@ -201,14 +203,23 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       }) }),
     });
 
+    let saved: StoredSnapshot | undefined;
+    let rankingError = false;
     const makeFakeTx = () => {
       let locked = false;
       const fakeTx = {
-        select: () => ({ from: () => ({ where: () => ({
+        select: () => ({ from: (table: unknown) => ({ where: () => table === quotaSamples ? [{
+          provider: "claude_code", account: "aaaa1111bbbb2222", role: "machine", observedAt: new Date(Date.now() - 1000),
+          figure: { used_pct: 42, resets_at: null },
+        }] : ({
+          orderBy: () => ({ limit: () => {
+            if (rankingError) throw new Error("ranking failed");
+            return [];
+          } }),
           for: async (mode: string) => {
             expect(mode).toBe("update");
             locked = true;
-            return [{ role }];
+            return [{ role, previous: saved }];
           },
           limit: async () => {
             expect(locked).toBe(true);
@@ -216,8 +227,11 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
           },
         }) }) }),
         update: () => ({
-          set: () => ({
-            where: async () => [],
+          set: (value: {latestSnapshot?: StoredSnapshot}) => ({
+            where: async () => {
+              if (value.latestSnapshot) saved = value.latestSnapshot;
+              return [];
+            },
           }),
         }),
         execute: async (q: SQL) => {
@@ -273,7 +287,39 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       expect(executedSql.some((s) => s.includes("INSERT INTO account_quota_minutes"))).toBe(true);
       expect(executedSql.join(" ")).not.toContain("collected_at");
 
+      expect(onJson.account_plan).toBeUndefined();
+      const automatic = JSON.stringify({ ...JSON.parse(body), account_status: {
+        automation: "on", held: [], deferred: null,
+        last_switch: { provider: "claude_code", from: null, to: "aaaa1111bbbb2222", at: nowIso, reason: "manual" },
+      } });
+      const requestPlan = async () => {
+        const response = await app.request(path, {
+          method: "POST",
+          headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body: automatic }),
+          body: automatic,
+        });
+        expect(response.status).toBe(200);
+        return (await response.json() as SnapshotResponse).account_plan;
+      };
+      expect((await requestPlan())?.providers[0].ranked[0].account).toBe("aaaa1111bbbb2222");
+      expect(saved?.account_warnings?.missing).toEqual(["aaaa1111bbbb2222"]);
+      expect(saved?.account_status?.automation).toBe("on");
+      const startup = await app.request(path, {
+        method: "POST",
+        headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body }),
+        body,
+      });
+      expect(startup.status).toBe(200);
+      expect(saved?.account_status).toBeUndefined();
+      expect(saved?.last_account_switch_at).toBe(nowIso);
+      rankingError = true;
+      expect(await requestPlan()).toBeUndefined();
+      rankingError = false;
+      process.env.AOC_QUOTA = "off";
+      expect(await requestPlan()).toBeUndefined();
+      delete process.env.AOC_QUOTA;
       role = "collector";
+      expect(await requestPlan()).toBeUndefined();
       executedSql = [];
       const collectorBody = JSON.stringify({ ...JSON.parse(body), role: "machine", metrics: { cpu_pct: 55 } });
       const collected = await app.request(path, {

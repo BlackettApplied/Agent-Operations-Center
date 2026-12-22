@@ -73,6 +73,7 @@ struct Fake {
     keys: Keys,
     next: Cell<&'static str>,
     fail: Cell<bool>,
+    checks: Cell<usize>,
     errors: RefCell<HashMap<PathBuf, &'static str>>,
 }
 
@@ -84,6 +85,7 @@ impl cli::Cli for Fake {
     }
     fn check(&self, provider: Provider, dir: &Path, live: Option<&Home>) -> Result<Value> {
         assert_eq!(dir.parent().unwrap(), self.tmp.0.join("logins"));
+        self.checks.set(self.checks.get() + 1);
         if self.fail.get() {
             return Err(SIGNED_OUT);
         }
@@ -112,6 +114,7 @@ impl Fake {
             keys: Keys::default(),
             next: Cell::new("beta"),
             fail: Cell::new(false),
+            checks: Cell::new(0),
             errors: RefCell::default(),
         }
     }
@@ -138,7 +141,8 @@ impl Fake {
     fn pair(&self, provider: Provider) -> AccountsDb<'_> {
         let mut db = self.db();
         login(db.live(provider), "alpha");
-        db.add(provider, false, |_| Ok(true)).unwrap();
+        db.add(provider, false, |q| Ok(q.starts_with("Record")))
+            .unwrap();
         db.add(provider, false, |_| panic!("already recorded"))
             .unwrap();
         assert_pair(&db, 0);
@@ -995,7 +999,7 @@ fn hand_changed_live_login_can_be_recorded_without_signing_in() {
             assert!(db.slots.iter().all(|s| listing.contains(&s.name())));
             let before = db.storage.load(db.live(p)).unwrap();
             fake.fail.set(true);
-            db.add(p, false, |_| Ok(true)).unwrap();
+            db.add(p, false, |q| Ok(q.starts_with("Record"))).unwrap();
             db.open().unwrap();
             assert!(db.storage.load(db.live(p)).unwrap() == before);
             assert!(db.slots[1].checked_out && !db.slots[0].checked_out);
@@ -1207,5 +1211,433 @@ fn transient_new_check_only_keeps_a_needed_replacement_and_requires_online_retry
     assert!(!db.slots[0].checked_out);
     fake.errors.borrow_mut().clear();
     db.switch(0).unwrap();
+    assert_pair(&db, 0);
+}
+
+use super::auto::{Tick, MIN};
+use crate::outbox::time::ms_to_rfc3339_utc as iso;
+use aoc_protocol::wire::{AccountPlan, AccountStatus, ProviderPlan, RankedAccount};
+use SwitchDeferred as Wait;
+
+const START: i64 = 1_800_000_000_000;
+
+fn plan(now: i64, ids: &[&str], out: bool) -> AccountPlan {
+    AccountPlan {
+        version: now,
+        expires_at: iso(now + 5 * MIN),
+        providers: vec![ProviderPlan {
+            provider: Provider::Claude.wire(),
+            current_out: out,
+            ranked: ids
+                .iter()
+                .map(|id| RankedAccount {
+                    account: quota::account_key("claude_code", id),
+                    observed_at: iso(now - 1),
+                    blocked_models: vec![],
+                })
+                .collect(),
+        }],
+    }
+}
+
+fn tick(
+    db: &mut AccountsDb<'_>,
+    now: i64,
+    plan: Option<&AccountPlan>,
+    delay: i64,
+) -> AccountStatus {
+    db.tick(&Tick {
+        now,
+        plan,
+        delay,
+        models: &[],
+        reading: None,
+        stop: None,
+        allowed: &|| Ok(now),
+    })
+    .unwrap()
+}
+
+#[test]
+fn record_then_private_login_and_cross_provider_name_collision() {
+    let fake = Fake::new();
+    let mut db = fake.db();
+    login(&db.claude, "alpha");
+    let mut questions = vec![];
+    db.add(Provider::Claude, false, |q| {
+        questions.push(q.to_string());
+        Ok(true)
+    })
+    .unwrap();
+    assert!(questions[0].contains("alpha") && questions[1].contains("another"));
+    assert_pair(&db, 0);
+    fake.next.set("codex");
+    db.add(Provider::Codex, false, |_| unreachable!()).unwrap();
+    db.slots[2].label = db.slots[0].label.clone();
+    assert!(db.select("alpha").is_err());
+    assert_eq!(db.select("claude-1"), Ok(0));
+    assert_eq!(db.select("codex-1"), Ok(2));
+}
+
+#[test]
+fn automatic_switching_is_opt_in_requires_two_and_pauses_on_manual_use() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    let p = plan(START, &["beta"], true);
+    let status = tick(&mut db, START, Some(&p), 0);
+    assert_eq!(status.automation, AccountAutomation::Off);
+    let sent = serde_json::to_string(&status).unwrap();
+    assert!(!sent.contains('@') && !sent.contains("rotate-") && !sent.contains("private-"));
+    db.slots[1].needs_sign_in = true;
+    assert!(db.auto(Auto::On, START).is_err());
+    let settings = db.claude.dir.join("settings.json");
+    assert!(!settings.exists());
+    db.slots[1].needs_sign_in = false;
+    db.auto(Auto::On, START).unwrap();
+    assert_eq!(
+        files::json::<Value>(&settings).unwrap().unwrap()["env"]
+            ["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"],
+        "1"
+    );
+    db.switch(1).unwrap();
+    db.open().unwrap();
+    let status = tick(
+        &mut db,
+        START + MIN,
+        Some(&plan(START + MIN, &["alpha"], true)),
+        0,
+    );
+    assert_eq!(status.automation, AccountAutomation::PausedByHand);
+    assert_eq!(status.last_switch.unwrap().reason, SwitchReason::Manual);
+    assert!(db.list().contains("paused by hand"));
+    assert_pair(&db, 1);
+    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::Off, START).unwrap();
+    assert_eq!(
+        tick(&mut db, START, None, 0).automation,
+        AccountAutomation::Off
+    );
+}
+
+#[test]
+fn no_offer_expiry_version_order_or_another_provider_cannot_move_a_login() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, START).unwrap();
+    let mut p = plan(START, &["alpha"], false);
+    tick(&mut db, START, Some(&p), 0);
+    db.open().unwrap();
+    p = plan(START - 1, &["beta"], true);
+    assert_eq!(
+        tick(&mut db, START, Some(&p), 0).deferred,
+        Some(Wait::NoPlan)
+    );
+    p.version = START + 1;
+    assert_eq!(
+        tick(&mut db, START + 5 * MIN, Some(&p), 0).deferred,
+        Some(Wait::NoPlan)
+    );
+    assert_eq!(tick(&mut db, START, None, 0).deferred, Some(Wait::NoPlan));
+    p.providers[0].provider = Provider::Codex.wire();
+    assert_eq!(
+        tick(&mut db, START, Some(&p), 0).deferred,
+        Some(Wait::NoPlan)
+    );
+    assert_pair(&db, 0);
+}
+
+#[test]
+fn two_machines_follow_one_plan_after_dwell_and_stable_delay() {
+    let now = START + 30 * MIN;
+    let p = plan(now, &["not-held", "beta", "alpha"], false);
+    let delays = ["one", "two"].map(worker::delay);
+    assert_ne!(delays[0], delays[1]);
+    for (idx, delay) in delays.into_iter().enumerate() {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Claude);
+        db.auto(Auto::On, START).unwrap();
+        assert!(delay > 0 && delay <= 5 * MIN);
+        assert_eq!(delay, worker::delay(["one", "two"][idx]));
+        assert_eq!(
+            tick(&mut db, now - 1, Some(&p), delay).deferred,
+            Some(Wait::Dwell)
+        );
+        assert_eq!(
+            tick(&mut db, now + delay - 2, Some(&p), delay).deferred,
+            Some(Wait::Delay)
+        );
+        let mut db = fake.db();
+        db.open().unwrap();
+        let status = tick(&mut db, now + delay - 1, Some(&p), delay);
+        assert_eq!(status.last_switch.unwrap().reason, SwitchReason::Fleet);
+        assert_pair(&db, 1);
+    }
+}
+
+#[test]
+fn exhausted_account_skips_dwell_and_delay_but_cap_survives_restart() {
+    let fake = Fake::new();
+    let db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, START).unwrap();
+    for (minute, id, active) in [
+        (0, "beta", 1),
+        (1, "alpha", 0),
+        (2, "beta", 0),
+        (60, "beta", 1),
+    ] {
+        let now = START + minute * MIN;
+        let mut db = fake.db();
+        db.open().unwrap();
+        let status = tick(&mut db, now, Some(&plan(now, &[id], true)), 5 * MIN);
+        assert_eq!(status.deferred, (minute == 2).then_some(Wait::HourlyCap));
+        assert_eq!(status.last_switch.unwrap().reason, SwitchReason::Limit);
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn hand_change_or_withdrawn_plan_during_verification_leaves_live_untouched() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, START).unwrap();
+    let p = plan(START, &["beta"], true);
+    let calls = Cell::new(0);
+    db.tick(&Tick {
+        now: START,
+        plan: Some(&p),
+        reading: None,
+        stop: None,
+        delay: 0,
+        models: &[],
+        allowed: &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 4 {
+                Err(TRY_LATER)
+            } else {
+                Ok(START)
+            }
+        },
+    })
+    .unwrap();
+    assert_pair(&db, 0);
+    login(&db.claude, "other");
+    let before = db.storage.load(&db.claude).unwrap();
+    assert_eq!(
+        tick(&mut db, START + MIN, Some(&p), 0).deferred,
+        Some(Wait::LoginChanged)
+    );
+    assert!(db.storage.load(&db.claude).unwrap() == before);
+}
+
+#[test]
+fn automatic_refusal_needs_confirmation_after_a_minute_and_network_errors_back_off() {
+    for error in [SIGNED_OUT, TRY_LATER] {
+        let fake = Fake::new();
+        let db = fake.pair(Provider::Claude);
+        db.auto(Auto::On, START).unwrap();
+        fake.errors
+            .borrow_mut()
+            .insert(db.parked(&db.slots[1]).dir, error);
+        let initial = fake.checks.get();
+        let p = plan(START, &["beta"], true);
+        for elapsed in [0, MIN - 1, MIN] {
+            let mut db = fake.db();
+            db.open().unwrap();
+            let status = tick(&mut db, START + elapsed, Some(&p), 0);
+            assert_eq!(status.deferred, Some(Wait::Verification));
+            assert_eq!(fake.checks.get(), initial + 1 + usize::from(elapsed == MIN));
+            assert_eq!(
+                db.slots[1].needs_sign_in,
+                elapsed == MIN && error == SIGNED_OUT
+            );
+            assert!(db.slots[0].checked_out);
+        }
+    }
+}
+
+#[test]
+fn local_stop_ignores_old_room_until_reset_or_new_reading() {
+    for reset in [true, false] {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Claude);
+        db.auto(Auto::On, START).unwrap();
+        let p = plan(START, &["alpha", "beta"], false);
+        let q = serde_json::from_value(json!({
+            "provider":"claude_code", "account":db.slots[0].id, "used_pct": 20,
+            "source":"cache", "observed_at":iso(START-1), "resets_at":iso(START+MIN),
+            "extra_usage":{"enabled":true}
+        }))
+        .unwrap();
+        let ctx = Tick {
+            now: START,
+            plan: Some(&p),
+            reading: Some(&q),
+            stop: Some((START, Limit::Refresh)),
+            delay: 5 * MIN,
+            models: &[],
+            allowed: &|| Ok(START),
+        };
+        db.tick(&ctx).unwrap();
+        assert_pair(&db, 0);
+        db.tick(&Tick {
+            stop: Some((START, Limit::Week)),
+            ..ctx
+        })
+        .unwrap();
+        assert_pair(&db, 1);
+        let mut p = plan(START, &["alpha"], true);
+        db.open().unwrap();
+        assert_eq!(
+            tick(&mut db, START + 1, Some(&p), 0).deferred,
+            Some(Wait::NoLogin)
+        );
+        if !reset {
+            p.providers[0].ranked[0].observed_at = iso(START + 2);
+        }
+        let at = if reset { START + MIN } else { START + 2 };
+        tick(&mut db, at, Some(&p), 0);
+        assert_pair(&db, 0);
+    }
+}
+
+#[test]
+fn scoped_limit_affects_only_the_model_in_use() {
+    let mut p = plan(START, &["alpha", "beta"], false);
+    p.providers[0].ranked[0].blocked_models.push("opus".into());
+    for (model, active) in [("claude-opus-4", 1), ("claude-sonnet-4", 0)] {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Claude);
+        db.auto(Auto::On, START).unwrap();
+        db.tick(&Tick {
+            now: START,
+            plan: Some(&p),
+            reading: None,
+            stop: None,
+            delay: 5 * MIN,
+            models: &[model.into()],
+            allowed: &|| Ok(START),
+        })
+        .unwrap();
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn automation_respects_command_lock_and_locked_store() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, START).unwrap();
+    let guard = machine_lock(&fake.tmp.0).unwrap();
+    assert!(matches!(machine_lock(&fake.tmp.0), Err(BUSY)));
+    drop(guard);
+    let before = db.storage.load(&db.claude).unwrap();
+    let p = plan(START, &["beta"], true);
+    db.storage.keys = Some(&fake.keys);
+    fake.keys.locked.set(true);
+    assert!(db
+        .tick(&Tick {
+            now: START,
+            plan: Some(&p),
+            reading: None,
+            stop: None,
+            models: &[],
+            delay: 0,
+            allowed: &|| Ok(START),
+        })
+        .is_err());
+    fake.keys.locked.set(false);
+    assert!(db.storage.load(&db.claude).unwrap() == before);
+    assert_pair(&db, 0);
+}
+
+#[test]
+fn recovered_automatic_move_is_counted_once_and_old_response_cannot_move_it_again() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, START).unwrap();
+    let attempt = switch::Attempt {
+        reason: SwitchReason::Limit,
+        allowed: &|| Ok(START),
+    };
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| db.attempt(1, attempt, |stage| {
+            if stage == Committed {
+                panic!("restart");
+            }
+        })))
+        .is_err()
+    );
+    let mut db = fake.db();
+    db.open().unwrap();
+    let old = plan(START, &["beta", "other"], true);
+    let status = tick(&mut db, START + 1, Some(&old), 0);
+    assert_eq!(status.deferred, None);
+    assert_eq!(status.last_switch.unwrap().to, db.slots[1].id);
+    assert_pair(&db, 1);
+    tick(
+        &mut db,
+        START + MIN,
+        Some(&plan(START + MIN, &["alpha"], true)),
+        0,
+    );
+    assert_pair(&db, 0);
+}
+
+#[test]
+fn fresh_full_week_with_paid_extra_is_out_and_a_past_reset_is_not() {
+    for (offset, active) in [(MIN, 1), (-MIN, 0)] {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Claude);
+        db.auto(Auto::On, START).unwrap();
+        let p = plan(START, &["alpha", "beta"], false);
+        let q = serde_json::from_value(json!({
+            "provider":"claude_code", "account":db.slots[0].id, "used_pct": 100,
+            "source":"live", "observed_at":iso(START), "resets_at":iso(START+offset),
+            "extra_usage":{"enabled":true, "used_cents":1, "limit_cents":500},
+        }))
+        .unwrap();
+        db.tick(&Tick {
+            now: START,
+            plan: Some(&p),
+            reading: Some(&q),
+            stop: None,
+            delay: 5 * MIN,
+            models: &[],
+            allowed: &|| Ok(START),
+        })
+        .unwrap();
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn cached_room_and_extra_credit_cannot_clear_a_stop_but_a_new_local_figure_can() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, START).unwrap();
+    let p = plan(START, &["alpha"], false);
+    for (at, used, expected) in [
+        (START, Some(20), Some(Wait::NoLogin)),
+        (START + 1, None, Some(Wait::NoLogin)),
+        (START + 2, Some(5), None),
+    ] {
+        let q = serde_json::from_value(json!({
+            "provider":"claude_code", "account":db.slots[0].id, "used_pct": used,
+            "source":"live", "observed_at":iso(at), "extra_usage":{"enabled":true},
+        }))
+        .unwrap();
+        let status = db
+            .tick(&Tick {
+                now: at,
+                plan: Some(&p),
+                reading: Some(&q),
+                stop: (at == START).then_some((START, Limit::Usage)),
+                delay: 0,
+                models: &[],
+                allowed: &|| Ok(at),
+            })
+            .unwrap();
+        assert_eq!(status.deferred, expected);
+    }
     assert_pair(&db, 0);
 }

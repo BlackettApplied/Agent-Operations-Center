@@ -2,7 +2,7 @@
 
 Status: approved by the owner on 2026-12-22, with sign-ins kept on each machine and only the
 providers' own tools used to sign in. The simulation runs (`bun run quota:simulation` in the server
-container) and `aoc accounts` is built. Next: the pilot by hand, step 2 below.
+container). Manual switching passed the Windows pilot. Step 3 adds opt-in Claude switching.
 
 ## Problem
 
@@ -55,8 +55,9 @@ changes it goes on with the old account, and at its next renewal fails with "sig
 another account". New processes (`codex exec`, a new CLI) use the new login. The VS Code
 panel's app server has to be restarted.
 
-Not yet tested: Windows, the macOS Keychain, the real extension (one report says a long-running
-one kept its old login for hours), running subagents, and restarting Codex's app server.
+The Windows pilot switched a running Claude session in the VS Code extension by hand and
+continued on the new account. The Mac pilot, running subagents and restarting the Codex app
+server still need testing.
 
 ## Design
 
@@ -67,8 +68,15 @@ provider's own CLI:
 aoc accounts add claude      # `claude auth login` in a private folder
 aoc accounts add codex       # `codex login`
 aoc accounts list
-aoc accounts use <account>   # switch by hand
+aoc accounts use <account>   # switch by hand and pause automation
+aoc accounts auto on         # Claude only, on this machine
+aoc accounts auto status
+aoc accounts auto off
 ```
+
+Record the live login with `add` and accept the offer to sign in to another account privately.
+A later hand sign-in can displace a login. Recording it retires its older parked copy and
+identifies any displaced account that needs another sign-in.
 
 Some machines have no `claude` or `codex` command, only the copy inside each VS Code extension.
 AOC uses that copy when there is no other.
@@ -78,11 +86,30 @@ Code keeps them in the Keychain under that folder's own entry). This reuses the 
 staged sign-in, locks and recovery. AOC moves logins between the parked and live places. It
 does not send, print or renew them, and proxies nothing.
 
-**The server ranks, the machine acts.** `SnapshotResponse` carries a ranked list of opaque account
-keys per provider, with a version and an expiry. The machine takes the first one it holds a
-login for and has not itself been limited on, and reports what it did. A stale list, a server
-outage, revocation or `AOC_QUOTA=off` cancels a pending switch. Auto-switch is turned on at the
-machine; the wall can only pause it. A manual switch pauses automation there until resumed.
+**The server ranks, the machine acts.** An approved machine reporting automation on gets an
+optional `account_plan` in `SnapshotResponse`. Its version is the server receipt time in
+milliseconds and it expires after five minutes. The simulation's last choice comes first while
+it has room. Only fresh candidates appear, with each one's blocked models and observation
+time. The server says separately whether the reported live account is out. Missing readings
+get 30 minutes before an ordinary move. Paid extra usage supplies no room.
+
+A separate machine worker takes the first usable Claude login, considering models seen in
+local usage buckets in the past five minutes. Codex stays manual. Stale or missing plans, an
+outage, revocation or `AOC_QUOTA=off` cancel pending work, including during verification.
+The worker uses the manual lock and journal and recovers at startup. A 30-minute stay and a
+stable delay of up to five minutes per installation apply to ordinary moves. Running out skips
+both. Two automatic switches per rolling hour is a hard cap. The machine persists the times,
+highest plan version, local stops and retry state. Failed checks back off from one minute
+to 16 minutes. A refusal needs a second confirmation at least a minute later.
+
+Claude's [StopFailure](https://code.claude.com/docs/en/hooks#stopfailure) reports a category
+and optional text. Clear subscription-limit stops exclude the account until its known reset
+or a newer reading with room. A generic rate limit requests a fresh reading. Overloads are
+ignored. Only the classification enters the local switching logic.
+
+The optional `account_status` in `TelemetrySnapshot` carries machine state, opaque keys,
+login availability and deadlines, the last switch and any reason for waiting. The server
+records missing choices and sign-ins expiring within three days alongside the machine snapshot.
 
 **One renewable copy.** A renewal token works once, so two copies of a login will break each other.
 A login is either parked or live, never both. The slot is marked checked out while its login is
@@ -111,9 +138,10 @@ needed. Restarting its app server automatically comes later, if the pilot shows 
 match only the server under VS Code's extension host, require no turn, approval or subagent in
 any of its threads, never force-kill, and confirm the account after it returns.
 
-**Setup:** `aoc hooks install` adds `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` to the user-level
-`~/.claude/settings.json`, only on machines with auto-switch on. It tells Claude Code that sharing
-a conversation between these accounts is fine, which is the owner's choice to make.
+**Setup.** Automation starts off. `auto on` requires the recorded current Claude login and
+another usable Claude login. Both `auto on` and Claude `use` set
+`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in Claude user settings. Manual `use` pauses enabled
+automation until `auto on`. The wall has no switching controls in step 3.
 
 **Wall:** pause and resume per machine; a warning when a machine lacks a login
 for the chosen account or one expires within 3 days; a note of each switch and why; one alert

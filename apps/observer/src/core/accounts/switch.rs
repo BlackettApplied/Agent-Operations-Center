@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    files, locks::Locks, login::digest, AccountsDb, Home, Identity, Login, Provider, Result, Slot,
-    CHANGED, SIGN_IN,
+    files, locks::Locks, login::digest, now_ms, AccountSwitch, AccountsDb, Control, Home, Identity,
+    Login, Provider, Result, Slot, SwitchReason, CHANGED, SIGN_IN,
 };
 
 const JOURNAL: &str = "switch.json";
@@ -54,6 +54,19 @@ struct Journal {
     new: Generation,
     #[serde(default)]
     adopt: bool,
+    #[serde(default)]
+    movement: Option<AccountSwitch>,
+}
+
+pub(super) struct Attempt<'a> {
+    pub reason: SwitchReason,
+    pub allowed: &'a dyn Fn() -> Result<i64>,
+}
+
+impl Attempt<'_> {
+    fn allowed(&self) -> Result<i64> {
+        (self.allowed)()
+    }
 }
 
 fn location(live: &Home) -> String {
@@ -91,6 +104,7 @@ impl AccountsDb<'_> {
                 old: Generation::of(&copy),
                 new: Generation::of(before),
                 adopt: true,
+                movement: None,
             };
             files::save(&self.root.join(JOURNAL), &j)?;
             self.finish(&mut j, &locks, &|_| ())?;
@@ -103,7 +117,13 @@ impl AccountsDb<'_> {
             self.slots.push(Slot::new(provider, number, who, true));
             self.save()?;
         }
-        println!("Recorded the current {} login.", provider.name());
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|s| s.provider == provider && s.checked_out)
+        {
+            println!("Recorded {} in use as {}.", slot.label, slot.name());
+        }
         Ok(())
     }
 
@@ -112,6 +132,22 @@ impl AccountsDb<'_> {
     }
 
     pub(super) fn switch_with(&mut self, target: usize, checkpoint: impl Fn(State)) -> Result<()> {
+        self.attempt(
+            target,
+            Attempt {
+                reason: SwitchReason::Manual,
+                allowed: &|| Ok(now_ms()),
+            },
+            checkpoint,
+        )
+    }
+
+    pub(super) fn attempt(
+        &mut self,
+        target: usize,
+        attempt: Attempt<'_>,
+        checkpoint: impl Fn(State),
+    ) -> Result<()> {
         let slot = self.slots[target].clone();
         let provider = slot.provider;
         let live = self.live(provider).clone();
@@ -122,7 +158,7 @@ impl AccountsDb<'_> {
             .iter()
             .find(|s| s.provider == provider && s.checked_out)
             .cloned();
-        let replacing = slot.replaces(&before);
+        let replacing = attempt.reason == SwitchReason::Manual && slot.replaces(&before);
         if (!replacing && current.as_ref().map(|c| &c.id) != outgoing.as_ref().map(|s| &s.id))
             || (current.is_none() && !before.profile.is_null())
         {
@@ -136,7 +172,10 @@ impl AccountsDb<'_> {
                 }
                 enable_dialog(&live)?;
             }
-            println!("{} is already in use.", slot.label);
+            if attempt.reason == SwitchReason::Manual {
+                Control::pause(&self.root)?;
+                println!("{} is already in use.", slot.label);
+            }
             return Ok(());
         }
         if self
@@ -148,7 +187,7 @@ impl AccountsDb<'_> {
         let (incoming, who) = match self.check_slot(&slot, None) {
             Ok(pair) => pair,
             Err(error) => {
-                if error == super::SIGNED_OUT {
+                if error == super::SIGNED_OUT && attempt.reason == SwitchReason::Manual {
                     self.slots[target].needs_sign_in = true;
                     self.save()?;
                 }
@@ -156,7 +195,7 @@ impl AccountsDb<'_> {
             }
         };
         self.slots[target].expires = who.expires.or(slot.expires.clone());
-        self.install(target, &before, &incoming, checkpoint)
+        self.install(target, &before, &incoming, Some(attempt), checkpoint)
     }
 
     pub(super) fn install(
@@ -164,6 +203,7 @@ impl AccountsDb<'_> {
         target: usize,
         before: &Login,
         incoming: &Login,
+        attempt: Option<Attempt<'_>>,
         checkpoint: impl Fn(State),
     ) -> Result<()> {
         let slot = &self.slots[target];
@@ -186,7 +226,19 @@ impl AccountsDb<'_> {
                 .find(|s| s.provider == provider && s.checked_out)
                 .map(|s| s.id.clone())
         };
+        let movement = if let Some(a) = &attempt {
+            Some(AccountSwitch {
+                provider: provider.wire(),
+                from: from.clone(),
+                to: slot.id.clone(),
+                at: crate::outbox::time::ms_to_rfc3339_utc(a.allowed()?),
+                reason: a.reason,
+            })
+        } else {
+            None
+        };
         let mut j = Journal {
+            movement,
             state: State::Prepared,
             provider,
             location: location(&live),
@@ -224,10 +276,16 @@ impl AccountsDb<'_> {
             if self.storage.load(&parked)? != *incoming {
                 return Err(CHANGED);
             }
+            if let Some(a) = &attempt {
+                a.allowed()?;
+            }
             self.storage.put(&live, before, incoming, &locks)?;
             record(State::Installed)?;
             if self.storage.load(&live)? != *incoming {
                 return Err(CHANGED);
+            }
+            if let Some(a) = &attempt {
+                a.allowed()?;
             }
             if provider == Provider::Claude {
                 enable_dialog(&live)?;
@@ -239,7 +297,9 @@ impl AccountsDb<'_> {
             return Err(error);
         }
         self.finish(&mut j, &locks, &checkpoint)?;
-        println!("Using {}.", self.slots[target].label);
+        if attempt.is_none_or(|a| a.reason == SwitchReason::Manual) {
+            println!("Using {}.", self.slots[target].label);
+        }
         Ok(())
     }
 
@@ -387,6 +447,9 @@ impl AccountsDb<'_> {
             }
         }
         self.save()?;
+        if let Some(movement) = &j.movement {
+            Control::commit(&self.root, movement)?;
+        }
         j.state = State::Committed;
         files::save(&self.root.join(JOURNAL), j)?;
         checkpoint(j.state);
@@ -408,7 +471,7 @@ impl AccountsDb<'_> {
     }
 }
 
-fn enable_dialog(live: &Home) -> Result<()> {
+pub(super) fn enable_dialog(live: &Home) -> Result<()> {
     if files::dialog(&live.dir)? {
         println!("Set CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 in Claude user settings.");
     }

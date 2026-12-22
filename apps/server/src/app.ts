@@ -68,6 +68,7 @@ import {
   recordSnapshotSample,
 } from "./metrics/store";
 import { buildWallSnapshot } from "./wall/builder";
+import { accountPlan, cleanStatus, switchLine, warnings, type StoredSnapshot } from "./quota/accounts";
 import { quotaEnabled } from "./quota/config";
 import { cleanReadings, quotaHistory, recordQuotas, retireMissingLogins } from "./quota/store";
 import {
@@ -1072,10 +1073,14 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   const agents = collector ? null : await agentCountsFor(reg.machineId);
   const serverNow = new Date();
   const quotasOn = quotaEnabled();
+  const status = collector ? undefined : cleanStatus(body.account_status);
+  const snapshot: StoredSnapshot = { ...body, account_status: status };
+  let plan: SnapshotResponse["account_plan"];
+  let line: string | undefined;
   const accepted = await db.transaction(async (tx) => {
     // Revoke takes this lock first. A signature checked before we waited
     // cannot authorize a write after revocation has committed.
-    const [machine] = await tx.select({ role: machines.role }).from(machines)
+    const [machine] = await tx.select({ role: machines.role, previous: machines.latestSnapshot }).from(machines)
       .where(eq(machines.id, reg.machineId)).for("update");
     if (!machine || machine.role !== reg.role) return false;
     const [approved] = await tx.select({ id: observerRegistrations.id }).from(observerRegistrations)
@@ -1086,14 +1091,11 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
         isNull(observerRegistrations.revokedAt),
       )).limit(1);
     if (!approved) return false;
-    await applySnapshotInTx(
-      tx,
-      reg.machineId,
-      reg.registrationId,
-      body,
-      serverNow,
-      reg.role,
-    );
+    // Startup can send a heartbeat before the account worker has loaded its status.
+    const last = machine.previous?.last_account_switch_at;
+    line = switchLine(reg.machineId, status?.last_switch, last);
+    snapshot.last_account_switch_at = line ? status?.last_switch?.at : last;
+    let healthy = quotasOn;
     // In a savepoint: a metrics failure must never fail the heartbeat.
     if (agents) {
       try {
@@ -1114,17 +1116,29 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
             if (complete) await retireMissingLogins(sp, reg.machineId, quotas);
           });
         } catch (err) {
+          healthy = false;
           console.error("[aoc-server] Recording quota readings failed:", err);
         }
       }
     }
+    if (healthy && status?.automation === "on") {
+      try {
+        plan = await tx.transaction(sp => accountPlan(sp, serverNow, reg.role, healthy, status));
+      } catch {
+        console.error("[accounts] Ranking unavailable");
+      }
+    }
+    snapshot.account_warnings = warnings(status, plan, serverNow);
+    await applySnapshotInTx(tx, reg.machineId, reg.registrationId, snapshot, serverNow, reg.role);
     return true;
   });
   if (!accepted) return c.json({ error: "PUBKEY_NOT_FOUND" }, 401);
 
   wallBroadcaster.notifyChange();
 
+  if (line) console.log(line);
   const response: SnapshotResponse = {
+    account_plan: plan,
     role: reg.role,
     received_at: serverNow.toISOString(),
     quota_enabled: quotasOn,

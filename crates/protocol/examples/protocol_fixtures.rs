@@ -13,7 +13,8 @@ use aoc_protocol::wire::{
     SessionStartedPayload, SignalClearScope, SignalClearedPayload, SignalKind, SignalRaisedPayload,
     SnapshotHeartbeat, SnapshotOutbox, SnapshotSessionItem, SnapshotSessions, SubagentPayload,
     ExtraUsage, QuotaLimit, QuotaReading, TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
-    WIRE_VERSION,
+    AccountAutomation, AccountPlan, AccountStatus, HeldAccount, ProviderPlan, RankedAccount,
+    SnapshotResponse, WIRE_VERSION,
 };
 use aoc_protocol::{Os, Provider, QuotaProvider};
 
@@ -41,6 +42,28 @@ fn main() {
     assert_eq!(snapshot, snapshot_rt, "snapshot round-trip mismatch");
     let snapshot_path = out_dir.join("snapshot.json");
     fs::write(&snapshot_path, snapshot_json).expect("write snapshot.json");
+
+    let response = SnapshotResponse {
+        received_at: snapshot.taken_at.clone(),
+        quota_enabled: Some(true),
+        role: Some(aoc_protocol::ObserverRole::Machine),
+        account_plan: Some(AccountPlan {
+            version: 1795802860000,
+            expires_at: "2026-11-27T18:12:40Z".into(),
+            providers: vec![ProviderPlan {
+                provider: Provider::ClaudeCode,
+                current_out: false,
+                ranked: vec![RankedAccount {
+                    account: "3f9a1c0d2b7e4a51".into(),
+                    blocked_models: vec!["opus".into()],
+                    observed_at: snapshot.taken_at.clone(),
+                }],
+            }],
+        }),
+    };
+    let json = serde_json::to_string_pretty(&response).unwrap() + "\n";
+    assert_eq!(response, serde_json::from_str(&json).unwrap());
+    fs::write(out_dir.join("snapshot-response.json"), json).unwrap();
 
     // 3. WallSnapshot fixture mirroring `snapAttention()` in plans/design/wall-v0.html
     let wall = build_wall_attention();
@@ -300,6 +323,18 @@ fn build_snapshot() -> TelemetrySnapshot {
         },
         rustdesk_id: None,
         quotas_complete: None,
+        account_status: Some(AccountStatus {
+            automation: AccountAutomation::On,
+            held: vec![HeldAccount {
+                provider: Provider::ClaudeCode,
+                account: "3f9a1c0d2b7e4a51".into(),
+                usable: true,
+                in_use: true,
+                login_expires_at: None,
+            }],
+            last_switch: None,
+            deferred: None,
+        }),
         quotas: vec![
             QuotaReading {
                 login_expires_at: None,

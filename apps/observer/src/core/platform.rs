@@ -12,7 +12,7 @@ pub const OBSERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Build a `Command` that never flashes a console window when invoked from a GUI-subsystem
 /// Windows process (`aocw.exe` with `windows_subsystem = "windows"`).
-pub fn hidden_command(program: &str) -> Command {
+pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let cmd = Command::new(program);
     #[cfg(windows)]
     {
