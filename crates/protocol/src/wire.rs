@@ -542,11 +542,19 @@ pub struct AccountSwitch {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
-pub struct AccountStatus {
+pub struct ProviderStatus {
+    pub provider: Provider,
     pub automation: AccountAutomation,
-    pub held: Vec<HeldAccount>,
     pub last_switch: Option<AccountSwitch>,
     pub deferred: Option<SwitchDeferred>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AccountStatus {
+    pub providers: Vec<ProviderStatus>,
+    pub held: Vec<HeldAccount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -13,7 +13,7 @@ use aoc_protocol::wire::{
     SessionStartedPayload, SignalClearScope, SignalClearedPayload, SignalKind, SignalRaisedPayload,
     SnapshotHeartbeat, SnapshotOutbox, SnapshotSessionItem, SnapshotSessions, SubagentPayload,
     ExtraUsage, QuotaLimit, QuotaReading, TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
-    AccountAutomation, AccountPlan, AccountStatus, HeldAccount, ProviderPlan, RankedAccount,
+    AccountAutomation, AccountPlan, AccountStatus, HeldAccount, ProviderPlan, ProviderStatus, RankedAccount,
     SnapshotResponse, WIRE_VERSION,
 };
 use aoc_protocol::{Os, Provider, QuotaProvider};
@@ -324,7 +324,20 @@ fn build_snapshot() -> TelemetrySnapshot {
         rustdesk_id: None,
         quotas_complete: None,
         account_status: Some(AccountStatus {
-            automation: AccountAutomation::On,
+            providers: vec![
+                ProviderStatus {
+                    provider: Provider::ClaudeCode,
+                    automation: AccountAutomation::On,
+                    last_switch: None,
+                    deferred: None,
+                },
+                ProviderStatus {
+                    provider: Provider::Codex,
+                    automation: AccountAutomation::Off,
+                    last_switch: None,
+                    deferred: None,
+                },
+            ],
             held: vec![HeldAccount {
                 provider: Provider::ClaudeCode,
                 account: "3f9a1c0d2b7e4a51".into(),
@@ -332,8 +345,6 @@ fn build_snapshot() -> TelemetrySnapshot {
                 in_use: true,
                 login_expires_at: None,
             }],
-            last_switch: None,
-            deferred: None,
         }),
         quotas: vec![
             QuotaReading {

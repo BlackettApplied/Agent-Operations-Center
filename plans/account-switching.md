@@ -2,7 +2,7 @@
 
 Status: approved by the owner on 2026-12-22, with sign-ins kept on each machine and only the
 providers' own tools used to sign in. The simulation runs (`bun run quota:simulation` in the server
-container). Manual switching passed the Windows pilot. Step 3 adds opt-in Claude switching.
+container). Automatic Claude switching passed the Windows pilot. Step 4 adds opt-in Codex switching.
 
 ## Problem
 
@@ -53,11 +53,10 @@ full cost (documented by Anthropic), so switches should be few.
 **Codex** (from its source): a running process keeps the login it loaded. After the file
 changes it goes on with the old account, and at its next renewal fails with "signed in to
 another account". New processes (`codex exec`, a new CLI) use the new login. The VS Code
-panel's app server has to be restarted.
+panel keeps the old account until the owner reloads the window.
 
 The Windows pilot switched a running Claude session in the VS Code extension by hand and
-continued on the new account. The Mac pilot, running subagents and restarting the Codex app
-server still need testing.
+continued on the new account. The Mac pilot and automatic Codex switching still need testing.
 
 ## Design
 
@@ -68,8 +67,8 @@ provider's own CLI:
 aoc accounts add claude      # `claude auth login` in a private folder
 aoc accounts add codex       # `codex login`
 aoc accounts list
-aoc accounts use <account>   # switch by hand and pause automation
-aoc accounts auto on         # Claude only, on this machine
+aoc accounts use <account>   # pause this provider
+aoc accounts auto on codex   # omit the provider for both
 aoc accounts auto status
 aoc accounts auto off
 ```
@@ -87,7 +86,7 @@ staged sign-in, locks and recovery. AOC moves logins between the parked and live
 does not send, print or renew them, and proxies nothing.
 
 **The server ranks, the machine acts.** An approved machine reporting automation on gets an
-optional `account_plan` in `SnapshotResponse`. Its version is the server receipt time in
+optional `account_plan` in `SnapshotResponse` for enabled providers only. Its version is the server receipt time in
 milliseconds and it expires after five minutes. The simulation's last choice comes first while
 it has room, then the simulation's current choice takes priority. A return that fails the
 go-back rule is a last resort for an exhausted machine. The plan includes fresh candidates,
@@ -96,13 +95,13 @@ uses the server receipt time to put the plan on its own clock and discards repli
 previous login. It waits for 30 continuous minutes of valid plans without a reading before
 leaving an unread account. Paid extra usage supplies no room.
 
-A separate machine worker takes the first usable Claude login, considering models seen in
-local usage buckets in the past five minutes. Codex stays manual. Stale or missing plans, an
+The machine worker takes the first usable login for each enabled provider. It considers
+models used with that provider in the past five minutes. Stale or missing plans, an
 outage, revocation or `AOC_QUOTA=off` cancel pending work, including during verification.
-The worker uses the manual lock and journal and recovers at startup. It checks the login
+The worker uses the manual lock and recovers each provider's journal at startup. It checks the login
 inventory every three minutes, on changes and before switching. For ordinary moves the
 stable delay of up to five minutes per installation starts after the 30-minute stay. Running
-out skips both. Two automatic switches per rolling hour is a hard cap. The machine persists
+out skips both. The cap is two automatic switches per provider per rolling hour. The machine persists
 the times, highest plan version and local stops. Failed checks back off per slot from one
 minute to 16 minutes. Confirming a refusal requires a second refusal for that login between
 one and 30 minutes later. A cancelled move adds no backoff.
@@ -112,8 +111,8 @@ and optional text. Clear subscription-limit stops exclude the account until its 
 or a newer reading with room. A generic rate limit requests a fresh reading. Overloads are
 ignored. Only the classification enters the local switching logic.
 
-The optional `account_status` in `TelemetrySnapshot` carries machine state, opaque keys,
-login availability and deadlines, the last switch and any reason for waiting. The server
+The optional `account_status` in `TelemetrySnapshot` carries opaque keys, login availability
+and deadlines. Each provider reports its automation state, last switch and reason for waiting. The server
 records missing choices and sign-ins expiring within three days alongside the machine snapshot.
 
 **One renewable copy.** A renewal token works once, so two copies of a login will break each other.
@@ -136,17 +135,28 @@ committed; the journal holds ids, never tokens) that can resume from a crash at 
   Keychain is locked, put the switch off. Parked folders keep a fixed path, because the Keychain
   entry is named after it.
 
-**Switching Codex:** the same with `auth.json`, never `codex logout` or a bare `codex login`, which
-revoke the outgoing login. Codex has no lock to share, so re-read just before writing. New runs use
-the new login. For the VS Code panel, AOC first only tells the owner that a window reload is
-needed. Restarting its app server automatically comes later, if the pilot shows it is safe:
-match only the server under VS Code's extension host, require no turn, approval or subagent in
-any of its threads, never force-kill, and confirm the account after it returns.
+**Switching Codex.** AOC supports one ChatGPT session in a regular `auth.json` file. It
+refuses symlinks and nonempty `other_sessions`. AOC never logs Codex out or signs in
+inside the live home. It checks the parked login before locking the live home. It takes
+exclusive file locks on `auth.lock` then `auth.json.lock` and leaves both files in place.
 
-**Setup.** Automation starts off. `auto on` requires the recorded current Claude login and
-another usable Claude login. Both `auto on` and Claude `use` set
-`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in Claude user settings. Manual `use` pauses enabled
-automation until `auto on`. The wall has no switching controls in step 3.
+Codex can renew outside these locks. AOC defers from six minutes before access token expiry
+through two minutes after expiry. It checks again under the locks. This wait leaves the
+slot's retry history alone.
+
+Running processes keep their old login. At renewal Codex checks the account again and can
+fail. New processes use the new login. AOC never kills or restarts Codex. The owner reloads
+open VS Code windows. A resumed session keeps its creator's ID, so after a switch only
+sessions started after the last switch supply local figures. A switch also invalidates
+cached Codex readings.
+
+**Setup.** Automation starts off for each provider. `auto on`, `auto off` and `auto status`
+accept an optional `claude` or `codex`. Without a provider, `on` enables each provider with
+a recorded live login and another usable login. Enabling Claude and switching Claude by
+hand set `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in user settings. Manual `use` pauses only
+its provider. Each provider has its own timing, cap, stops, plan version and retry history.
+The old flat `auto.json` supplies Claude's state. Codex starts off. Only Claude uses hook
+stops. Codex relies on quota readings.
 
 **Wall:** pause and resume per machine; a warning when a machine lacks a login
 for the chosen account or one expires within 3 days; a note of each switch and why; one alert
@@ -187,7 +197,8 @@ account, has no Codex, and does not know about the fleet. Its lock handling is a
 **The pilot passes when**, in the real VS Code extension with subagents, several windows and a
 session over 4 hours old:
 
-- the next turn is served by the new account, and still is after a reload;
+- the next Claude turn uses the new account, and still does after a reload;
+- new Codex commands use the new account. The VS Code panel follows after a reload;
 - repeated A, B, A switches across real renewals lose no login and no turn, and leave the
   collector signed in;
 - killing AOC at every step, switching by hand meanwhile, a locked file or Keychain, and a server

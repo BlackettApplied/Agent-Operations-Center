@@ -2,7 +2,8 @@ use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -325,6 +326,25 @@ fn claude(kind: Check, output: impl Read) -> Result<Value> {
     }
 }
 
+// The caller can close the app server's stdin even while the reader waits for a reply.
+#[derive(Clone)]
+struct ProbeInput(Arc<Mutex<Option<ChildStdin>>>);
+
+impl io::Write for ProbeInput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_mut()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(()) // ChildStdin is unbuffered.
+    }
+}
+
 pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Result<Value> {
     use std::thread;
     #[cfg(unix)]
@@ -345,14 +365,15 @@ pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Res
         .spawn()
         .map_err(|_| TRY_LATER)?;
     drop(cmd);
-    let input = child.stdin.take().unwrap();
-    let worker = thread::spawn(move || match kind {
-        Check::Codex => codex(input, output),
-        _ => {
-            drop(input);
-            claude(kind, output)
-        }
-    });
+    let mut probe = None;
+    let worker = if matches!(kind, Check::Codex) {
+        let input = ProbeInput(Arc::new(Mutex::new(child.stdin.take())));
+        probe = Some(input.clone());
+        thread::spawn(move || codex(input, output))
+    } else {
+        drop(child.stdin.take());
+        thread::spawn(move || claude(kind, output))
+    };
     let start = Instant::now();
     while !worker.is_finished() && start.elapsed() < timeout {
         thread::sleep(Duration::from_millis(20));
@@ -360,7 +381,15 @@ pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Res
     let result = worker
         .is_finished()
         .then(|| worker.join().unwrap_or(Err(TRY_LATER)));
-    let grace = (start.elapsed() + Duration::from_secs(1)).min(timeout);
+    if let Some(input) = &probe {
+        input.0.lock().unwrap().take();
+    }
+    let grace = if probe.is_some() {
+        // Codex exits on its own once stdin closes. A busy machine can make that slow.
+        start.elapsed() + Duration::from_secs(10)
+    } else {
+        (start.elapsed() + Duration::from_secs(1)).min(timeout)
+    };
     while start.elapsed() < grace {
         if let Ok(Some(status)) = child.try_wait() {
             let reply = result.ok_or(TRY_LATER)??;
@@ -372,6 +401,7 @@ pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Res
         }
         thread::sleep(Duration::from_millis(20));
     }
+    // Only our own check is stopped here. Left alone, it could renew a login that has since moved.
     #[cfg(unix)]
     // SAFETY: the unreaped child leads its own process group.
     unsafe {

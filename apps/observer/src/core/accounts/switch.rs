@@ -5,7 +5,15 @@ use super::{
     Login, Provider, Result, Slot, SwitchReason, CHANGED, SIGN_IN,
 };
 
-const JOURNAL: &str = "switch.json";
+pub(crate) const CODEX_JOURNAL: &str = "codex-switch.json";
+
+pub(super) fn journal(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "switch.json",
+        Provider::Codex => CODEX_JOURNAL,
+    }
+}
+
 const UNKNOWN: &str =
     "The current login is unknown or changed. Record it with aoc accounts add first.";
 const CONFLICT: &str =
@@ -106,7 +114,7 @@ impl AccountsDb<'_> {
                 adopt: true,
                 movement: None,
             };
-            files::save(&self.root.join(JOURNAL), &j)?;
+            files::save(&self.root.join(journal(j.provider)), &j)?;
             self.finish(&mut j, &locks, &|_| ())?;
         } else {
             let (number, _) = self.available(provider)?;
@@ -173,10 +181,13 @@ impl AccountsDb<'_> {
                 enable_dialog(&live)?;
             }
             if attempt.reason == SwitchReason::Manual {
-                Control::pause(&self.root)?;
+                Control::pause(&self.root, provider)?;
                 println!("{} is already in use.", slot.label);
             }
             return Ok(());
+        }
+        if provider == Provider::Codex {
+            before.check_renewal(attempt.allowed()?)?;
         }
         if self
             .parked_identity(&slot)?
@@ -227,11 +238,15 @@ impl AccountsDb<'_> {
                 .map(|s| s.id.clone())
         };
         let movement = if let Some(a) = &attempt {
+            let at = a.allowed()?;
+            if provider == Provider::Codex {
+                before.check_renewal(at)?;
+            }
             Some(AccountSwitch {
                 provider: provider.wire(),
                 from: from.clone(),
                 to: slot.id.clone(),
-                at: crate::outbox::time::ms_to_rfc3339_utc(a.allowed()?),
+                at: crate::outbox::time::ms_to_rfc3339_utc(at),
                 reason: a.reason,
             })
         } else {
@@ -258,42 +273,50 @@ impl AccountsDb<'_> {
             }
         }
         let run = (|| {
-            let mut record = |state| {
+            let record = |j: &mut Journal, state| {
                 locks.check()?;
                 j.state = state;
-                files::save(&self.root.join(JOURNAL), &j)?;
+                files::save(&self.root.join(journal(j.provider)), &j)?;
                 checkpoint(state);
                 Ok::<_, &'static str>(())
             };
-            record(State::Prepared)?;
+            record(&mut j, State::Prepared)?;
             if let Some(home) = &source {
                 self.storage.put(home, &Login::default(), before, &locks)?;
                 if self.storage.load(home)? != *before {
                     return Err(CHANGED);
                 }
             }
-            record(State::OutgoingSaved)?;
+            record(&mut j, State::OutgoingSaved)?;
             if self.storage.load(&parked)? != *incoming {
                 return Err(CHANGED);
             }
             if let Some(a) = &attempt {
-                a.allowed()?;
+                let at = a.allowed()?;
+                if provider == Provider::Codex {
+                    before.check_renewal(at)?;
+                }
             }
             self.storage.put(&live, before, incoming, &locks)?;
-            record(State::Installed)?;
+            record(&mut j, State::Installed)?;
             if self.storage.load(&live)? != *incoming {
                 return Err(CHANGED);
             }
             if let Some(a) = &attempt {
-                a.allowed()?;
+                let at = a.allowed()?;
+                if provider == Provider::Codex {
+                    if let Some(movement) = &mut j.movement {
+                        movement.at = crate::outbox::time::ms_to_rfc3339_utc(at);
+                    }
+                }
             }
             if provider == Provider::Claude {
                 enable_dialog(&live)?;
             }
-            record(State::Verified)
+            record(&mut j, State::Verified)
         })();
         if let Err(error) = run {
-            self.recover_locked(&locks)?;
+            self.recover_locked(provider, &locks)?;
             return Err(error);
         }
         self.finish(&mut j, &locks, &checkpoint)?;
@@ -303,10 +326,24 @@ impl AccountsDb<'_> {
         Ok(())
     }
 
-    pub(super) fn recover(&mut self) -> Result<()> {
-        if let Some(j) = files::json::<Journal>(&self.root.join(JOURNAL))? {
-            let locks = Locks::take(self.live(j.provider))?;
-            self.recover_locked(&locks)?;
+    pub(super) fn recover(&mut self, only: Option<Provider>) -> Result<()> {
+        // Older versions used switch.json for either provider.
+        let old = self.root.join(journal(Provider::Claude));
+        // An unreadable one is Claude's to report. It must not hold up Codex.
+        if matches!(files::json::<Journal>(&old), Ok(Some(j)) if j.provider == Provider::Codex) {
+            let new = self.root.join(journal(Provider::Codex));
+            if new.try_exists().map_err(|_| CONFLICT)? {
+                return Err(CONFLICT);
+            }
+            std::fs::rename(old, new).map_err(|_| CONFLICT)?;
+        }
+        for provider in super::auto::PROVIDERS {
+            let path = self.root.join(journal(provider));
+            if only.is_some_and(|p| p != provider) || !path.try_exists().map_err(|_| CONFLICT)? {
+                continue;
+            }
+            let locks = Locks::take(self.live(provider))?;
+            self.recover_locked(provider, &locks)?;
             println!("Recovered the interrupted account switch.");
         }
         Ok(())
@@ -339,12 +376,12 @@ impl AccountsDb<'_> {
         }
     }
 
-    fn recover_locked(&mut self, locks: &Locks) -> Result<()> {
-        let Some(mut j) = files::json::<Journal>(&self.root.join(JOURNAL))? else {
+    fn recover_locked(&mut self, provider: Provider, locks: &Locks) -> Result<()> {
+        let Some(mut j) = files::json::<Journal>(&self.root.join(journal(provider)))? else {
             return Ok(());
         };
         let live = self.live(j.provider);
-        if j.location != location(live) {
+        if j.provider != provider || j.location != location(live) {
             return Err(CONFLICT);
         }
         if matches!(j.state, State::Verified | State::Committed) {
@@ -402,7 +439,7 @@ impl AccountsDb<'_> {
             }
         }
         live.clear_temps()?;
-        files::remove(&self.root.join(JOURNAL))
+        files::remove(&self.root.join(journal(j.provider)))
     }
 
     // Verified is the commit decision. Everything after it is idempotent.
@@ -452,7 +489,7 @@ impl AccountsDb<'_> {
             Control::commit(&self.root, movement)?;
         }
         j.state = State::Committed;
-        files::save(&self.root.join(JOURNAL), j)?;
+        files::save(&self.root.join(journal(j.provider)), j)?;
         checkpoint(j.state);
         if !self.installed(j, &self.storage.load(self.live(j.provider))?) {
             return Err(CONFLICT);
@@ -464,7 +501,7 @@ impl AccountsDb<'_> {
             home.clear_temps()?;
             let _ = std::fs::remove_dir(home.dir);
         }
-        files::remove(&self.root.join(JOURNAL))?;
+        files::remove(&self.root.join(journal(j.provider)))?;
         if j.provider == Provider::Codex && !j.adopt {
             println!("Open VS Code windows keep the old account until reloaded.");
         }

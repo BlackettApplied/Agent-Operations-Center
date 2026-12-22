@@ -168,7 +168,7 @@ fn assert_pair(db: &AccountsDb<'_>, active: usize) {
         let id = ["alpha", "beta"][i];
         assert!(owned.auth.to_string().contains(&format!("rotate-{id}")));
     }
-    assert!(!db.root.join("switch.json").exists());
+    assert!(!db.root.join(switch::journal(db.slots[0].provider)).exists());
     assert!(!db.root.join(STAGE).exists());
 }
 
@@ -227,7 +227,7 @@ fn kill_at_each_journal_state_in_both_directions() {
                         age(&fake.tmp.0.join(path), 65);
                     }
                 }
-                for name in [INDEX, "switch.json"] {
+                for name in [INDEX, switch::journal(provider)] {
                     let data = fs::read_to_string(db.root.join(name)).unwrap();
                     for forbidden in [
                         "accessToken",
@@ -260,7 +260,7 @@ fn unknown_manual_change_or_refresh_never_gets_overwritten() {
         let mut db = fake.pair(provider);
         login(db.live(provider), "other");
         assert!(db.switch(1).is_err());
-        assert!(!db.root.join("switch.json").exists());
+        assert!(!db.root.join(switch::journal(db.slots[0].provider)).exists());
         for moment in [OutgoingSaved, Installed, Verified, Committed] {
             // A renewal is kept, and the switch settles on the account it belongs to.
             let fake = Fake::new();
@@ -531,7 +531,7 @@ fn codex_refuses_api_keys_keyring_and_unrecognized_modes() {
     )
     .unwrap();
     assert_eq!(db.switch(1), Err(login::CODEX_ONLY));
-    assert!(!db.root.join("switch.json").exists());
+    assert!(!db.root.join(switch::journal(db.slots[0].provider)).exists());
 }
 
 #[cfg(unix)]
@@ -968,7 +968,7 @@ fn live_reauth_rollback_keeps_the_fresh_sign_in_for_retry() {
         |_| unreachable!()
     )))
     .is_err());
-    assert!(db.root.join("switch.json").is_file());
+    assert!(db.root.join(switch::journal(Provider::Codex)).is_file());
     let mut db = fake.db();
     db.open().unwrap();
     assert!(db.storage.load(&db.codex).unwrap().auth["old"] == true);
@@ -1218,7 +1218,7 @@ fn transient_new_check_only_keeps_a_needed_replacement_and_requires_online_retry
 
 use super::auto::{Tick, MIN};
 use crate::outbox::time::ms_to_rfc3339_utc as iso;
-use aoc_protocol::wire::{AccountPlan, AccountStatus, ProviderPlan, RankedAccount};
+use aoc_protocol::wire::{AccountPlan, ProviderPlan, RankedAccount};
 use SwitchDeferred as Wait;
 
 const START: i64 = 1_800_000_000_000;
@@ -1242,13 +1242,9 @@ fn plan(now: i64, ids: &[&str], out: bool) -> AccountPlan {
     }
 }
 
-fn tick(
-    db: &mut AccountsDb<'_>,
-    now: i64,
-    plan: Option<&AccountPlan>,
-    delay: i64,
-) -> AccountStatus {
+fn tick(db: &mut AccountsDb<'_>, now: i64, plan: Option<&AccountPlan>, delay: i64) -> auto::Report {
     db.tick(&Tick {
+        provider: Provider::Claude,
         now,
         plan,
         delay,
@@ -1287,15 +1283,19 @@ fn automatic_switching_is_opt_in_requires_two_and_pauses_on_manual_use() {
     let mut db = fake.pair(Provider::Claude);
     let p = plan(START, &["beta"], true);
     let status = tick(&mut db, START, Some(&p), 0);
-    assert_eq!(status.automation, AccountAutomation::Off);
-    let sent = serde_json::to_string(&status).unwrap();
+    assert_eq!(status.state.automation, AccountAutomation::Off);
+    let sent = serde_json::to_string(&aoc_protocol::wire::AccountStatus {
+        providers: vec![status.state],
+        held: status.held,
+    })
+    .unwrap();
     assert!(!sent.contains('@') && !sent.contains("rotate-") && !sent.contains("private-"));
     db.slots[1].needs_sign_in = true;
-    assert!(db.auto(Auto::On, START).is_err());
+    assert!(db.auto(Auto::On, None, START).is_err());
     let settings = db.claude.dir.join("settings.json");
     assert!(!settings.exists());
     db.slots[1].needs_sign_in = false;
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     assert_eq!(
         files::json::<Value>(&settings).unwrap().unwrap()["env"]
             ["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"],
@@ -1309,14 +1309,17 @@ fn automatic_switching_is_opt_in_requires_two_and_pauses_on_manual_use() {
         Some(&plan(START + MIN, &["alpha"], true)),
         0,
     );
-    assert_eq!(status.automation, AccountAutomation::PausedByHand);
-    assert_eq!(status.last_switch.unwrap().reason, SwitchReason::Manual);
+    assert_eq!(status.state.automation, AccountAutomation::PausedByHand);
+    assert_eq!(
+        status.state.last_switch.unwrap().reason,
+        SwitchReason::Manual
+    );
     assert!(db.list().contains("paused by hand"));
     assert_pair(&db, 1);
-    db.auto(Auto::On, START).unwrap();
-    db.auto(Auto::Off, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
+    db.auto(Auto::Off, None, START).unwrap();
     assert_eq!(
-        tick(&mut db, START, None, 0).automation,
+        tick(&mut db, START, None, 0).state.automation,
         AccountAutomation::Off
     );
 }
@@ -1325,24 +1328,27 @@ fn automatic_switching_is_opt_in_requires_two_and_pauses_on_manual_use() {
 fn no_offer_expiry_version_order_or_another_provider_cannot_move_a_login() {
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     let mut p = plan(START, &["alpha"], false);
     tick(&mut db, START, Some(&p), 0);
     db.open().unwrap();
     p = plan(START - 1, &["beta"], true);
     assert_eq!(
-        tick(&mut db, START, Some(&p), 0).deferred,
+        tick(&mut db, START, Some(&p), 0).state.deferred,
         Some(Wait::NoPlan)
     );
     p.version = START + 1;
     assert_eq!(
-        tick(&mut db, START + 5 * MIN, Some(&p), 0).deferred,
+        tick(&mut db, START + 5 * MIN, Some(&p), 0).state.deferred,
         Some(Wait::NoPlan)
     );
-    assert_eq!(tick(&mut db, START, None, 0).deferred, Some(Wait::NoPlan));
+    assert_eq!(
+        tick(&mut db, START, None, 0).state.deferred,
+        Some(Wait::NoPlan)
+    );
     p.providers[0].provider = Provider::Codex.wire();
     assert_eq!(
-        tick(&mut db, START, Some(&p), 0).deferred,
+        tick(&mut db, START, Some(&p), 0).state.deferred,
         Some(Wait::NoPlan)
     );
     assert_pair(&db, 0);
@@ -1357,28 +1363,33 @@ fn two_machines_follow_one_plan_after_dwell_and_stable_delay() {
     for (idx, delay) in delays.into_iter().enumerate() {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         assert!(delay > 0 && delay <= 5 * MIN);
         assert_eq!(delay, worker::delay(["one", "two"][idx]));
         for at in [now - 4 * MIN, now - 1] {
             let early = plan(at, &["not-held", "beta", "alpha"], false);
             assert_eq!(
-                tick(&mut db, at, Some(&early), delay).deferred,
+                tick(&mut db, at, Some(&early), delay).state.deferred,
                 Some(Wait::Dwell)
             );
         }
         assert_eq!(
-            tick(&mut db, now, Some(&p), delay).deferred,
+            tick(&mut db, now, Some(&p), delay).state.deferred,
             Some(Wait::Delay)
         );
         assert_eq!(
-            tick(&mut db, now + delay - 1, Some(&p), delay).deferred,
+            tick(&mut db, now + delay - 1, Some(&p), delay)
+                .state
+                .deferred,
             Some(Wait::Delay)
         );
         let mut db = fake.db();
         db.open().unwrap();
         let status = tick(&mut db, now + delay, Some(&p), delay);
-        assert_eq!(status.last_switch.unwrap().reason, SwitchReason::Fleet);
+        assert_eq!(
+            status.state.last_switch.unwrap().reason,
+            SwitchReason::Fleet
+        );
         assert_pair(&db, 1);
     }
 }
@@ -1387,7 +1398,7 @@ fn two_machines_follow_one_plan_after_dwell_and_stable_delay() {
 fn exhausted_account_skips_dwell_and_delay_but_cap_survives_restart() {
     let fake = Fake::new();
     let db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     for (minute, id, active) in [
         (0, "beta", 1),
         (1, "alpha", 0),
@@ -1398,8 +1409,14 @@ fn exhausted_account_skips_dwell_and_delay_but_cap_survives_restart() {
         let mut db = fake.db();
         db.open().unwrap();
         let status = tick(&mut db, now, Some(&plan(now, &[id], true)), 5 * MIN);
-        assert_eq!(status.deferred, (minute == 2).then_some(Wait::HourlyCap));
-        assert_eq!(status.last_switch.unwrap().reason, SwitchReason::Limit);
+        assert_eq!(
+            status.state.deferred,
+            (minute == 2).then_some(Wait::HourlyCap)
+        );
+        assert_eq!(
+            status.state.last_switch.unwrap().reason,
+            SwitchReason::Limit
+        );
         assert_pair(&db, active);
     }
 }
@@ -1408,10 +1425,11 @@ fn exhausted_account_skips_dwell_and_delay_but_cap_survives_restart() {
 fn hand_change_or_withdrawn_plan_during_verification_leaves_live_untouched() {
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     let p = plan(START, &["beta"], true);
     let calls = Cell::new(0);
     db.tick(&Tick {
+        provider: Provider::Claude,
         now: START,
         plan: Some(&p),
         reading: None,
@@ -1428,7 +1446,7 @@ fn hand_change_or_withdrawn_plan_during_verification_leaves_live_untouched() {
     login(&db.claude, "other");
     let before = db.storage.load(&db.claude).unwrap();
     assert_eq!(
-        tick(&mut db, START + MIN, Some(&p), 0).deferred,
+        tick(&mut db, START + MIN, Some(&p), 0).state.deferred,
         Some(Wait::LoginChanged)
     );
     assert!(db.storage.load(&db.claude).unwrap() == before);
@@ -1439,7 +1457,7 @@ fn automatic_refusal_needs_confirmation_after_a_minute_and_network_errors_back_o
     for error in [SIGNED_OUT, TRY_LATER] {
         let fake = Fake::new();
         let db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         fake.errors
             .borrow_mut()
             .insert(db.parked(&db.slots[1]).dir, error);
@@ -1449,7 +1467,7 @@ fn automatic_refusal_needs_confirmation_after_a_minute_and_network_errors_back_o
             let mut db = fake.db();
             db.open().unwrap();
             let status = tick(&mut db, START + elapsed, Some(&p), 0);
-            assert_eq!(status.deferred, Some(Wait::Verification));
+            assert_eq!(status.state.deferred, Some(Wait::Verification));
             assert_eq!(fake.checks.get(), initial + 1 + usize::from(elapsed == MIN));
             assert_eq!(
                 db.slots[1].needs_sign_in,
@@ -1465,7 +1483,7 @@ fn local_stop_ignores_old_room_until_reset_or_new_reading() {
     for reset in [true, false] {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         let p = plan(START, &["alpha", "beta"], false);
         let q = serde_json::from_value(json!({
             "provider":"claude_code", "account":db.slots[0].id, "used_pct": 20,
@@ -1474,6 +1492,7 @@ fn local_stop_ignores_old_room_until_reset_or_new_reading() {
         }))
         .unwrap();
         let ctx = Tick {
+            provider: Provider::Claude,
             now: START,
             plan: Some(&p),
             reading: Some(&q),
@@ -1493,7 +1512,7 @@ fn local_stop_ignores_old_room_until_reset_or_new_reading() {
         let mut p = plan(START, &["alpha"], true);
         db.open().unwrap();
         assert_eq!(
-            tick(&mut db, START + 1, Some(&p), 0).deferred,
+            tick(&mut db, START + 1, Some(&p), 0).state.deferred,
             Some(Wait::NoLogin)
         );
         if !reset {
@@ -1512,8 +1531,9 @@ fn scoped_limit_affects_only_the_model_in_use() {
     for (model, active) in [("claude-opus-4", 1), ("claude-sonnet-4", 0)] {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         db.tick(&Tick {
+            provider: Provider::Claude,
             now: START,
             plan: Some(&p),
             reading: None,
@@ -1531,7 +1551,7 @@ fn scoped_limit_affects_only_the_model_in_use() {
 fn automation_respects_command_lock_and_locked_store() {
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     let guard = machine_lock(&fake.tmp.0).unwrap();
     assert!(matches!(machine_lock(&fake.tmp.0), Err(BUSY)));
     drop(guard);
@@ -1541,6 +1561,7 @@ fn automation_respects_command_lock_and_locked_store() {
     fake.keys.locked.set(true);
     assert!(db
         .tick(&Tick {
+            provider: Provider::Claude,
             now: START,
             plan: Some(&p),
             reading: None,
@@ -1559,7 +1580,7 @@ fn automation_respects_command_lock_and_locked_store() {
 fn recovered_automatic_move_is_counted_once_and_old_response_cannot_move_it_again() {
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     let attempt = switch::Attempt {
         reason: SwitchReason::Limit,
         allowed: &|| Ok(START),
@@ -1576,8 +1597,8 @@ fn recovered_automatic_move_is_counted_once_and_old_response_cannot_move_it_agai
     db.open().unwrap();
     let old = plan(START, &["beta", "other"], true);
     let status = tick(&mut db, START + 1, Some(&old), 0);
-    assert_eq!(status.deferred, None);
-    assert_eq!(status.last_switch.unwrap().to, db.slots[1].id);
+    assert_eq!(status.state.deferred, None);
+    assert_eq!(status.state.last_switch.unwrap().to, db.slots[1].id);
     assert_pair(&db, 1);
     tick(
         &mut db,
@@ -1593,7 +1614,7 @@ fn fresh_full_week_with_paid_extra_is_out_and_a_past_reset_is_not() {
     for (offset, active) in [(MIN, 1), (-MIN, 0)] {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         let p = plan(START, &["alpha", "beta"], false);
         let q = serde_json::from_value(json!({
             "provider":"claude_code", "account":db.slots[0].id, "used_pct": 100,
@@ -1602,6 +1623,7 @@ fn fresh_full_week_with_paid_extra_is_out_and_a_past_reset_is_not() {
         }))
         .unwrap();
         db.tick(&Tick {
+            provider: Provider::Claude,
             now: START,
             plan: Some(&p),
             reading: Some(&q),
@@ -1619,7 +1641,7 @@ fn fresh_full_week_with_paid_extra_is_out_and_a_past_reset_is_not() {
 fn cached_room_and_extra_credit_cannot_clear_a_stop_but_a_new_local_figure_can() {
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     let p = plan(START, &["alpha"], false);
     for (at, used, expected) in [
         (START, Some(20), Some(Wait::NoLogin)),
@@ -1633,6 +1655,7 @@ fn cached_room_and_extra_credit_cannot_clear_a_stop_but_a_new_local_figure_can()
         .unwrap();
         let status = db
             .tick(&Tick {
+                provider: Provider::Claude,
                 now: at,
                 plan: Some(&p),
                 reading: Some(&q),
@@ -1642,7 +1665,7 @@ fn cached_room_and_extra_credit_cannot_clear_a_stop_but_a_new_local_figure_can()
                 latest: &|| Some((at, p.clone(), Some(q.clone()))),
             })
             .unwrap();
-        assert_eq!(status.deferred, expected);
+        assert_eq!(status.state.deferred, expected);
     }
     assert_pair(&db, 0);
 }
@@ -1662,7 +1685,7 @@ fn recheck_in_flight_only_cancels_when_the_move_is_no_longer_valid() {
     ] {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         let p = if change == "stay" {
             plan(now, &["beta", "alpha"], false)
         } else {
@@ -1692,6 +1715,7 @@ fn recheck_in_flight_only_cancels_when_the_move_is_no_longer_valid() {
         let calls = Cell::new(0);
         let status = db
             .tick(&Tick {
+                provider: Provider::Claude,
                 now,
                 plan: Some(&p),
                 reading: None,
@@ -1711,7 +1735,7 @@ fn recheck_in_flight_only_cancels_when_the_move_is_no_longer_valid() {
         assert!(calls.get() >= 4);
         if !matches!(change, "refresh" | "other") {
             assert_pair(&db, 0);
-            assert_eq!(status.deferred, Some(Wait::NoPlan));
+            assert_eq!(status.state.deferred, Some(Wait::NoPlan));
             db.open().unwrap();
             tick(&mut db, now + 2, Some(&plan(now + 2, &["beta"], true)), 0);
         }
@@ -1731,7 +1755,7 @@ fn retrying_one_slot_never_blocks_a_healthy_fallback() {
     for (error, attempts) in [(TRY_LATER, 1), (SIGNED_OUT, 1), (SIGNED_OUT, 2)] {
         let fake = Fake::new();
         let mut db = three(&fake);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         fake.errors
             .borrow_mut()
             .insert(db.parked(&db.slots[1]).dir, error);
@@ -1750,7 +1774,7 @@ fn retrying_one_slot_never_blocks_a_healthy_fallback() {
 fn refusals_expire_and_cannot_confirm_another_slot() {
     let fake = Fake::new();
     let mut db = three(&fake);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     fake.fail.set(true);
     for (minute, id) in [(0, "beta"), (1, "gamma"), (31, "beta")] {
         let now = START + minute * MIN;
@@ -1771,19 +1795,20 @@ fn server_clock_skew_preserves_plan_lifetime_reading_order_and_post_stop_room() 
         .unwrap();
         reply.received_at = iso(server);
         reply.account_plan = Some(plan(server, &["alpha", "beta"], false));
-        let p = worker::local_plan(&reply, START).unwrap();
+        let p = worker::local_plan(&reply, START, Provider::Claude).unwrap();
         assert_eq!(p.version, server);
         assert_eq!(p.expires_at, iso(START + 5 * MIN));
         assert_eq!(p.providers[0].ranked[0].observed_at, iso(START - 1));
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START - MIN).unwrap();
+        db.auto(Auto::On, None, START - MIN).unwrap();
         let q = serde_json::from_value::<aoc_protocol::wire::QuotaReading>(json!({
             "provider":"claude_code", "account":db.slots[0].id, "used_pct":100,
             "source":"live", "observed_at":iso(START), "resets_at":iso(START + MIN),
         }))
         .unwrap();
         let ctx = Tick {
+            provider: Provider::Claude,
             now: START,
             plan: Some(&p),
             reading: None,
@@ -1817,7 +1842,7 @@ fn a_broken_parked_login_does_not_disable_the_other_slots() {
             fs::write(bad.credentials(), "{").unwrap();
         }
         db.slots[1].needs_sign_in = case == "signed-out";
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         let status = tick(
             &mut db,
             START,
@@ -1834,14 +1859,17 @@ fn unreadable_control_fails_closed_and_never_strands_a_verified_switch() {
     for interrupt in [false, true] {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         let path = db.root.join("auto.json");
         fs::write(&path, "{").unwrap();
-        assert_eq!(Control::status(&db.root), "off (cannot read auto.json)");
+        assert_eq!(
+            db.auto_status(Some(Provider::Claude)).trim(),
+            "Automatic Claude switching: off (cannot read auto.json)"
+        );
         assert!(db.list().contains("off (cannot read auto.json)"));
-        db.auto(Auto::Status, START).unwrap();
+        db.auto(Auto::Status, None, START).unwrap();
         let status = tick(&mut db, START, Some(&plan(START, &["beta"], true)), 0);
-        assert_eq!(status.automation, AccountAutomation::Off);
+        assert_eq!(status.state.automation, AccountAutomation::Off);
         assert_pair(&db, 0);
         db.switch(0).unwrap();
         if interrupt {
@@ -1863,8 +1891,11 @@ fn unreadable_control_fails_closed_and_never_strands_a_verified_switch() {
         db.add(Provider::Claude, false, |_| unreachable!()).unwrap();
         assert_eq!(db.slots.len(), 3);
         if !interrupt {
-            db.auto(Auto::Off, START).unwrap();
-            assert_eq!(Control::status(&db.root), "off");
+            db.auto(Auto::Off, None, START).unwrap();
+            assert_eq!(
+                db.auto_status(Some(Provider::Claude)).trim(),
+                "Automatic Claude switching: off"
+            );
         }
     }
 }
@@ -1874,7 +1905,7 @@ fn unread_and_delay_require_continuous_valid_offers() {
     for gap in ["missing", "expired", "older", "sleep", "continuous"] {
         let fake = Fake::new();
         let mut db = fake.pair(Provider::Claude);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         for minute in 0..=30 {
             if gap == "sleep" && (1..30).contains(&minute) {
                 continue;
@@ -1902,12 +1933,12 @@ fn unread_and_delay_require_continuous_valid_offers() {
     }
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Claude);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     for minute in [30, 36] {
         let now = START + minute * MIN;
         let p = plan(now, &["beta", "alpha"], false);
         assert_eq!(
-            tick(&mut db, now, Some(&p), MIN).deferred,
+            tick(&mut db, now, Some(&p), MIN).state.deferred,
             Some(Wait::Delay)
         );
     }
@@ -1921,13 +1952,14 @@ fn off_and_paused_skip_the_worker_lock_until_a_change_or_refresh() {
     db.storage.keys = Some(&fake.keys);
     for paused in [false, true] {
         if paused {
-            db.auto(Auto::On, START).unwrap();
+            db.auto(Auto::On, None, START).unwrap();
             db.switch(1).unwrap();
         }
         let reads = fake.keys.reads.get();
-        assert!(!cache.idle(&db.root, START));
+        assert!(!cache.idle(&db.root, Provider::Claude, START));
         db.tick_cached(
             &Tick {
+                provider: Provider::Claude,
                 now: START,
                 plan: None,
                 stop: None,
@@ -1940,18 +1972,18 @@ fn off_and_paused_skip_the_worker_lock_until_a_change_or_refresh() {
         )
         .unwrap();
         let _lock = machine_lock(&fake.tmp.0).unwrap();
-        assert!(cache.idle(&db.root, START + 10_000));
-        assert!(!cache.idle(&db.root, START + 3 * MIN));
+        assert!(cache.idle(&db.root, Provider::Claude, START + 10_000));
+        assert!(!cache.idle(&db.root, Provider::Claude, START + 3 * MIN));
         assert_eq!(fake.keys.reads.get(), reads);
         for marker in ["switch.json", STAGE] {
             let path = db.root.join(marker);
             fs::write(&path, []).unwrap();
-            assert!(!cache.idle(&db.root, START + MIN));
+            assert!(!cache.idle(&db.root, Provider::Claude, START + MIN));
             fs::remove_file(path).unwrap();
         }
         if paused {
-            db.auto(Auto::On, START).unwrap();
-            assert!(!cache.idle(&db.root, START + MIN));
+            db.auto(Auto::On, None, START).unwrap();
+            assert!(!cache.idle(&db.root, Provider::Claude, START + MIN));
         }
     }
 }
@@ -1960,7 +1992,7 @@ fn off_and_paused_skip_the_worker_lock_until_a_change_or_refresh() {
 fn unchanged_heartbeats_cache_logins_but_switches_always_inspect_again() {
     let fake = Fake::new();
     let mut db = three(&fake);
-    db.auto(Auto::On, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
     db.storage.keys = Some(&fake.keys);
     let mut cache = auto::Cache::default();
     for elapsed in [0, 10_000, 2 * MIN, 3 * MIN] {
@@ -1968,6 +2000,7 @@ fn unchanged_heartbeats_cache_logins_but_switches_always_inspect_again() {
         let p = plan(now, &["alpha"], false);
         db.tick_cached(
             &Tick {
+                provider: Provider::Claude,
                 now,
                 plan: Some(&p),
                 stop: None,
@@ -1988,6 +2021,7 @@ fn unchanged_heartbeats_cache_logins_but_switches_always_inspect_again() {
     let status = db
         .tick_cached(
             &Tick {
+                provider: Provider::Claude,
                 now,
                 plan: Some(&p),
                 stop: None,
@@ -2009,7 +2043,7 @@ fn a_new_usable_fleet_choice_matters_only_for_ordinary_moves() {
     for out in [true, false] {
         let fake = Fake::new();
         let mut db = three(&fake);
-        db.auto(Auto::On, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
         let mut p = plan(now, &["beta", "gamma", "alpha"], out);
         if out {
             p.providers[0].ranked.pop();
@@ -2019,6 +2053,7 @@ fn a_new_usable_fleet_choice_matters_only_for_ordinary_moves() {
         next.version += 1;
         let checked = fake.checks.get();
         db.tick(&Tick {
+            provider: Provider::Claude,
             now,
             plan: Some(&p),
             stop: None,
@@ -2070,4 +2105,484 @@ fn real_keychain_round_trip() {
     assert_eq!(reread, Ok(Some(second)));
     assert_eq!(removed, Ok(()));
     assert_eq!(keys.read(&service), Ok(None));
+}
+
+fn codex_plan(now: i64, ids: &[&str], out: bool) -> AccountPlan {
+    let mut p = plan(now, ids, out);
+    p.providers[0].provider = Provider::Codex.wire();
+    for (r, id) in p.providers[0].ranked.iter_mut().zip(ids) {
+        r.account = quota::account_key("codex", id);
+    }
+    p
+}
+
+fn both(fake: &Fake) -> AccountsDb<'_> {
+    let mut db = fake.pair(Provider::Claude);
+    login(&db.codex, "alpha");
+    db.add(Provider::Codex, false, |_| Ok(true)).unwrap();
+    db
+}
+
+fn codex_tick(db: &mut AccountsDb<'_>, now: i64, plan: &AccountPlan) -> Result<auto::Report> {
+    db.tick(&Tick {
+        provider: Provider::Codex,
+        now,
+        plan: Some(plan),
+        delay: 0,
+        models: &[],
+        reading: None,
+        stop: None,
+        latest: &|| Some((now, plan.clone(), None)),
+    })
+}
+
+#[test]
+fn codex_locks_auth_before_json_and_never_removes_or_truncates_either() {
+    let tmp = Temp::new();
+    let home = Home::parked(tmp.0.clone(), Provider::Codex);
+    let auth = home.dir.join("auth.lock");
+    let json = home.dir.join("auth.json.lock");
+    drop(locks::Locks::take(&home).unwrap());
+    for path in [&auth, &json] {
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        fs::write(path, "keep").unwrap();
+    }
+    let second = homes::lock_file(&home.dir, "auth.json.lock").unwrap();
+    second.lock().unwrap();
+    let start = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| locks::Locks::take(&home));
+        let first = homes::lock_file(&home.dir, "auth.lock").unwrap();
+        loop {
+            if matches!(first.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+                break;
+            }
+            first.unlock().unwrap();
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(waiting.join().unwrap(), Err(locks::BUSY)));
+    });
+    assert!(start.elapsed() >= Duration::from_secs(2));
+    drop(second);
+    let guard = locks::Locks::take(&home).unwrap();
+    for name in ["auth.lock", "auth.json.lock"] {
+        assert!(matches!(
+            homes::lock_file(&home.dir, name).unwrap().try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+    }
+    drop(guard);
+    for path in [auth, json] {
+        assert_eq!(fs::read_to_string(path).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn codex_rejects_multiple_sessions_in_either_home_before_verification() {
+    for live in [true, false] {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Codex);
+        let path = if live {
+            db.codex.credentials()
+        } else {
+            db.parked(&db.slots[1]).credentials()
+        };
+        let mut auth: Value = files::json(&path).unwrap().unwrap();
+        auth["other_sessions"] = json!([{}]);
+        files::save(&path, &auth).unwrap();
+        let checks = fake.checks.get();
+        assert!(db
+            .switch(1)
+            .unwrap_err()
+            .contains("multiple saved sessions"));
+        assert_eq!(fake.checks.get(), checks);
+        assert!(files::json::<Value>(&path).unwrap().unwrap() == auth);
+        auth["other_sessions"] = json!([]);
+        files::save(&path, &auth).unwrap();
+        assert_pair(&db, 0);
+    }
+}
+
+#[test]
+fn codex_rejects_a_symlink_to_auth() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    let path = db.codex.credentials();
+    let other = db.codex.dir.join("target.json");
+    fs::rename(&path, &other).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    #[cfg(windows)]
+    if let Err(e) = std::os::windows::fs::symlink_file(&other, &path) {
+        if e.raw_os_error() == Some(1314) {
+            return;
+        } // No symlink privilege.
+        panic!("{e}");
+    }
+    assert!(db.switch(1).unwrap_err().contains("symlink"));
+    assert!(path.is_symlink());
+    assert!(db.slots[0].checked_out);
+}
+
+fn expiring(db: &AccountsDb<'_>) {
+    let file = db.codex.credentials();
+    let mut auth: Value = files::json(&file).unwrap().unwrap();
+    // Synthetic JWT payload with exp = START / 1000.
+    auth["tokens"]["access_token"] = json!("x.eyJleHAiOjE4MDAwMDAwMDB9.x");
+    files::save(&file, &auth).unwrap();
+}
+
+#[test]
+fn codex_renewal_guard_includes_both_edges_and_does_not_back_off_the_slot() {
+    for delta in [-6 * MIN - 1, -6 * MIN, 0, 2 * MIN, 2 * MIN + 1] {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Codex);
+        expiring(&db);
+        let now = START + delta;
+        db.auto(Auto::On, Some(Provider::Codex), now).unwrap();
+        let checks = fake.checks.get();
+        let busy = (-6 * MIN..=2 * MIN).contains(&delta);
+        let status = codex_tick(&mut db, now, &codex_plan(now, &["beta"], true)).unwrap();
+        assert_eq!(status.state.deferred, busy.then_some(Wait::Busy));
+        assert_eq!(fake.checks.get(), checks + usize::from(!busy));
+        db.open().unwrap();
+        assert!(db.slots[1].retry.is_none());
+        assert_pair(&db, usize::from(!busy));
+    }
+}
+
+#[test]
+fn codex_rechecks_renewal_under_both_locks_after_the_online_check() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    expiring(&db);
+    let checks = fake.checks.get();
+    let home = db.codex.dir.clone();
+    let result = db.attempt(
+        1,
+        switch::Attempt {
+            reason: SwitchReason::Manual,
+            allowed: &|| {
+                let checked = fake.checks.get() > checks;
+                for name in ["auth.lock", "auth.json.lock"] {
+                    let file = homes::lock_file(&home, name).unwrap();
+                    assert_eq!(file.try_lock().is_err(), checked);
+                }
+                Ok(START - 6 * MIN - i64::from(!checked))
+            },
+        },
+        |_| unreachable!(),
+    );
+    assert_eq!(result, Err(login::RENEWING));
+    assert_eq!(fake.checks.get(), checks + 1);
+    assert_pair(&db, 0);
+}
+
+#[test]
+fn flat_automation_migrates_once_and_manual_use_pauses_only_its_provider() {
+    let fake = Fake::new();
+    let mut db = both(&fake);
+    let path = db.root.join("auto.json");
+    let old = json!({
+        "automation":"on", "since":START, "moves":[START-1], "version":START,
+        "waiting":{"through": START+MIN,"unread":null,"pending":null}, "stopped":[], "last_switch":null
+    });
+    files::save(&path, &old).unwrap();
+    let list = db.list();
+    assert!(list.contains("Claude switching: on") && list.contains("Codex switching: off"));
+    db.auto(Auto::On, Some(Provider::Codex), START).unwrap();
+    db.switch(3).unwrap();
+    let state = files::json::<Value>(&path).unwrap().unwrap();
+    assert_eq!(state["claude"], old);
+    assert_eq!(state["codex"]["automation"], "paused_by_hand");
+    let status = db.auto_status(Some(Provider::Codex));
+    assert!(status.contains(state["codex"]["last_switch"]["at"].as_str().unwrap()));
+    assert!(status.contains("VS Code") && status.contains("reloaded"));
+    db.auto(Auto::On, None, START).unwrap();
+    db.switch(0).unwrap();
+    assert!(db.list().contains("Claude switching: paused by hand"));
+    assert!(db.list().contains("Codex switching: on"));
+    db.auto(Auto::Off, None, START).unwrap();
+    assert_eq!(db.auto_status(None).matches("switching: off").count(), 2);
+}
+
+#[test]
+fn one_unreadable_login_does_not_block_the_other_provider() {
+    for bad in auto::PROVIDERS {
+        let fake = Fake::new();
+        let mut db = both(&fake);
+        db.auto(Auto::On, None, START).unwrap();
+        fs::write(db.live(bad).credentials(), "{").unwrap();
+        let claude = plan(START, &["beta"], true);
+        let codex = codex_plan(START, &["beta"], true);
+        if bad == Provider::Claude {
+            assert!(db
+                .tick(&Tick {
+                    provider: bad,
+                    now: START,
+                    plan: Some(&claude),
+                    delay: 0,
+                    stop: None,
+                    models: &[],
+                    reading: None,
+                    latest: &|| unreachable!(),
+                })
+                .is_err());
+            codex_tick(&mut db, START, &codex).unwrap();
+            assert!(db.slots[3].checked_out);
+        } else {
+            assert!(codex_tick(&mut db, START, &codex).is_err());
+            tick(&mut db, START, Some(&claude), 0);
+            assert!(db.slots[1].checked_out);
+        }
+        db.auto(Auto::Off, None, START).unwrap();
+        db.auto(Auto::On, None, START).unwrap();
+        assert!(db.auto_status(Some(bad)).contains("switching: off"));
+        assert_eq!(db.auto_status(None).matches("switching: on").count(), 1);
+    }
+}
+
+#[test]
+fn provider_versions_retries_and_hourly_caps_are_independent() {
+    let fake = Fake::new();
+    let mut db = both(&fake);
+    db.auto(Auto::On, None, START).unwrap();
+    let mut claude = plan(START, &["beta"], true);
+    claude.version += 100 * MIN;
+    let first = codex_plan(START, &["beta"], true);
+    assert_eq!(
+        codex_tick(&mut db, START, &claude).unwrap().state.deferred,
+        Some(Wait::NoPlan)
+    );
+    fake.errors
+        .borrow_mut()
+        .insert(db.parked(&db.slots[1]).dir, TRY_LATER);
+    assert_eq!(
+        tick(&mut db, START, Some(&claude), 0).state.deferred,
+        Some(Wait::Verification)
+    );
+    codex_tick(&mut db, START, &first).unwrap();
+    assert!(db.slots[3].checked_out);
+    let now = START + MIN;
+    codex_tick(&mut db, now, &codex_plan(now, &["alpha"], true)).unwrap();
+    db.open().unwrap();
+    fake.errors.borrow_mut().clear();
+    assert_eq!(
+        codex_tick(&mut db, now, &codex_plan(now, &["beta"], true))
+            .unwrap()
+            .state
+            .deferred,
+        Some(Wait::HourlyCap)
+    );
+    tick(&mut db, now, Some(&claude), 0);
+    assert!(db.slots[1].checked_out && db.slots[2].checked_out);
+    let state: Value = files::json(&db.root.join("auto.json")).unwrap().unwrap();
+    assert_eq!(state["claude"]["moves"].as_array().unwrap().len(), 1);
+    assert_eq!(state["codex"]["moves"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn codex_ignores_claude_stops_and_uses_a_fresh_local_limit() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    db.auto(Auto::On, None, START).unwrap();
+    let p = codex_plan(START, &["alpha", "beta"], false);
+    for (age, used, active) in [(0, 96, 0), (6 * MIN, 100, 0), (0, 97, 1)] {
+        let q: aoc_protocol::wire::QuotaReading = serde_json::from_value(json!({
+            "provider":"codex", "account":db.slots[0].id, "used_pct":used,
+            "source":"transcript", "observed_at":iso(START-age)
+        }))
+        .unwrap();
+        db.tick(&Tick {
+            provider: Provider::Codex,
+            now: START,
+            plan: Some(&p),
+            delay: 5 * MIN,
+            models: &[],
+            reading: Some(&q),
+            stop: Some((START, Limit::Week)),
+            latest: &|| Some((START, p.clone(), Some(q.clone()))),
+        })
+        .unwrap();
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn slow_codex_probe_gets_eof_without_being_killed() {
+    use std::io::Read;
+    const KEY: &str = "AOC_TEST_CODEX_PROBE";
+    if std::env::var_os(KEY).is_some() {
+        std::io::stdin().read_to_end(&mut vec![]).unwrap();
+        std::thread::sleep(Duration::from_millis(350));
+        fs::write("exited", []).unwrap();
+        return;
+    }
+    let tmp = Temp::new();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "core::accounts::tests::slow_codex_probe_gets_eof_without_being_killed",
+    ])
+    .env(KEY, "1")
+    .current_dir(&tmp.0);
+    assert_eq!(
+        cli::run_check(cmd, cli::Check::Codex, Duration::from_millis(200)),
+        Err(TRY_LATER)
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !tmp.0.join("exited").exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn auto_accepts_an_optional_provider_after_the_action() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Args {
+        #[command(subcommand)]
+        accounts: Accounts,
+    }
+    for action in ["on", "off", "status"] {
+        for p in [None, Some(Provider::Claude), Some(Provider::Codex)] {
+            let args = Args::try_parse_from(
+                ["accounts", "auto", action]
+                    .into_iter()
+                    .chain(p.map(Provider::name)),
+            )
+            .unwrap();
+            assert!(matches!(args.accounts, Accounts::Auto { provider, .. } if provider == p));
+        }
+    }
+}
+
+#[test]
+fn a_stalled_recovery_does_not_own_the_other_providers_journal() {
+    for interrupted in auto::PROVIDERS {
+        let fake = Fake::new();
+        let mut db = both(&fake);
+        db.auto(Auto::On, None, START).unwrap();
+        let slot = if interrupted == Provider::Claude {
+            1
+        } else {
+            3
+        };
+        assert!(
+            catch_unwind(AssertUnwindSafe(|| db.switch_with(slot, |state| {
+                if state == Verified {
+                    panic!("interrupt");
+                }
+            })))
+            .is_err()
+        );
+        let path = db.root.join(switch::journal(interrupted));
+        if interrupted == Provider::Codex {
+            // Upgrade with an old shared journal still pending.
+            fs::rename(&path, db.root.join("switch.json")).unwrap();
+        }
+        let live = db.live(interrupted).credentials();
+        let login = fs::read(&live).unwrap();
+        fs::write(&live, "{").unwrap();
+        let mut db = fake.db();
+        assert!(db.open_for(Some(interrupted)).is_err());
+        if interrupted == Provider::Claude {
+            db.open_for(Some(Provider::Codex)).unwrap();
+            codex_tick(&mut db, START, &codex_plan(START, &["beta"], true)).unwrap();
+        } else {
+            db.open_for(Some(Provider::Claude)).unwrap();
+            tick(&mut db, START, Some(&plan(START, &["beta"], true)), 0);
+        }
+        assert!(path.is_file());
+        fs::write(live, login).unwrap();
+        db.open().unwrap();
+        assert!(!path.exists());
+        for i in [1, 3] {
+            assert!(db.slots[i].checked_out);
+            assert!(db.parked_identity(&db.slots[i]).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_damaged_claude_journal_does_not_block_codex() {
+    let fake = Fake::new();
+    let db = both(&fake);
+    db.auto(Auto::On, None, START).unwrap();
+    fs::write(db.root.join("switch.json"), "{").unwrap();
+    let mut db = fake.db();
+    assert!(db.open_for(Some(Provider::Claude)).is_err());
+    let mut db = fake.db();
+    db.open_for(Some(Provider::Codex)).unwrap();
+    codex_tick(&mut db, START, &codex_plan(START, &["beta"], true)).unwrap();
+    assert!(db.slots[3].checked_out);
+}
+
+#[test]
+fn an_unreadable_control_file_is_replaced_only_by_turning_both_off() {
+    let fake = Fake::new();
+    let db = both(&fake);
+    db.auto(Auto::On, None, START).unwrap();
+    let path = db.root.join("auto.json");
+    fs::write(&path, "{").unwrap();
+    for (action, only) in [
+        (Auto::On, None),
+        (Auto::On, Some(Provider::Claude)),
+        (Auto::Off, Some(Provider::Claude)),
+    ] {
+        assert!(db.auto(action, only, START).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+    }
+    db.auto(Auto::Off, None, START).unwrap();
+    db.auto(Auto::On, None, START).unwrap();
+    assert_eq!(db.auto_status(None).matches("switching: on").count(), 2);
+}
+
+#[test]
+fn a_quota_pass_during_a_switch_does_not_undo_a_local_limit() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    db.auto(Auto::On, None, START).unwrap();
+    let p = codex_plan(START, &["alpha", "beta"], false);
+    let q: aoc_protocol::wire::QuotaReading = serde_json::from_value(json!({
+        "provider":"codex", "account":db.slots[0].id, "used_pct":97,
+        "source":"transcript", "observed_at":iso(START)
+    }))
+    .unwrap();
+    db.tick(&Tick {
+        provider: Provider::Codex,
+        now: START,
+        plan: Some(&p),
+        delay: 5 * MIN,
+        models: &[],
+        reading: Some(&q),
+        stop: None,
+        latest: &|| Some((START, p.clone(), None)),
+    })
+    .unwrap();
+    assert_pair(&db, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_reply_counts_even_when_the_check_exits_slowly() {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        r#"echo '{"id":1,"error":{"code":401,"message":"unauthorized"}}'; cat >/dev/null; sleep 1.5"#,
+    ]);
+    assert_eq!(
+        cli::run_check(cmd, cli::Check::Codex, Duration::from_secs(20)),
+        Err(SIGNED_OUT)
+    );
 }

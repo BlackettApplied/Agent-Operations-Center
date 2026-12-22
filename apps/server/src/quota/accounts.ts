@@ -11,11 +11,24 @@ const date = (s: unknown) => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\
 
 // Rebuild the allowlist before putting a snapshot into latest_snapshot.
 export function cleanStatus(raw?: AccountStatus): AccountStatus | undefined {
-  if (!raw || !["off", "on", "paused_by_hand"].includes(raw.automation) ||
+  if (!raw || !Array.isArray(raw.providers) || raw.providers.length > PROVIDERS.length ||
       !Array.isArray(raw.held) || raw.held.length > 64) return;
-  const { automation, deferred, last_switch: move } = raw;
-  if (deferred !== null && !["busy", "login_changed", "no_login", "dwell", "hourly_cap",
-    "delay", "verification", "unavailable", "no_plan"].includes(deferred)) return;
+  const providers: AccountStatus["providers"] = [];
+  for (const entry of raw.providers) {
+    if (!entry || !PROVIDERS.includes(entry.provider) || providers.some(p => p.provider === entry.provider)) return;
+    const { provider, automation, deferred, last_switch: move } = entry;
+    if (!["off", "on", "paused_by_hand"].includes(automation)) return;
+    if (deferred !== null && !["busy", "login_changed", "no_login", "dwell", "hourly_cap",
+      "delay", "verification", "unavailable", "no_plan"].includes(deferred)) return;
+    let last_switch = null;
+    if (move !== null) {
+      if (!move || move.provider !== provider || !key(move.to) || (move.from !== null && !key(move.from)) ||
+          !date(move.at) || !["manual", "fleet", "limit"].includes(move.reason)) return;
+      const { from, to, at, reason } = move;
+      last_switch = { provider, from, to, at, reason };
+    }
+    providers.push({ provider, automation, last_switch, deferred });
+  }
   const held: AccountStatus["held"] = [];
   for (const h of raw.held) {
     if (!h || !PROVIDERS.includes(h.provider) || !key(h.account) ||
@@ -24,25 +37,26 @@ export function cleanStatus(raw?: AccountStatus): AccountStatus | undefined {
     const { provider, account, usable, in_use, login_expires_at } = h;
     held.push({ provider, account, usable, in_use, login_expires_at });
   }
-  let last_switch = null;
-  if (move !== null) {
-    if (!move || !PROVIDERS.includes(move.provider) || !key(move.to) ||
-        (move.from !== null && !key(move.from)) || !date(move.at) ||
-        !["manual", "fleet", "limit"].includes(move.reason)) return;
-    const { provider, from, to, at, reason } = move;
-    last_switch = { provider, from, to, at, reason };
-  }
-  return { automation, held, last_switch, deferred };
+  return { providers, held };
 }
 
 export async function accountPlan(
-  tx: Pick<DbTx, "select">, now: Date, role: ObserverRole, enabled: boolean,
-  status?: AccountStatus, rank = currentRanking,
+  tx: Pick<DbTx, "select" | "transaction">, now: Date, role: ObserverRole, enabled: boolean,
+  status?: AccountStatus, rank?: typeof currentRanking,
 ): Promise<AccountPlan | undefined> {
-  if (role !== "machine" || !enabled || status?.automation !== "on") return;
+  if (role !== "machine" || !enabled || !status) return;
   const providers: ProviderPlan[] = [];
-  for (const provider of PROVIDERS) {
-    const { from, choice, ranking } = await rank(tx, provider, now);
+  for (const { provider, automation } of status.providers) {
+    if (automation !== "on") continue;
+    // Keep each query in its own savepoint so a failure cannot abort the other plan.
+    let result;
+    try {
+      result = rank ? await rank(tx, provider, now) : await tx.transaction(sp => currentRanking(sp, provider, now));
+    } catch {
+      console.error(`[accounts] ${provider} ranking unavailable`);
+      continue;
+    }
+    const { from, choice, ranking } = result;
     const live = status.held.find(h => h.provider === provider && h.in_use);
     const current_out = ranking.some(r => r.account === live?.account && !!r.out);
     const previous = ranking.find(r => r.account === from);
@@ -68,16 +82,17 @@ export async function accountPlan(
 }
 
 export type StoredSnapshot = TelemetrySnapshot & {
-  last_account_switch_at?: string;
+  last_account_switch_at?: Partial<Record<AccountSwitch["provider"], string>>;
   account_warnings?: { missing: string[]; expiring: string[] };
 };
 
 export function warnings(status: AccountStatus | undefined, plan: AccountPlan | undefined, now: Date) {
   if (!status) return;
-  const missing = (plan?.providers ?? []).filter(p => p.provider === "claude_code" &&
+  const on = new Set(status.providers.filter(p => p.automation === "on").map(p => p.provider));
+  const missing = (plan?.providers ?? []).filter(p => on.has(p.provider) &&
     !status.held.some(h => h.provider === p.provider && h.account === p.ranked[0].account && h.usable))
     .map(p => p.ranked[0].account);
-  const expiring = status.held.filter(h => h.login_expires_at &&
+  const expiring = status.held.filter(h => on.has(h.provider) && h.login_expires_at &&
     Date.parse(h.login_expires_at) <= now.getTime() + 3 * 24 * 60 * MINUTE).map(h => h.account);
   return { missing, expiring };
 }

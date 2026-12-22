@@ -642,7 +642,7 @@ async fn send_snapshot(
             let enabled = crate::core::quota::collector::acknowledged(response.as_ref());
             crate::core::quota::collector::set_enabled(data_dir, enabled.then_some(registration_id));
         } else if let Some(r) = &response {
-            crate::core::quota::set_enabled(r.quota_enabled.unwrap_or(true));
+            crate::core::quota::set_enabled(data_dir, r.quota_enabled.unwrap_or(true));
         }
         reply(response.as_ref());
         let _ = meta_set(conn, META_LAST_SEND_AT, &now);

@@ -1,5 +1,5 @@
 use super::*;
-use aoc_protocol::wire::{AccountPlan, AccountStatus, HeldAccount, ProviderPlan, QuotaReading};
+use aoc_protocol::wire::{AccountPlan, HeldAccount, ProviderPlan, ProviderStatus, QuotaReading};
 use AccountAutomation::{Off, On, PausedByHand};
 use SwitchDeferred as Wait;
 
@@ -43,6 +43,8 @@ struct Waiting {
     pending: Option<(String, i64)>,
 }
 
+pub(super) const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
+
 impl Provider {
     pub(super) fn wire(self) -> aoc_protocol::Provider {
         match self {
@@ -71,34 +73,80 @@ pub(super) struct Control {
     last_switch: Option<AccountSwitch>,
 }
 
-impl Control {
-    pub fn load(root: &Path) -> Result<Self> {
-        Ok(files::json(&root.join(STATE))?.unwrap_or_default())
+#[derive(Default, Serialize, Deserialize)]
+struct Controls {
+    claude: Control,
+    codex: Control,
+}
+
+impl Controls {
+    fn load(root: &Path) -> Result<Self> {
+        let Some(bytes) = files::read(&root.join(STATE))? else {
+            return Ok(Self::default());
+        };
+        if let Ok(states) = serde_json::from_slice(&bytes) {
+            return Ok(states);
+        }
+        let mut claude: Control =
+            serde_json::from_slice(&bytes).map_err(|_| "Cannot read auto.json.")?;
+        let mut codex = Control::default();
+        // The old file could also record the last manual Codex switch.
+        if claude
+            .last_switch
+            .as_ref()
+            .is_some_and(|m| m.provider == Provider::Codex.wire())
+        {
+            codex.last_switch = claude.last_switch.take();
+        }
+        Ok(Self { claude, codex })
+    }
+
+    fn get(&mut self, provider: Provider) -> &mut Control {
+        match provider {
+            Provider::Claude => &mut self.claude,
+            Provider::Codex => &mut self.codex,
+        }
     }
 
     fn save(&self, root: &Path) -> Result<()> {
         files::save(&root.join(STATE), self)
     }
+}
 
-    pub fn status(root: &Path) -> &'static str {
-        match Self::load(root).map(|c| c.automation) {
-            Ok(Off) => "off",
-            Ok(On) => "on",
-            Ok(PausedByHand) => "paused by hand",
-            Err(_) => "off (cannot read auto.json)",
-        }
+// The quota reader needs only a timestamp, never the accounts lock or logins.
+pub(crate) fn codex_switched_at(root: &Path) -> Option<i64> {
+    // If the cutoff is unreadable, no session can be proved newer.
+    let Ok(states) = Controls::load(root) else {
+        return Some(i64::MAX);
+    };
+    let movement = states.codex.last_switch?;
+    Some(rfc3339_to_ms(&movement.at).unwrap_or(i64::MAX))
+}
+
+impl Control {
+    fn load(root: &Path, provider: Provider) -> Self {
+        Controls::load(root)
+            .unwrap_or_default()
+            .get(provider)
+            .clone()
+    }
+
+    fn save(&self, root: &Path, provider: Provider) -> Result<()> {
+        let mut states = Controls::load(root)?;
+        *states.get(provider) = self.clone();
+        states.save(root)
     }
 
     fn reset(&mut self) {
         self.waiting = Waiting::default();
     }
 
-    pub fn pause(root: &Path) -> Result<()> {
-        let mut c = Self::load(root).unwrap_or_default();
+    pub fn pause(root: &Path, provider: Provider) -> Result<()> {
+        let mut c = Self::load(root, provider);
         if c.automation == On {
             c.reset();
             c.automation = PausedByHand;
-            c.save(root)?;
+            c.save(root, provider)?;
         }
         Ok(())
     }
@@ -106,17 +154,21 @@ impl Control {
     // Journal recovery can reach the commit decision more than once.
     pub fn commit(root: &Path, movement: &AccountSwitch) -> Result<()> {
         // An unreadable automation file must not strand a verified login in the journal.
-        let Ok(mut c) = Self::load(root) else {
+        let Ok(mut states) = Controls::load(root) else {
             return Ok(());
         };
+        let provider = if movement.provider == Provider::Codex.wire() {
+            Provider::Codex
+        } else {
+            Provider::Claude
+        };
+        let c = states.get(provider);
         if c.last_switch.as_ref() == Some(movement) {
             return Ok(());
         }
         c.reset();
         let at = rfc3339_to_ms(&movement.at).ok_or(CHANGED)?;
-        if movement.provider == Provider::Claude.wire() {
-            c.since = at;
-        }
+        c.since = at;
         if movement.reason == SwitchReason::Manual {
             if c.automation == On {
                 c.automation = PausedByHand;
@@ -126,11 +178,16 @@ impl Control {
             c.moves.push(at);
         }
         c.last_switch = Some(movement.clone());
-        c.save(root)
+        states.save(root)
     }
 
-    fn accept<'a>(&mut self, plan: Option<&'a AccountPlan>, now: i64) -> Option<&'a ProviderPlan> {
-        let p = plan?;
+    fn accept<'a>(&mut self, ctx: &Tick<'a>) -> Option<&'a ProviderPlan> {
+        let p = ctx.plan?;
+        let now = ctx.now;
+        let offer = p
+            .providers
+            .iter()
+            .find(|r| r.provider == ctx.provider.wire())?;
         let expires = rfc3339_to_ms(&p.expires_at)?;
         if p.version < self.version || p.version <= 0 || expires <= now {
             return None;
@@ -140,9 +197,7 @@ impl Control {
         }
         self.waiting.through = expires.min(now + 5 * MIN);
         self.version = p.version;
-        p.providers
-            .iter()
-            .find(|r| r.provider == Provider::Claude.wire())
+        Some(offer)
     }
 
     fn stop(&mut self, account: &str, at: i64, kind: Limit, reading: Option<&QuotaReading>) {
@@ -180,10 +235,10 @@ impl Control {
     ) -> std::result::Result<(&'a ProviderPlan, bool), Wait> {
         let now = ctx.now;
         let reading = ctx.reading.filter(|q| q.account == current);
-        if let Some((at, kind)) = ctx.stop {
+        if let Some((at, kind)) = ctx.stop.filter(|_| ctx.provider == Provider::Claude) {
             self.stop(current, at, kind, reading);
         }
-        let Some(p) = self.accept(ctx.plan, now) else {
+        let Some(p) = self.accept(ctx) else {
             self.waiting = Waiting::default();
             return Err(Wait::NoPlan);
         };
@@ -249,11 +304,12 @@ impl Control {
         let next = Tick {
             now,
             plan: Some(&plan),
-            reading: reading.as_ref(),
+            // A quota pass during the switch leaves Codex out. That is not a newer reading.
+            reading: reading.as_ref().or(ctx.reading),
             stop: None,
             ..*ctx
         };
-        let target = &held[index].account;
+        let target = &slots[index].id;
         let models = ctx.blocks(target).ok_or(CANCELLED)?;
         let latest = next.blocks(target).ok_or(CANCELLED)?;
         if models.len() != latest.len() || latest.iter().any(|m| !models.contains(m)) {
@@ -263,7 +319,7 @@ impl Control {
         if reason == SwitchReason::Limit {
             let live = held
                 .iter()
-                .find(|h| h.in_use && h.provider == Provider::Claude.wire())
+                .find(|h| h.in_use && h.provider == ctx.provider.wire())
                 .ok_or(CANCELLED)?;
             if !matches!(control.assess(&next, &live.account), Ok((_, true))) {
                 return Err(CANCELLED);
@@ -282,7 +338,7 @@ impl Control {
     ) -> std::result::Result<Option<(usize, SwitchReason)>, Wait> {
         let Some(current) = held
             .iter()
-            .find(|h| h.provider == Provider::Claude.wire() && h.in_use && h.usable)
+            .find(|h| h.provider == ctx.provider.wire() && h.in_use && h.usable)
             .map(|h| &h.account)
         else {
             self.waiting = Waiting::default();
@@ -299,9 +355,15 @@ impl Control {
             {
                 return None;
             }
-            let i = held
+            if !held
                 .iter()
-                .position(|h| h.provider == p.provider && h.usable && h.account == r.account)?;
+                .any(|h| h.provider == p.provider && h.usable && h.account == r.account)
+            {
+                return None;
+            }
+            let i = slots
+                .iter()
+                .position(|s| s.provider == ctx.provider && s.id == r.account)?;
             if slots[i]
                 .retry
                 .as_ref()
@@ -316,7 +378,7 @@ impl Control {
             self.waiting.pending = None;
             return Err(missing);
         };
-        let id = &held[index].account;
+        let id = &slots[index].id;
         if id == current {
             self.waiting.pending = None;
             return Ok(None);
@@ -348,6 +410,7 @@ impl Control {
 
 #[derive(Clone, Copy)]
 pub(super) struct Tick<'a> {
+    pub provider: Provider,
     pub now: i64,
     pub plan: Option<&'a AccountPlan>,
     pub reading: Option<&'a QuotaReading>,
@@ -359,12 +422,12 @@ pub(super) struct Tick<'a> {
 
 impl Tick<'_> {
     fn blocks(&self, target: &str) -> Option<&[String]> {
-        let claude = self
+        let offer = self
             .plan?
             .providers
             .iter()
-            .find(|p| p.provider == Provider::Claude.wire())?;
-        claude
+            .find(|p| p.provider == self.provider.wire())?;
+        offer
             .ranked
             .iter()
             .find(|r| r.account == target)
@@ -382,10 +445,16 @@ impl Tick<'_> {
     }
 }
 
+pub(super) struct Report {
+    pub state: ProviderStatus,
+    pub held: Vec<HeldAccount>,
+}
+
 impl AccountsDb<'_> {
-    fn inventory(&self, now: i64, inspect: bool) -> Result<Vec<HeldAccount>> {
+    fn inventory(&self, provider: Provider, now: i64, inspect: bool) -> Result<Vec<HeldAccount>> {
         self.slots
             .iter()
+            .filter(|s| s.provider == provider)
             .map(|s| {
                 let mut expires = s.expires.clone();
                 let mut usable = !s.needs_sign_in && s.replaces_live.is_none();
@@ -398,12 +467,7 @@ impl AccountsDb<'_> {
                         self.parked_identity(s)
                     };
                     let who = match who {
-                        Err(e)
-                            if e == keychain::ERROR
-                                || (s.checked_out && s.provider == Provider::Claude) =>
-                        {
-                            return Err(e)
-                        }
+                        Err(e) if e == keychain::ERROR || s.checked_out => return Err(e),
                         other => other.unwrap_or_default(),
                     };
                     if let Some(w) = who.filter(|w| w.id == s.id) {
@@ -427,72 +491,130 @@ impl AccountsDb<'_> {
             .collect()
     }
 
-    pub(super) fn auto(&self, action: Auto, now: i64) -> Result<()> {
-        if !matches!(action, Auto::Status) {
-            let mut c = Control::load(&self.root).unwrap_or_default();
-            if matches!(action, Auto::On) {
-                let held = self.inventory(now, true)?;
-                let usable = |h: &&HeldAccount| h.provider == Provider::Claude.wire() && h.usable;
-                if held.iter().filter(usable).count() < 2
-                    || !held.iter().filter(usable).any(|h| h.in_use)
-                {
-                    return Err("Record the current Claude login and add a second usable Claude login first.");
-                }
-                let _locks = locks::Locks::take(&self.claude)?;
-                switch::enable_dialog(&self.claude)?;
-                c.automation = On;
-                if c.since == 0 {
-                    c.since = now;
-                }
+    pub(super) fn auto_status(&self, only: Option<Provider>) -> String {
+        use std::fmt::Write;
+        let mut states = Controls::load(&self.root);
+        let mut out = String::new();
+        for provider in PROVIDERS
+            .into_iter()
+            .filter(|p| only.is_none_or(|one| one == *p))
+        {
+            let c = states.as_mut().ok().map(|pair| pair.get(provider));
+            let label = match c.as_ref().map(|c| c.automation) {
+                Some(Off) => "off",
+                Some(On) => "on",
+                Some(PausedByHand) => "paused by hand",
+                None => "off (cannot read auto.json)",
+            };
+            let name = if provider == Provider::Claude {
+                "Claude"
             } else {
-                c.automation = Off;
+                "Codex"
+            };
+            let _ = writeln!(out, "Automatic {name} switching: {label}");
+            if provider == Provider::Codex {
+                if let Some(m) = c.and_then(|c| c.last_switch.as_ref()) {
+                    let _ = writeln!(
+                        out,
+                        "VS Code windows opened before {} keep the old account until reloaded.",
+                        m.at
+                    );
+                }
             }
-            c.reset();
-            c.save(&self.root)?;
         }
-        println!(
-            "Automatic Claude switching: {}",
-            Control::status(&self.root)
-        );
+        out
+    }
+
+    fn qualify(&self, provider: Provider, now: i64) -> Result<()> {
+        let held = self.inventory(provider, now, true)?;
+        if !held.iter().any(|h| h.usable && h.in_use) {
+            return Err("Record the current login first.");
+        }
+        if !held.iter().any(|h| h.usable && !h.in_use) {
+            return Err("Add another usable login first.");
+        }
+        if provider == Provider::Claude {
+            let _locks = locks::Locks::take(&self.claude)?;
+            switch::enable_dialog(&self.claude)?;
+        }
         Ok(())
     }
 
-    pub(super) fn unavailable(&self, now: i64) -> Result<AccountStatus> {
-        let c = Control::load(&self.root).unwrap_or_default();
-        Ok(AccountStatus {
-            automation: c.automation,
-            held: self.inventory(now, false)?,
-            last_switch: c.last_switch,
-            deferred: Some(Wait::Unavailable),
+    pub(super) fn auto(&self, action: Auto, only: Option<Provider>, now: i64) -> Result<()> {
+        if !matches!(action, Auto::Status) {
+            // Only turning both off may replace a file we cannot read.
+            let mut states = match Controls::load(&self.root) {
+                Err(_) if only.is_none() && matches!(action, Auto::Off) => Controls::default(),
+                states => states?,
+            };
+            let mut changed = false;
+            for provider in PROVIDERS
+                .into_iter()
+                .filter(|p| only.is_none_or(|one| one == *p))
+            {
+                let c = states.get(provider);
+                if matches!(action, Auto::On) {
+                    if let Err(err) = self.qualify(provider, now) {
+                        if only.is_some() {
+                            return Err(err);
+                        }
+                        println!("Skipped {}. {err}", provider.name());
+                        continue;
+                    }
+                    c.automation = On;
+                    if c.since == 0 {
+                        c.since = now;
+                    }
+                } else {
+                    c.automation = Off;
+                }
+                c.reset();
+                changed = true;
+            }
+            if !changed {
+                return Err("No provider has two usable logins.");
+            }
+            states.save(&self.root)?;
+        }
+        print!("{}", self.auto_status(only));
+        Ok(())
+    }
+
+    pub(super) fn unavailable(&self, provider: Provider, now: i64) -> Result<Report> {
+        let c = Control::load(&self.root, provider);
+        Ok(Report {
+            state: ProviderStatus {
+                provider: provider.wire(),
+                automation: c.automation,
+                last_switch: c.last_switch,
+                deferred: Some(Wait::Unavailable),
+            },
+            held: self.inventory(provider, now, false)?,
         })
     }
 
     #[cfg(test)]
-    pub(super) fn tick(&mut self, ctx: &Tick<'_>) -> Result<AccountStatus> {
+    pub(super) fn tick(&mut self, ctx: &Tick<'_>) -> Result<Report> {
         self.tick_cached(ctx, &mut Cache::default())
     }
 
-    pub(super) fn tick_cached(
-        &mut self,
-        ctx: &Tick<'_>,
-        cache: &mut Cache,
-    ) -> Result<AccountStatus> {
-        let mut c = Control::load(&self.root).unwrap_or_default();
+    pub(super) fn tick_cached(&mut self, ctx: &Tick<'_>, cache: &mut Cache) -> Result<Report> {
+        let mut c = Control::load(&self.root, ctx.provider);
         let old = c.clone();
         let mut deferred = None;
         let on = c.automation == On;
-        let reuse = on && cache.reusable(self, ctx.now);
+        let reuse = on && cache.reusable(self, ctx.provider, ctx.now);
         let mut refresh = !reuse;
         let mut held = if reuse {
             cache.held.clone()
         } else {
-            self.inventory(ctx.now, on)?
+            self.inventory(ctx.provider, ctx.now, on)?
         };
         if on {
             let mut choice = c.choose(ctx, &held, &self.slots);
             if reuse && matches!(choice, Ok(Some(_))) {
                 refresh = true;
-                held = self.inventory(ctx.now, true)?;
+                held = self.inventory(ctx.provider, ctx.now, true)?;
                 c = old.clone();
                 choice = c.choose(ctx, &held, &self.slots);
             }
@@ -500,7 +622,7 @@ impl AccountsDb<'_> {
                 Err(reason) => deferred = Some(reason),
                 Ok(None) => (),
                 Ok(Some((i, reason))) => {
-                    c.save(&self.root)?;
+                    c.save(&self.root, ctx.provider)?;
                     let slots = self.slots.clone();
                     let allowed = || c.check(ctx, &held, &slots, i, reason);
                     let attempt = switch::Attempt {
@@ -508,10 +630,16 @@ impl AccountsDb<'_> {
                         allowed: &allowed,
                     };
                     match allowed().and_then(|_| self.attempt(i, attempt, |_| ())) {
-                        Ok(()) => c = Control::load(&self.root).unwrap_or_default(),
+                        Ok(()) => c = Control::load(&self.root, ctx.provider),
+                        Err(err)
+                            if err == login::RENEWING
+                                || (ctx.provider == Provider::Codex && err == locks::BUSY) =>
+                        {
+                            deferred = Some(Wait::Busy);
+                        }
                         Err(err) => {
                             // A verified move can still be finishing cleanup. Its journal owns the decision.
-                            if self.root.join("switch.json").exists() {
+                            if self.root.join(switch::journal(ctx.provider)).exists() {
                                 return Err(err);
                             }
                             match allowed() {
@@ -531,21 +659,24 @@ impl AccountsDb<'_> {
                             }
                         }
                     }
-                    held = self.inventory(ctx.now, true)?;
+                    held = self.inventory(ctx.provider, ctx.now, true)?;
                 }
             }
             if c != old {
-                c.save(&self.root)?;
+                c.save(&self.root, ctx.provider)?;
             }
         }
         if refresh {
-            cache.refresh(self, ctx.now, on, &held);
+            cache.refresh(self, ctx.provider, ctx.now, on, &held);
         }
-        Ok(AccountStatus {
-            automation: c.automation,
+        Ok(Report {
+            state: ProviderStatus {
+                provider: ctx.provider.wire(),
+                automation: c.automation,
+                last_switch: c.last_switch,
+                deferred,
+            },
             held,
-            last_switch: c.last_switch,
-            deferred,
         })
     }
 }
@@ -574,27 +705,29 @@ impl Cache {
             && self.index == stamp(&root.join(INDEX))
     }
 
-    pub fn idle(&self, root: &Path, now: i64) -> bool {
+    pub fn idle(&self, root: &Path, provider: Provider, now: i64) -> bool {
         !self.on
             && self.fresh(root, now)
             && self.control == stamp(&root.join(STATE))
-            && !root.join("switch.json").exists()
+            && !root.join(switch::journal(provider)).exists()
             && !root.join(STAGE).exists()
     }
 
-    fn live(db: &AccountsDb<'_>) -> [Stamp; 2] {
+    fn live(db: &AccountsDb<'_>, provider: Provider) -> [Stamp; 2] {
+        let home = db.live(provider);
         [
-            stamp(&db.claude.credentials()),
-            db.claude.config.as_deref().and_then(stamp),
+            stamp(&home.credentials()),
+            home.config.as_deref().and_then(stamp),
         ]
     }
 
-    fn reusable(&self, db: &AccountsDb<'_>, now: i64) -> bool {
+    fn reusable(&self, db: &AccountsDb<'_>, provider: Provider, now: i64) -> bool {
+        let slots = db.slots.iter().filter(|s| s.provider == provider);
         self.on
             && self.fresh(&db.root, now)
-            && self.live == Self::live(db)
-            && self.held.len() == db.slots.len()
-            && self.held.iter().zip(&db.slots).all(|(h, s)| {
+            && self.live == Self::live(db, provider)
+            && self.held.len() == slots.clone().count()
+            && self.held.iter().zip(slots).all(|(h, s)| {
                 h.account == s.id
                     && h.in_use == s.checked_out
                     && (!h.usable
@@ -605,13 +738,20 @@ impl Cache {
             })
     }
 
-    fn refresh(&mut self, db: &AccountsDb<'_>, now: i64, on: bool, held: &[HeldAccount]) {
+    fn refresh(
+        &mut self,
+        db: &AccountsDb<'_>,
+        provider: Provider,
+        now: i64,
+        on: bool,
+        held: &[HeldAccount],
+    ) {
         self.at = Some(now);
         self.on = on;
         self.index = stamp(&db.root.join(INDEX));
         self.control = stamp(&db.root.join(STATE));
         if on {
-            self.live = Self::live(db);
+            self.live = Self::live(db, provider);
             self.held = held.to_vec();
         }
     }
