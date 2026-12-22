@@ -1,9 +1,12 @@
 import type {
   EventEnvelope,
   Evidence,
+  ExtraUsage,
   Fact,
   MinimalInventory,
   ObserverRole,
+  QuotaLimit,
+  QuotaReading,
   TelemetrySnapshot,
 } from "@aoc/protocol";
 import {
@@ -448,6 +451,8 @@ export const accountQuotas = pgTable(
     /** Null until a machine signed in to the account reports a figure. */
     usedPct: real("used_pct"),
     resetsAt: timestamp("resets_at", { withTimezone: true }),
+    limits: jsonb("limits").$type<QuotaLimit[]>(),
+    extraUsage: jsonb("extra_usage").$type<ExtraUsage>(),
     /** When the provider reported this figure (not when the server heard it). */
     observedAt: timestamp("observed_at", { withTimezone: true }),
     source: text("source").notNull(),
@@ -456,6 +461,32 @@ export const accountQuotas = pgTable(
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.provider, table.account, table.pool] })],
+);
+
+/** Short history by reporting role for pace, resets and collector preference. */
+export const quotaSamples = pgTable(
+  "quota_samples",
+  {
+    provider: text("provider").notNull(),
+    account: text("account").notNull(),
+    role: text("role").$type<ObserverRole>().notNull(),
+    observedAt: timestamp("observed_at", { withTimezone: true }).notNull(),
+    figure: jsonb("figure").$type<Pick<QuotaReading, "used_pct" | "resets_at" | "limits" | "extra_usage">>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.provider, table.observedAt, table.account, table.role] })],
+);
+
+export const quotaDecisions = pgTable(
+  "quota_decisions",
+  {
+    provider: text("provider").notNull(),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
+    fromAccount: text("from_account"),
+    toAccount: text("to_account").notNull(),
+    reason: text("reason").notNull(),
+    figures: jsonb("figures").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.provider, table.changedAt] })],
 );
 
 /** Health belongs to one collector login. The winning quota figure is shared. */

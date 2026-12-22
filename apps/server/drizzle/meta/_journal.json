@@ -120,6 +120,13 @@
       "when": 1797514988871,
       "tag": "0016_collector_logins",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797950432378,
+      "tag": "0017_quota_simulation",
+      "breakpoints": true
     }
   ]
 }

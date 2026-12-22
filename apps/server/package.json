@@ -10,6 +10,7 @@
     "test": "bun test",
     "typecheck": "tsc -p .",
     "dev:seed-sim": "bun run src/seed-sim.ts",
+    "quota:simulation": "bun run src/quota/report.ts",
     "db:generate": "bunx drizzle-kit generate",
     "db:migrate": "bunx drizzle-kit migrate",
     "db:push": "bunx drizzle-kit push"

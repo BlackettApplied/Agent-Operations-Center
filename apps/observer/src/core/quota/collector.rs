@@ -113,6 +113,8 @@ impl Account {
         r.signed_out = self.logged_out;
         if r.signed_out {
             r.used_pct = None;
+            r.limits = None;
+            r.extra_usage = None;
             r.observed_at = None;
             r.resets_at = None;
             r.source = "none".into();

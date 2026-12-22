@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::super::{
-    now_ms, reading, rfc3339_ms, str_at, ClaudeAccountCacheEntry, ClaudeLive, Figure, Identity,
-    PassAborted, QuotaGate, MAX_SMALL, WEEK_MINS,
+    codex_windows, now_ms, reading, str_at, ClaudeAccountCacheEntry, ClaudeLive, Figure, Identity,
+    PassAborted, QuotaGate, MAX_SMALL,
 };
 use super::{Account, Provider};
 
@@ -397,21 +397,17 @@ impl Claude {
     }
 }
 
-fn weekly(limits: &Value) -> Option<Figure> {
-    let codex = limits.pointer("/rateLimitsByLimitId/codex")?;
-    let window = ["primary", "secondary"]
-        .into_iter()
-        .filter_map(|name| codex.get(name))
-        .find(|w| w["windowDurationMins"].as_u64() == Some(WEEK_MINS))?;
-    Some(Figure {
-        used: window["usedPercent"].as_f64()?,
-        resets_at: window["resetsAt"]
-            .as_i64()
-            .and_then(|s| s.checked_mul(1000))
-            .map(rfc3339_ms),
-        at_ms: now_ms(),
-        source: "live",
-    })
+fn codex_usage(reply: &Value) -> Option<Figure> {
+    let mut fig = Figure::new(now_ms(), "live");
+    let by_id = &reply["rateLimitsByLimitId"];
+    let main = by_id.get("codex").filter(|v| v.is_object()).unwrap_or(&reply["rateLimits"]);
+    codex_windows(&mut fig, main, None);
+    for (id, limits) in by_id.as_object().into_iter().flatten() {
+        if id != "codex" {
+            codex_windows(&mut fig, limits, Some(id));
+        }
+    }
+    (!fig.limits.is_empty()).then_some(fig)
 }
 
 enum Reply {
@@ -500,7 +496,7 @@ fn codex_rpc(
                         plan: str_at(result, "/account/planType").map(str::to_owned),
                     });
                 }
-                3 => limits = Some(weekly(result)),
+                3 => limits = Some(codex_usage(result)),
                 _ => unreachable!(),
             }
         }
@@ -544,7 +540,7 @@ pub(super) fn codex(
 mod tests {
     use super::super::tests::Temp;
     use super::*;
-    use crate::core::quota::{account_key, CLAUDE_ACCOUNT_CACHE};
+    use crate::core::quota::{account_key, rfc3339_ms, CLAUDE_ACCOUNT_CACHE};
 
     #[test]
     fn codex_matches_ids_through_notifications_and_selects_by_duration() {
@@ -575,6 +571,9 @@ mod tests {
             };
             assert_eq!(r.used_pct, Some(31.0));
             assert_eq!(r.resets_at, Some(rfc3339_ms(12345000)));
+            let limits = r.limits.unwrap();
+            assert_eq!(limits.len(), 2);
+            assert_eq!(limits.iter().find(|w| w.kind == "5h").unwrap().used_pct, 99.0);
             assert_eq!(r.account, account_key("codex", "id"));
             assert_eq!(r.plan.as_deref(), Some("pro"));
             let methods: Vec<_> = String::from_utf8(requests)
@@ -592,7 +591,20 @@ mod tests {
                 ]
             );
         }
-        assert!(weekly(&json!({"rateLimitsByLimitId":{"codex":{"primary":other}}})).is_none());
+    }
+
+    #[test]
+    fn codex_keeps_partial_and_unfamiliar_windows_without_inventing_a_week() {
+        assert!(codex_usage(&json!({"rateLimitsByLimitId":null})).is_none());
+        let fig = codex_usage(&json!({"rateLimitsByLimitId":{
+            "codex":{"primary":null,"secondary":{"windowDurationMins":90,"usedPercent":9}},
+            "other":{"primary":{"windowDurationMins":10080,"usedPercent":5}},
+            "unknown":{"secondary":{"windowDurationMins":300,"usedPercent":null}}
+        }})).unwrap();
+        assert!(fig.week().is_none());
+        assert_eq!(fig.limits.len(), 2);
+        assert_eq!(fig.limits[0].kind, "90m");
+        assert_eq!(fig.limits[1].kind, "week:other");
     }
 
     #[test]

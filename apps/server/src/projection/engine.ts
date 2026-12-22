@@ -2250,8 +2250,8 @@ export async function applySnapshotInTx(
       lastStreamId: snapshot.stream_id,
       reconciledThroughSeq: snapshot.reconciled_through_seq,
       observerVersion: snapshot.heartbeat.observer_version,
-      // Collector payloads have no machine projection. Only retain heartbeat fields.
-      latestSnapshot: role === "collector" ? null : snapshot,
+      // Quotas are validated and stored separately. Collectors have no machine projection.
+      latestSnapshot: role === "collector" ? null : { ...snapshot, quotas: [] },
       updatedAt: serverNow,
     })
     .where(eq(machines.id, machineId));

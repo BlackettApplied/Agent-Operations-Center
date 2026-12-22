@@ -60,7 +60,25 @@
       "observed_at": "2026-11-27T18:07:00.000Z",
       "source": "live",
       "login_expires_at": null,
-      "signed_out": false
+      "signed_out": false,
+      "limits": [
+        {
+          "kind": "week",
+          "used_pct": 37.0,
+          "resets_at": "2026-12-02T09:00:00.000Z"
+        },
+        {
+          "kind": "week:opus",
+          "label": "Opus",
+          "used_pct": 82.0,
+          "resets_at": "2026-12-02T09:00:00.000Z"
+        }
+      ],
+      "extra_usage": {
+        "enabled": false,
+        "used_cents": 0.0,
+        "limit_cents": null
+      }
     },
     {
       "provider": "antigravity",

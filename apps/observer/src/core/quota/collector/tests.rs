@@ -154,12 +154,20 @@ fn sign_out_keeps_original_identity_and_omits_stale_figure() {
     let mut account = Account::default();
     let mut first = sample("first");
     first.used_pct = Some(45.0);
+    first.limits = Some(vec![aoc_protocol::wire::QuotaLimit {
+        kind: "week".into(), label: None, used_pct: 45.0, resets_at: None,
+    }]);
+    first.extra_usage = Some(aoc_protocol::wire::ExtraUsage {
+        enabled: true, used_cents: Some(0.0), limit_cents: None,
+    });
     account.accept(first);
     account.accept(sample("other"));
     let out = account.reading().unwrap();
     assert!(out.signed_out);
     assert_eq!(out.account, account_key("codex", "first"));
     assert_eq!(out.used_pct, None);
+    assert_eq!(out.limits, None);
+    assert_eq!(out.extra_usage, None);
 }
 
 #[test]

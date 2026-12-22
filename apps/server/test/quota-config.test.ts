@@ -12,6 +12,7 @@ import {
 } from "../src/auth/signature";
 import { db } from "../src/db";
 import { quotaEnabled } from "../src/quota/config";
+import { simulate } from "../src/quota/simulation";
 import { cleanReadings, pruneQuotas, recordQuotas, wallQuotas } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
 import { loadApp, OWNER_COOKIE } from "./helpers";
@@ -106,6 +107,7 @@ describe("AOC_QUOTA=off server read and prune gating", () => {
 
     expect(await wallQuotas()).toEqual([]);
     await pruneQuotas();
+    expect(await simulate({} as Parameters<typeof simulate>[0], "codex", new Date())).toBeNull();
 
     const resp = await app.request("/api/v1/metrics/quotas?range=24h", {
       headers: { cookie: OWNER_COOKIE },

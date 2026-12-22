@@ -12,7 +12,7 @@ use aoc_protocol::wire::{
     PermissionCorrelation, PermissionRequestedPayload, ProviderCoverage, SessionRef,
     SessionStartedPayload, SignalClearScope, SignalClearedPayload, SignalKind, SignalRaisedPayload,
     SnapshotHeartbeat, SnapshotOutbox, SnapshotSessionItem, SnapshotSessions, SubagentPayload,
-    QuotaReading, TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
+    ExtraUsage, QuotaLimit, QuotaReading, TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
     WIRE_VERSION,
 };
 use aoc_protocol::{Os, Provider, QuotaProvider};
@@ -311,6 +311,25 @@ fn build_snapshot() -> TelemetrySnapshot {
                 plan: Some("Max".to_string()),
                 used_pct: Some(37.0),
                 resets_at: Some("2026-12-02T09:00:00.000Z".to_string()),
+                limits: Some(vec![
+                    QuotaLimit {
+                        kind: "week".into(),
+                        label: None,
+                        used_pct: 37.0,
+                        resets_at: Some("2026-12-02T09:00:00.000Z".into()),
+                    },
+                    QuotaLimit {
+                        kind: "week:opus".into(),
+                        label: Some("Opus".into()),
+                        used_pct: 82.0,
+                        resets_at: Some("2026-12-02T09:00:00.000Z".into()),
+                    },
+                ]),
+                extra_usage: Some(ExtraUsage {
+                    enabled: false,
+                    used_cents: Some(0.0),
+                    limit_cents: None,
+                }),
                 observed_at: Some("2026-11-27T18:07:00.000Z".to_string()),
                 source: "live".to_string(),
             },
@@ -321,6 +340,8 @@ fn build_snapshot() -> TelemetrySnapshot {
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("gemini".to_string()),
+                limits: None,
+                extra_usage: None,
                 label: Some("dev@example.com".to_string()),
                 plan: Some("Pro".to_string()),
                 used_pct: Some(100.0),
@@ -334,6 +355,8 @@ fn build_snapshot() -> TelemetrySnapshot {
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("3p".to_string()),
+                limits: None,
+                extra_usage: None,
                 label: Some("dev@example.com".to_string()),
                 plan: Some("Pro".to_string()),
                 used_pct: Some(0.0),
