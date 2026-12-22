@@ -444,6 +444,7 @@ impl AccountsDb<'_> {
                     *s = Slot::new(j.provider, s.number, who, true);
                 }
                 s.replaces_live = None;
+                s.retry = None;
             }
         }
         self.save()?;

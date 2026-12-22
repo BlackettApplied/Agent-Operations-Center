@@ -45,13 +45,21 @@ export async function accountPlan(
     const { from, choice, ranking } = await rank(tx, provider, now);
     const live = status.held.find(h => h.provider === provider && h.in_use);
     const current_out = ranking.some(r => r.account === live?.account && !!r.out);
-    const ranked = ranking.filter(r => !r.out).map(r => ({
-      account: r.account, blocked_models: r.blockedModels, observed_at: new Date(r.observedAt).toISOString(),
-    }));
-    if (!ranked.length) continue;
-    // Keep the simulation's committed choice first while it still has room.
-    const first = ranked.findIndex(r => r.account === (from ?? choice));
-    if (first > 0) ranked.unshift(...ranked.splice(first, 1));
+    const previous = ranking.find(r => r.account === from);
+    const room = ranking.filter(r => !r.out);
+    const first = room.find(r => r.account === from) ?? room.find(r => r.account === choice);
+    if (!room.length || (!first && !current_out)) continue;
+
+    // Keep rejected returns behind every eligible fallback, and only for a machine that's out.
+    const priority = (r: typeof room[number]) => {
+      if (r === first) return 0;
+      if (previous && r.resetsAt < previous.resetsAt && !r.reset && !r.twiceLow) return 2;
+      return 1;
+    };
+    const ranked = room.filter(r => current_out || r.account === live?.account || priority(r) < 2)
+      .sort((a, b) => priority(a) - priority(b)).map(r => ({
+        account: r.account, blocked_models: r.blockedModels, observed_at: new Date(r.observedAt).toISOString(),
+      }));
     providers.push({ provider, current_out, ranked });
   }
   if (providers.length) return {
@@ -66,8 +74,9 @@ export type StoredSnapshot = TelemetrySnapshot & {
 
 export function warnings(status: AccountStatus | undefined, plan: AccountPlan | undefined, now: Date) {
   if (!status) return;
-  const missing = (plan?.providers ?? []).map(p => p.ranked[0].account)
-    .filter(id => !status.held.some(h => h.account === id && h.usable));
+  const missing = (plan?.providers ?? []).filter(p => p.provider === "claude_code" &&
+    !status.held.some(h => h.provider === p.provider && h.account === p.ranked[0].account && h.usable))
+    .map(p => p.ranked[0].account);
   const expiring = status.held.filter(h => h.login_expires_at &&
     Date.parse(h.login_expires_at) <= now.getTime() + 3 * 24 * 60 * MINUTE).map(h => h.account);
   return { missing, expiring };

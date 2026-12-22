@@ -56,3 +56,28 @@ test("only opaque status survives and repeated switch notifications produce one 
   expect(switchLine("test-machine", move)).toBe(`[accounts] ${move.at} test-mac claude_code bbbbbb -> cccccc (limit)`);
   expect(switchLine("test-machine", move, move.at)).toBeUndefined();
 });
+
+test("an exhausted decision defers to the simulation, rejected returns are a last resort", async () => {
+  const readings = samples.map((s, i) => ({
+    ...s, figure: { ...s.figure, used_pct: [92, 100, 20][i] },
+  }));
+  const machine = (account: string) => ({ ...status, held: [{ ...status.held[0], account }] });
+  const rank = async (_: unknown, p: "claude_code" | "codex") => ({
+    from: b, ...rankAccounts(p, time, readings, { account: b, since: time, switches: [] }),
+  });
+  const order = async (account: string) =>
+    (await accountPlan(db, now, "machine", true, machine(account), rank))?.providers[0].ranked.map(r => r.account);
+  expect(await order(b)).toEqual([c, a]);
+  expect(await order(c)).toEqual([c]);
+  readings.pop();
+  expect(await order(c)).toBeUndefined();
+  expect(await order(b)).toEqual([a]);
+});
+
+test("Claude automation warns only for missing Claude choices", async () => {
+  const plan = (await accountPlan(db, now, "machine", true, status, rank))!;
+  plan.providers.push({ ...plan.providers[0], provider: "codex" });
+  expect(warnings(status, plan, now)?.missing).toEqual([c]);
+  const codex = { ...status.held[0], provider: "codex" as const, account: c };
+  expect(warnings({ ...status, held: [codex] }, plan, now)?.missing).toEqual([c]);
+});

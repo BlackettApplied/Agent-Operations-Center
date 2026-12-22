@@ -89,18 +89,23 @@ does not send, print or renew them, and proxies nothing.
 **The server ranks, the machine acts.** An approved machine reporting automation on gets an
 optional `account_plan` in `SnapshotResponse`. Its version is the server receipt time in
 milliseconds and it expires after five minutes. The simulation's last choice comes first while
-it has room. Only fresh candidates appear, with each one's blocked models and observation
-time. The server says separately whether the reported live account is out. Missing readings
-get 30 minutes before an ordinary move. Paid extra usage supplies no room.
+it has room, then the simulation's current choice takes priority. A return that fails the
+go-back rule is a last resort for an exhausted machine. The plan includes fresh candidates,
+blocked models, observation times and whether the reported live account is out. The machine
+uses the server receipt time to put the plan on its own clock and discards replies for a
+previous login. It waits for 30 continuous minutes of valid plans without a reading before
+leaving an unread account. Paid extra usage supplies no room.
 
 A separate machine worker takes the first usable Claude login, considering models seen in
 local usage buckets in the past five minutes. Codex stays manual. Stale or missing plans, an
 outage, revocation or `AOC_QUOTA=off` cancel pending work, including during verification.
-The worker uses the manual lock and journal and recovers at startup. A 30-minute stay and a
-stable delay of up to five minutes per installation apply to ordinary moves. Running out skips
-both. Two automatic switches per rolling hour is a hard cap. The machine persists the times,
-highest plan version, local stops and retry state. Failed checks back off from one minute
-to 16 minutes. A refusal needs a second confirmation at least a minute later.
+The worker uses the manual lock and journal and recovers at startup. It checks the login
+inventory every three minutes, on changes and before switching. For ordinary moves the
+stable delay of up to five minutes per installation starts after the 30-minute stay. Running
+out skips both. Two automatic switches per rolling hour is a hard cap. The machine persists
+the times, highest plan version and local stops. Failed checks back off per slot from one
+minute to 16 minutes. Confirming a refusal requires a second refusal for that login between
+one and 30 minutes later. A cancelled move adds no backoff.
 
 Claude's [StopFailure](https://code.claude.com/docs/en/hooks#stopfailure) reports a category
 and optional text. Clear subscription-limit stops exclude the account until its known reset

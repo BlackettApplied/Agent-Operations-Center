@@ -73,6 +73,8 @@ struct Slot {
     checked_out: bool,
     expires: Option<String>,
     needs_sign_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<auto::Retry>,
     // Retry a parked replacement only against the login it was meant to replace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaces_live: Option<Generation>,
@@ -107,6 +109,7 @@ impl Slot {
             expires: who.expires,
             checked_out,
             needs_sign_in: false,
+            retry: None,
             replaces_live: None,
         }
     }
@@ -331,9 +334,7 @@ impl AccountsDb<'_> {
 
     fn list(&self) -> String {
         use std::fmt::Write;
-        let state = Control::load(&self.root)
-            .map(|c| c.label())
-            .unwrap_or("unavailable");
+        let state = Control::status(&self.root);
         let mut out = format!(
             "Automatic Claude switching: {state}\nSlot\tProvider\tAccount\tState\tLogin expires\n"
         );

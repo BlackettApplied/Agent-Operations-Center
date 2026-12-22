@@ -213,7 +213,7 @@ fn enqueue(db_path: &Path, record: &crate::outbox::api::InboxRecord) -> bool {
     super::spool::write(db_path, record).is_ok()
 }
 
-// A plain 429 covers throttling too. Keep only the classification in the inbox.
+// A 429 can be a throttle. Assistant prose is not evidence of a limit.
 fn stop_limit(obj: &Map<String, Value>) -> Option<crate::core::accounts::Limit> {
     use crate::core::accounts::Limit;
     if obj.get("error")?.as_str()? != "rate_limit" {
@@ -223,6 +223,9 @@ fn stop_limit(obj: &Map<String, Value>) -> Option<crate::core::accounts::Limit> 
         let Some(raw) = obj.get(field).and_then(Value::as_str) else {
             continue;
         };
+        if raw.len() > 240 || raw.contains(['\n', '\r']) {
+            return Some(Limit::Refresh);
+        }
         let s = raw.to_ascii_lowercase();
         if [
             "per minute",
@@ -236,19 +239,14 @@ fn stop_limit(obj: &Map<String, Value>) -> Option<crate::core::accounts::Limit> 
         {
             return Some(Limit::Refresh);
         }
-        if s.contains("weekly limit") || s.contains("weekly usage limit") {
-            return Some(Limit::Week);
-        }
-        if s.contains("session limit") || s.contains("5-hour limit") || s.contains("5 hour limit") {
-            return Some(Limit::Session);
-        }
-        if s.contains("usage limit reached")
-            || s.contains("usage limit exceeded")
-            || s.contains("hit your usage limit")
-            || s.contains("reached your usage limit")
-            || (s.contains("hit your limit") && s.contains("reset"))
-        {
-            return Some(Limit::Usage);
+        let banner = s.split_once(" · resets ").map_or(s.as_str(), |(text, _)| text);
+        match banner {
+            "you've hit your weekly limit" | "you've hit your weekly usage limit" => return Some(Limit::Week),
+            "you've hit your session limit" | "you've hit your 5-hour limit" => return Some(Limit::Session),
+            "5-hour limit reached" if field == "error_details" => return Some(Limit::Session),
+            "claude usage limit reached" | "you've hit your usage limit" => return Some(Limit::Usage),
+            "you've hit your limit" if banner != s => return Some(Limit::Usage),
+            _ => (),
         }
     }
     Some(Limit::Refresh)
@@ -332,7 +330,7 @@ pub fn build_inbox_record(
     } else {
         None
     };
-    let last_message = if event == "Stop" || (!is_claude && event == "StopFailure") {
+    let last_message = if matches!(event.as_str(), "Stop" | "StopFailure") {
         obj.get("last_assistant_message")
             .and_then(Value::as_str)
             .and_then(super::context::message_preview)
@@ -893,4 +891,35 @@ fn stop_failure_distinguishes_explicit_limits_from_ambiguous_throttles() {
         });
         assert_eq!(stop_limit(input.as_object().unwrap()), expected);
     }
+}
+
+#[test]
+fn throttle_does_not_turn_assistant_prose_into_a_stop() {
+    use crate::core::accounts::Limit;
+    for message in [
+        "We should test the weekly limit and session limit on a plain 429.",
+        "You've hit your weekly limit is an example banner.",
+        "You've hit your weekly limit\nThis is an example.",
+        &format!("You've hit your limit · resets {}", "x".repeat(240)),
+    ] {
+        let input = serde_json::json!({
+            "error": "rate_limit", "error_details": "429 Too Many Requests",
+            "last_assistant_message": message,
+        });
+        assert_eq!(stop_limit(input.as_object().unwrap()), Some(Limit::Refresh));
+    }
+}
+
+#[test]
+fn claude_stop_failure_keeps_the_same_message_preview_as_stop() {
+    let input = serde_json::json!({
+        "last_assistant_message": "Ran the tests.\n\n~~~\n\nCheck the last case.",
+        "error": "rate_limit", "provider_version": "test",
+    });
+    let preview = |event| {
+        let record = build_inbox_record("claude", event, input.as_object().unwrap(), 0);
+        serde_json::from_str::<Value>(&record.fields_json).unwrap()["last_message"].clone()
+    };
+    assert!(preview("Stop").is_string());
+    assert_eq!(preview("StopFailure"), preview("Stop"));
 }

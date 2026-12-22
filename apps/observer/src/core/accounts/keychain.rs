@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Home, Result};
 
+pub(super) const ERROR: &str = "Cannot access the login Keychain. Unlock it and retry.";
+
 pub(super) trait Keychain {
     fn read(&self, service: &str) -> Result<Option<Value>>;
     fn validate(&self, _service: &str, _value: &Value) -> Result<()> {
@@ -71,7 +73,6 @@ mod mac {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    const ERROR: &str = "Cannot access the login Keychain. Unlock it and retry.";
     const SECURITY: &str = "/usr/bin/security";
 
     #[derive(Default)]
@@ -160,7 +161,9 @@ mod mac {
                 .output()
                 .map_err(|_| ERROR)?;
             match result.status.code() {
-                Some(0) => decode(&result.stdout).map(Some).ok_or(ERROR),
+                Some(0) => decode(&result.stdout)
+                    .map(Some)
+                    .ok_or("Invalid Keychain credentials."),
                 Some(44) => Ok(None), // errSecItemNotFound
                 _ => Err(ERROR),
             }

@@ -175,11 +175,9 @@ pub async fn run_telemetry_loop(
             consecutive_auth_unknown = 0;
         }
         SendOutcome::TransientFailure(reason) => {
-            accounts.update(None);
             tracing::warn!(error = %reason, "initial snapshot failed; will retry on next interval");
         }
         SendOutcome::Revoked(reason) => {
-            accounts.update(None);
             if confirm_or_mark_revoked(
                 conn,
                 http,
@@ -252,7 +250,7 @@ pub async fn run_telemetry_loop(
                             consecutive_auth_unknown = 0;
                         }
                         SendOutcome::TransientFailure(reason) => {
-                            accounts.update(None);
+                            accounts.cancel();
                             consecutive_batch_failures = consecutive_batch_failures.saturating_add(1);
                             let delay = jittered_backoff(
                                 consecutive_batch_failures,
@@ -275,7 +273,7 @@ pub async fn run_telemetry_loop(
                             break;
                         }
                         SendOutcome::Revoked(reason) => {
-                            accounts.update(None);
+                            accounts.cancel();
                             if confirm_or_mark_revoked(
                                 conn,
                                 http,
@@ -326,11 +324,9 @@ pub async fn run_telemetry_loop(
                         consecutive_auth_unknown = 0;
                     }
                     SendOutcome::TransientFailure(reason) => {
-                        accounts.update(None);
                         tracing::warn!(error = %reason, "snapshot send failed");
                     }
                     SendOutcome::Revoked(reason) => {
-                        accounts.update(None);
                         if confirm_or_mark_revoked(
                             conn,
                             http,
@@ -556,14 +552,24 @@ async fn send_snapshot(
     metrics: Option<&mut MetricsCollector>,
     accounts: Option<&Worker>,
 ) -> SendOutcome {
+    let (epoch, account_status) = accounts.map(Worker::status).unwrap_or_default();
+    let reply = |response: Option<&SnapshotResponse>| {
+        if let Some(worker) = accounts {
+            worker.reply(epoch, response);
+        }
+    };
+    let failed = |err| {
+        reply(None);
+        SendOutcome::TransientFailure(err)
+    };
     let stream_id = match ensure_stream_id(conn) {
         Ok(id) => id,
-        Err(err) => return SendOutcome::TransientFailure(err),
+        Err(err) => return failed(err),
     };
     let (seq, outbox, coverage, rustdesk_id) = if metrics.is_some() {
         let stats = match outbox_stats(conn) {
             Ok(s) => s,
-            Err(err) => return SendOutcome::TransientFailure(err),
+            Err(err) => return failed(err),
         };
         (
             stats.reconciled_through_seq,
@@ -599,13 +605,13 @@ async fn send_snapshot(
         rustdesk_id,
         quotas,
         quotas_complete,
-        account_status: accounts.and_then(Worker::status),
+        account_status,
     };
 
     let body = match serde_json::to_vec(&snapshot) {
         Ok(b) => b,
         Err(err) => {
-            return SendOutcome::TransientFailure(format!("snapshot serialize failed: {err}"));
+            return failed(format!("snapshot serialize failed: {err}"));
         }
     };
 
@@ -623,7 +629,7 @@ async fn send_snapshot(
 
     let resp = match req.body(body).send().await {
         Ok(r) => r,
-        Err(err) => return SendOutcome::TransientFailure(format!("HTTP error: {err}")),
+        Err(err) => return failed(format!("HTTP error: {err}")),
     };
 
     let status = resp.status();
@@ -638,9 +644,7 @@ async fn send_snapshot(
         } else if let Some(r) = &response {
             crate::core::quota::set_enabled(r.quota_enabled.unwrap_or(true));
         }
-        if let Some(worker) = accounts {
-            worker.update(response.as_ref());
-        }
+        reply(response.as_ref());
         let _ = meta_set(conn, META_LAST_SEND_AT, &now);
         let _ = meta_set(conn, META_LAST_SNAPSHOT_AT, &now);
         let (received_at, quota_enabled) = response
@@ -671,6 +675,7 @@ async fn send_snapshot(
         return SendOutcome::Delivered;
     }
 
+    reply(None);
     classify_http_failure(status.as_u16(), &resp_text)
 }
 

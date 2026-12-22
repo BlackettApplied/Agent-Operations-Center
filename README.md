@@ -89,7 +89,9 @@ aoc accounts auto off
 
 `auto on` also sets the Claude user setting above. A manual `use` pauses automation until the next `auto on`. `list` shows the state. Codex stays manual.
 
-The observer follows the server's quota ranking, skipping unavailable logins and limits for models in use. It normally stays at least 30 minutes and staggers moves by up to five minutes. Running out skips both waits. The cap of two automatic switches per hour always applies. Without a fresh plan or with `AOC_QUOTA=off`, it stays put. Paid extra usage never counts as available quota. If every account is out, continuing to work can still incur charges.
+If `auto status` says it cannot read `auto.json`, automation is off. Manual commands and switch recovery still work. Run `aoc accounts auto off` to replace a damaged settings file before enabling automation again.
+
+The observer follows the server's quota ranking, skipping unavailable logins and limits for models in use. It normally stays at least 30 minutes, then waits up to five more minutes to stagger moves across machines. Running out skips both waits. The cap of two automatic switches per hour always applies. Without a fresh plan or with `AOC_QUOTA=off`, it stays put. Paid extra usage never counts as available quota. If every account is out, continuing to work can still incur charges.
 
 ## Account collector
 
