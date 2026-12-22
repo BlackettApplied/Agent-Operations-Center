@@ -5,7 +5,11 @@ use clap::{Parser, Subcommand};
 use aoc_observer::{adapters, core};
 
 #[derive(Debug, Parser)]
-#[command(name = "aoc", version, about = "Agent Operations Center observer CLI")]
+#[command(
+    name = "aoc",
+    version,
+    about = "Agent Operations Center observer CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

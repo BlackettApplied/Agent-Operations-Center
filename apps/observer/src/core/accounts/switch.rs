@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    files, locks::Locks, login::digest, AccountsDb, Home, Login, Provider, Result, Slot, CHANGED,
-    SIGN_IN,
+    files, locks::Locks, login::digest, AccountsDb, Home, Identity, Login, Provider, Result, Slot,
+    CHANGED, SIGN_IN,
 };
 
 const JOURNAL: &str = "switch.json";
@@ -21,14 +21,14 @@ pub(super) enum State {
     Committed,
 }
 
-#[derive(PartialEq, Serialize, Deserialize)]
-struct Generation {
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Generation {
     auth: String,
     profile: String,
 }
 
 impl Generation {
-    fn of(login: &Login) -> Self {
+    pub(super) fn of(login: &Login) -> Self {
         Self {
             auth: digest(login.auth.to_string().as_bytes()),
             profile: digest(login.profile.to_string().as_bytes()),
@@ -52,6 +52,8 @@ struct Journal {
     to: String,
     old: Generation,
     new: Generation,
+    #[serde(default)]
+    adopt: bool,
 }
 
 fn location(live: &Home) -> String {
@@ -59,6 +61,52 @@ fn location(live: &Home) -> String {
 }
 
 impl AccountsDb<'_> {
+    pub(super) fn record(
+        &mut self,
+        provider: Provider,
+        who: Identity,
+        before: &Login,
+    ) -> Result<()> {
+        let live = self.live(provider);
+        let locks = Locks::take(live)?;
+        if self.storage.load(live)? != *before {
+            return Err(CHANGED);
+        }
+        if let Some(slot) = self
+            .slots
+            .iter()
+            .find(|s| s.provider == provider && s.id == who.id)
+        {
+            let copy = self.storage.load(&self.parked(slot))?;
+            if copy.identity(provider)?.is_some_and(|w| w.id != who.id) {
+                return Err(CONFLICT);
+            }
+            // The live login is already installed. Journal the index change and cleanup.
+            let mut j = Journal {
+                state: State::Verified,
+                provider,
+                location: location(live),
+                from: None,
+                to: who.id,
+                old: Generation::of(&copy),
+                new: Generation::of(before),
+                adopt: true,
+            };
+            files::save(&self.root.join(JOURNAL), &j)?;
+            self.finish(&mut j, &locks, &|_| ())?;
+        } else {
+            let (number, _) = self.available(provider)?;
+            if self.storage.load(live)? != *before {
+                return Err(CHANGED);
+            }
+            self.displace(provider, &who.id)?;
+            self.slots.push(Slot::new(provider, number, who, true));
+            self.save()?;
+        }
+        println!("Recorded the current {} login.", provider.name());
+        Ok(())
+    }
+
     pub(super) fn switch(&mut self, target: usize) -> Result<()> {
         self.switch_with(target, |_| ())
     }
@@ -74,7 +122,8 @@ impl AccountsDb<'_> {
             .iter()
             .find(|s| s.provider == provider && s.checked_out)
             .cloned();
-        if current.as_ref().map(|c| &c.id) != outgoing.as_ref().map(|s| &s.id)
+        let replacing = slot.replaces(&before);
+        if (!replacing && current.as_ref().map(|c| &c.id) != outgoing.as_ref().map(|s| &s.id))
             || (current.is_none() && !before.profile.is_null())
         {
             return Err(UNKNOWN);
@@ -90,15 +139,14 @@ impl AccountsDb<'_> {
             println!("{} is already in use.", slot.label);
             return Ok(());
         }
-        let parked = self.parked(&slot);
-        if !self.signed_in(&slot)? {
+        if self
+            .parked_identity(&slot)?
+            .is_none_or(|w| slot.needs_login(&w))
+        {
             return Err(SIGN_IN);
         }
-        let checked = self.cli.check(provider, &parked.dir);
-        let incoming = self.storage.load(&parked)?;
-        let who = match checked.and_then(|status| incoming.verified(provider, &status)) {
-            Ok(who) if who.id == slot.id => who,
-            Ok(_) => return Err(CHANGED),
+        let (incoming, who) = match self.check_slot(&slot, None) {
+            Ok(pair) => pair,
             Err(error) => {
                 if error == super::SIGNED_OUT {
                     self.slots[target].needs_sign_in = true;
@@ -108,28 +156,55 @@ impl AccountsDb<'_> {
             }
         };
         self.slots[target].expires = who.expires.or(slot.expires.clone());
+        self.install(target, &before, &incoming, checkpoint)
+    }
+
+    pub(super) fn install(
+        &mut self,
+        target: usize,
+        before: &Login,
+        incoming: &Login,
+        checkpoint: impl Fn(State),
+    ) -> Result<()> {
+        let slot = &self.slots[target];
+        let provider = slot.provider;
+        let live = self.live(provider).clone();
+        let parked = self.parked(slot);
         if !live.dir.try_exists().map_err(|_| CHANGED)? {
             files::directory(&live.dir)?;
         }
         let locks = Locks::take(&live)?;
-        if self.storage.load(&live)? != before {
+        if self.storage.load(&live)? != *before {
             return Err(CHANGED);
         }
-        let source = outgoing.as_ref().map(|s| self.parked(s));
-        if let Some(home) = &source {
-            if self.storage.load(home)? != Login::default() {
-                return Err(CONFLICT);
-            }
-        }
+        let replacing = slot.replaces(before);
+        let from = if replacing {
+            Some(slot.id.clone())
+        } else {
+            self.slots
+                .iter()
+                .find(|s| s.provider == provider && s.checked_out)
+                .map(|s| s.id.clone())
+        };
         let mut j = Journal {
             state: State::Prepared,
             provider,
             location: location(&live),
-            from: outgoing.map(|s| s.id),
-            to: slot.id,
-            old: Generation::of(&before),
-            new: Generation::of(&incoming),
+            from,
+            to: slot.id.clone(),
+            old: Generation::of(before),
+            new: Generation::of(incoming),
+            adopt: false,
         };
+        let source = self.source(&j)?;
+        if let Some(home) = &source {
+            if replacing {
+                files::directory(&home.dir)?;
+            }
+            if self.storage.load(home)? != Login::default() {
+                return Err(CONFLICT);
+            }
+        }
         let run = (|| {
             let mut record = |state| {
                 locks.check()?;
@@ -140,18 +215,18 @@ impl AccountsDb<'_> {
             };
             record(State::Prepared)?;
             if let Some(home) = &source {
-                self.storage.put(home, &Login::default(), &before, &locks)?;
-                if self.storage.load(home)? != before {
+                self.storage.put(home, &Login::default(), before, &locks)?;
+                if self.storage.load(home)? != *before {
                     return Err(CHANGED);
                 }
             }
             record(State::OutgoingSaved)?;
-            if self.storage.load(&parked)? != incoming {
+            if self.storage.load(&parked)? != *incoming {
                 return Err(CHANGED);
             }
-            self.storage.put(&live, &before, &incoming, &locks)?;
+            self.storage.put(&live, before, incoming, &locks)?;
             record(State::Installed)?;
-            if self.storage.load(&live)? != incoming {
+            if self.storage.load(&live)? != *incoming {
                 return Err(CHANGED);
             }
             if provider == Provider::Claude {
@@ -164,7 +239,7 @@ impl AccountsDb<'_> {
             return Err(error);
         }
         self.finish(&mut j, &locks, &checkpoint)?;
-        println!("Using {}.", slot.label);
+        println!("Using {}.", self.slots[target].label);
         Ok(())
     }
 
@@ -185,6 +260,25 @@ impl AccountsDb<'_> {
             .ok_or(CONFLICT)
     }
 
+    // The new login, or a later renewal of it.
+    fn installed(&self, j: &Journal, live: &Login) -> bool {
+        let seen = Generation::of(live);
+        let id = live.identity(j.provider).ok().flatten().map(|w| w.id);
+        seen == j.new || (seen.auth != j.old.auth && id.as_ref() == Some(&j.to))
+    }
+
+    fn source(&self, j: &Journal) -> Result<Option<Home>> {
+        let Some(id) = &j.from else { return Ok(None) };
+        let slot = self.resolve(j, id)?;
+        // During same-account reauth the numbered slot holds the fresh login.
+        if *id == j.to {
+            let backup = self.root.join(format!(".previous-{}", slot.name()));
+            Ok(Some(Home::parked(backup, j.provider)))
+        } else {
+            Ok(Some(self.parked(&slot)))
+        }
+    }
+
     fn recover_locked(&mut self, locks: &Locks) -> Result<()> {
         let Some(mut j) = files::json::<Journal>(&self.root.join(JOURNAL))? else {
             return Ok(());
@@ -202,11 +296,7 @@ impl AccountsDb<'_> {
         if Generation::of(&incoming) != j.new {
             return Err(CONFLICT);
         }
-        let source = j
-            .from
-            .as_ref()
-            .map(|id| self.resolve(&j, id).map(|s| self.parked(&s)))
-            .transpose()?;
+        let source = self.source(&j)?;
         let saved = match &source {
             Some(home) => self.storage.load(home)?,
             None => Login::default(),
@@ -216,7 +306,16 @@ impl AccountsDb<'_> {
         if !j.old.partial(&saved) {
             return Err(CONFLICT);
         }
-        if seen != j.old {
+        // A provider may renew the live login around the interruption. The account then says
+        // which side it is on. (A same-account replacement cannot be told apart.)
+        let who = current.identity(j.provider).ok().flatten().map(|w| w.id);
+        let renewed =
+            seen.auth != j.old.auth && seen.auth != j.new.auth && j.from.as_ref() != Some(&j.to);
+        if renewed && who.as_ref() == Some(&j.to) && Generation::of(&saved) == j.old {
+            return self.finish(&mut j, locks, &|_| ());
+        }
+        let kept = renewed && who.is_some() && who == j.from;
+        if seen != j.old && !kept {
             if j.state == State::Prepared
                 || Generation::of(&saved) != j.old
                 || seen.auth != j.new.auth
@@ -232,12 +331,15 @@ impl AccountsDb<'_> {
             self.storage.put(live, &current, &split, locks)?;
             self.storage.put(live, &split, &saved, locks)?;
         }
-        if Generation::of(&self.storage.load(live)?) != j.old {
+        if !kept && Generation::of(&self.storage.load(live)?) != j.old {
             return Err(CONFLICT);
         }
         if let Some(home) = source {
             self.storage.put(&home, &saved, &Login::default(), locks)?;
             home.clear_temps()?;
+            if j.from.as_ref() == Some(&j.to) {
+                let _ = std::fs::remove_dir(home.dir);
+            }
         }
         live.clear_temps()?;
         files::remove(&self.root.join(JOURNAL))
@@ -248,32 +350,58 @@ impl AccountsDb<'_> {
         locks.check()?;
         let target = self.parked(&self.resolve(j, &j.to)?);
         let copy = self.storage.load(&target)?;
-        if !j.new.partial(&copy) {
+        let expected = if j.adopt { &j.old } else { &j.new };
+        if !expected.partial(&copy) {
             return Err(CONFLICT);
         }
-        if let Some(id) = &j.from {
-            let source = self.parked(&self.resolve(j, id)?);
-            if Generation::of(&self.storage.load(&source)?) != j.old {
+        let retiring = j.from.as_ref() == Some(&j.to);
+        let mut backup = None;
+        if let Some(home) = self.source(j)? {
+            let saved = self.storage.load(&home)?;
+            if retiring && j.state == State::Committed {
+                if !j.old.partial(&saved) {
+                    return Err(CONFLICT);
+                }
+            } else if Generation::of(&saved) != j.old {
                 return Err(CONFLICT);
             }
+            if retiring {
+                backup = Some((home, saved));
+            }
         }
-        if Generation::of(&self.storage.load(self.live(j.provider))?) != j.new {
+        let live = self.storage.load(self.live(j.provider))?;
+        if !self.installed(j, &live) {
             return Err(CONFLICT);
+        }
+        if j.adopt {
+            self.displace(j.provider, &j.to)?;
         }
         for s in self.slots.iter_mut().filter(|s| s.provider == j.provider) {
             s.checked_out = s.id == j.to;
+            if s.checked_out {
+                if j.adopt {
+                    let who = live.identity(j.provider)?.ok_or(CONFLICT)?;
+                    *s = Slot::new(j.provider, s.number, who, true);
+                }
+                s.replaces_live = None;
+            }
         }
         self.save()?;
         j.state = State::Committed;
         files::save(&self.root.join(JOURNAL), j)?;
         checkpoint(j.state);
-        if Generation::of(&self.storage.load(self.live(j.provider))?) != j.new {
+        if !self.installed(j, &self.storage.load(self.live(j.provider))?) {
             return Err(CONFLICT);
         }
         self.storage.put(&target, &copy, &Login::default(), locks)?;
         target.clear_temps()?;
+        if let Some((home, saved)) = backup {
+            self.storage.put(&home, &saved, &Login::default(), locks)?;
+            home.clear_temps()?;
+            let _ = std::fs::remove_dir(home.dir);
+        }
         files::remove(&self.root.join(JOURNAL))?;
-        if j.provider == Provider::Codex {
+        if j.provider == Provider::Codex && !j.adopt {
             println!("Open VS Code windows keep the old account until reloaded.");
         }
         Ok(())

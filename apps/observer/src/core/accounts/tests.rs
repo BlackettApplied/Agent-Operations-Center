@@ -73,6 +73,7 @@ struct Fake {
     keys: Keys,
     next: Cell<&'static str>,
     fail: Cell<bool>,
+    errors: RefCell<HashMap<PathBuf, &'static str>>,
 }
 
 impl cli::Cli for Fake {
@@ -81,10 +82,21 @@ impl cli::Cli for Fake {
         login(&Home::parked(dir.into(), provider), self.next.get());
         Ok(())
     }
-    fn check(&self, _: Provider, dir: &Path) -> Result<Value> {
+    fn check(&self, provider: Provider, dir: &Path, live: Option<&Home>) -> Result<Value> {
         assert_eq!(dir.parent().unwrap(), self.tmp.0.join("logins"));
         if self.fail.get() {
             return Err(SIGNED_OUT);
+        }
+        let path = live.map_or(dir, |h| h.dir.as_path());
+        if let Some(error) = self.errors.borrow().get(path) {
+            return Err(error);
+        }
+        if provider == Provider::Codex {
+            let auth = files::json::<Value>(&path.join("auth.json"))?.ok_or(SIGNED_OUT)?;
+            return Ok(Value::String(quota::account_key(
+                "codex",
+                auth["tokens"]["account_id"].as_str().unwrap(),
+            )));
         }
         Ok(json!({"loggedIn":true,"loginExpiresAt":"2099-01-01T00:00:00Z"}))
     }
@@ -100,6 +112,7 @@ impl Fake {
             keys: Keys::default(),
             next: Cell::new("beta"),
             fail: Cell::new(false),
+            errors: RefCell::default(),
         }
     }
 
@@ -137,7 +150,7 @@ fn assert_pair(db: &AccountsDb<'_>, active: usize) {
     assert_eq!(db.slots.len(), 2);
     for (i, slot) in db.slots.iter().enumerate() {
         assert_eq!(slot.checked_out, i == active);
-        assert!(db.signed_in(slot).unwrap());
+        assert!(!slot.needs_sign_in);
         let stored = db.storage.load(&db.parked(slot)).unwrap();
         assert_eq!(stored == Login::default(), i == active);
         let owned = if i == active {
@@ -145,6 +158,7 @@ fn assert_pair(db: &AccountsDb<'_>, active: usize) {
         } else {
             stored
         };
+        assert_eq!(owned.identity(slot.provider).unwrap().unwrap().id, slot.id);
         let id = ["alpha", "beta"][i];
         assert!(owned.auth.to_string().contains(&format!("rotate-{id}")));
     }
@@ -153,18 +167,9 @@ fn assert_pair(db: &AccountsDb<'_>, active: usize) {
 }
 
 fn age(path: &Path, secs: u64) {
-    #[cfg(unix)]
-    let file = fs::File::open(path).unwrap();
-    #[cfg(windows)]
-    let file = {
-        use std::os::windows::fs::OpenOptionsExt;
-        fs::File::options()
-            .access_mode(0x180)
-            .custom_flags(0x02000000)
-            .open(path)
-            .unwrap()
-    };
-    file.set_modified(SystemTime::now() - Duration::from_secs(secs))
+    locks::open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(secs))
         .unwrap();
 }
 
@@ -251,30 +256,34 @@ fn unknown_manual_change_or_refresh_never_gets_overwritten() {
         assert!(db.switch(1).is_err());
         assert!(!db.root.join("switch.json").exists());
         for moment in [OutgoingSaved, Installed, Verified, Committed] {
+            // A renewal is kept, and the switch settles on the account it belongs to.
+            let fake = Fake::new();
+            let mut db = fake.pair(provider);
+            let path = db.live(provider).credentials();
+            let _ = db.switch_with(1, |state| {
+                if state == moment {
+                    let text = fs::read_to_string(&path).unwrap();
+                    fs::write(&path, text.replace("private-", "renewed-")).unwrap();
+                }
+            });
+            let mut db = fake.db();
+            db.open().unwrap();
+            assert_pair(&db, usize::from(moment != OutgoingSaved));
+            assert!(fs::read_to_string(&path).unwrap().contains("renewed-"));
+
+            // Any other account stops it.
             let fake = Fake::new();
             let mut db = fake.pair(provider);
             let live = db.live(provider).clone();
-            let path = live.credentials();
-            assert!(db
-                .switch_with(1, |state| {
-                    if state == moment {
-                        let mut value = files::json::<Value>(&path).unwrap().unwrap();
-                        if provider == Provider::Claude {
-                            value["claudeAiOauth"]["refreshToken"] = "new generation".into();
-                        } else {
-                            value["tokens"]["refresh_token"] = "new generation".into();
-                        }
-                        files::save(&path, &value).unwrap();
-                    }
-                })
-                .is_err());
-            let renewed = fs::read(&path).unwrap();
+            let changed = db.switch_with(1, |state| {
+                if state == moment {
+                    login(&live, "other");
+                }
+            });
+            assert!(changed.is_err());
+            let manual = fs::read(live.credentials()).unwrap();
             assert!(fake.db().open().is_err());
-            assert!(fs::read(&path).unwrap() == renewed);
-            login(&live, "other");
-            let manual = fs::read(&path).unwrap();
-            assert!(fake.db().open().is_err());
-            assert!(fs::read(&path).unwrap() == manual);
+            assert!(fs::read(live.credentials()).unwrap() == manual);
         }
     }
 }
@@ -292,7 +301,7 @@ fn add_checks_held_login_discards_duplicates_and_replaces_signed_out_slots() {
             assert!(!db.root.join(format!("{}-3", provider.name())).exists());
         }
         fs::remove_file(original.credentials()).unwrap();
-        assert!(!db.signed_in(&db.slots[1]).unwrap());
+        assert!(db.list().contains("needs sign-in"));
         db.add(provider, provider == Provider::Codex, |_| unreachable!())
             .unwrap();
         assert!(!original.dir.exists());
@@ -474,6 +483,32 @@ fn sharing_error_on_second_write_rolls_back_and_kill_there_recovers() {
 }
 
 #[test]
+fn renewal_of_the_live_login_after_an_interruption_does_not_block_recovery() {
+    for provider in [Provider::Claude, Provider::Codex] {
+        for stop in [Prepared, OutgoingSaved, Installed, Verified, Committed] {
+            let fake = Fake::new();
+            let mut db = fake.pair(provider);
+            let killed = catch_unwind(AssertUnwindSafe(|| {
+                db.switch_with(1, |state| assert!(state != stop, "kill"))
+            }));
+            assert!(killed.is_err());
+            let path = db.live(provider).credentials();
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, text.replace("private-", "renewed-")).unwrap();
+            let live = fs::read(&path).unwrap();
+
+            let mut db = fake.db();
+            db.open().unwrap();
+            assert_pair(&db, usize::from(!matches!(stop, Prepared | OutgoingSaved)));
+            assert!(fs::read(&path).unwrap() == live);
+            let parked = db.slots.iter().position(|s| !s.checked_out).unwrap();
+            db.switch(parked).unwrap();
+            assert_pair(&db, parked);
+        }
+    }
+}
+
+#[test]
 fn codex_refuses_api_keys_keyring_and_unrecognized_modes() {
     let fake = Fake::new();
     let mut db = fake.pair(Provider::Codex);
@@ -506,25 +541,49 @@ fn script(path: &Path, body: &str) {
 fn fake_cli_checks_parked_home_and_hides_failures() {
     let tmp = Temp::new();
     let program = tmp.0.join("fake");
-    let lock = homes::try_account(&tmp.0, "test").unwrap().unwrap();
-    let cli = cli::Native {
-        home: &tmp.0,
-        lock: &lock,
-    };
+    let cli = cli::Native { home: &tmp.0 };
     script(
         &program,
         r#"
-        test "$CLAUDE_CONFIG_DIR" = "$HOME" || exit 2
+        test "$CLAUDE_CONFIG_DIR" != "$HOME" || exit 2
+        test -n "$CLAUDE_CONFIG_DIR" && test "$CLAUDE_CONFIG_DIR" -ef . || exit 2
         case "$*" in
           *"-p /usage") touch checked ;;
           *"auth status --json") test -f checked || exit 2; echo '{"loggedIn":true}' ;;
           *) exit 2 ;;
         esac"#,
     );
-    let response = cli.verify(&program, Provider::Claude, &tmp.0).unwrap();
+    let response = cli
+        .verify(&program, Provider::Claude, &tmp.0, None)
+        .unwrap();
     assert_eq!(response["loggedIn"], true);
+    script(
+        &program,
+        r#"case "$*" in
+        *"-p /usage") echo "401 authentication_error" >&2; exit 1 ;;
+        *) echo '{"loggedIn":true}' ;;
+    esac"#,
+    );
+    assert_eq!(
+        cli.verify(&program, Provider::Claude, &tmp.0, None),
+        Err(SIGNED_OUT)
+    );
+    script(
+        &program,
+        r#"case "$*" in
+        *"-p /usage") exit 1 ;;
+        *) echo '{"loggedIn":false}'; exit 1 ;;
+    esac"#,
+    );
+    assert_eq!(
+        cli.verify(&program, Provider::Claude, &tmp.0, None),
+        Err(SIGNED_OUT)
+    );
     script(&program, "echo 'do not print this' >&2; exit 1");
-    assert_eq!(cli.verify(&program, Provider::Claude, &tmp.0), Err(SIGN_IN));
+    assert_eq!(
+        cli.verify(&program, Provider::Claude, &tmp.0, None),
+        Err(TRY_LATER)
+    );
 }
 
 #[test]
@@ -580,13 +639,13 @@ fn first_checkout_from_an_empty_home_and_reauth_after_logout() {
             assert_eq!(db.slots.len(), 1);
             assert!(!db.slots[0].checked_out);
             db.switch(0).unwrap();
-            assert!(db.signed_in(&db.slots[0]).unwrap());
+            assert!(db.list().contains("in use"));
             let live = db.live(p);
             fs::remove_file(live.credentials()).unwrap();
             if let Some(path) = &live.config {
                 fs::remove_file(path).unwrap();
             }
-            assert!(!db.signed_in(&db.slots[0]).unwrap());
+            assert!(db.list().contains("needs sign-in"));
         }
     }
 }
@@ -598,8 +657,8 @@ fn sharing_retry_rechecks_codex_immediately_before_replace() {
     db.storage.rename = |src, dst| {
         if dst.ends_with(".codex/auth.json") {
             let mut data = files::json::<Value>(dst).unwrap().unwrap();
-            assert!(data["tokens"]["refresh_token"] != "renewed");
-            data["tokens"]["refresh_token"] = "renewed".into();
+            assert!(data["tokens"]["refresh_token"] != "renewed rotate-alpha");
+            data["tokens"]["refresh_token"] = "renewed rotate-alpha".into();
             files::save(dst, &data).unwrap();
             return Err(io::Error::from_raw_os_error(32));
         }
@@ -607,9 +666,9 @@ fn sharing_retry_rechecks_codex_immediately_before_replace() {
     };
     assert!(db.switch(1).is_err());
     let current = db.storage.load(&db.codex).unwrap();
-    assert!(current.auth["tokens"]["refresh_token"] == "renewed");
+    assert!(current.auth["tokens"]["refresh_token"] == "renewed rotate-alpha");
     assert!(!files::temporary(&db.codex.credentials()).exists());
-    assert!(db.root.join("switch.json").exists());
+    assert_pair(&db, 0);
 }
 
 #[test]
@@ -677,11 +736,7 @@ fn refuses_to_switch_if_parked_identity_changed_or_settings_are_invalid() {
 fn sign_in_commands_only_target_the_private_home() {
     let fake = Fake::new();
     let db = fake.db();
-    let cli = cli::Native {
-        home: &fake.tmp.0,
-        #[cfg(unix)]
-        lock: &homes::try_account(&fake.tmp.0, "test").unwrap().unwrap(),
-    };
+    let cli = cli::Native { home: &fake.tmp.0 };
     for (p, device, var, args) in [
         (
             Provider::Claude,
@@ -707,11 +762,450 @@ fn sign_in_commands_only_target_the_private_home() {
             .collect::<Vec<_>>();
         assert!(actual.ends_with(args));
         assert_eq!(command.get_current_dir(), Some(stage.dir.as_path()));
-        for name in ["HOME", var] {
-            assert!(command
-                .get_envs()
-                .any(|(k, v)| k == name && v == Some(stage.dir.as_os_str())));
-        }
+        assert!(command
+            .get_envs()
+            .any(|(k, v)| k == var && v == Some(stage.dir.as_os_str())));
+        assert!(!command
+            .get_envs()
+            .any(|(k, _)| k == "HOME" || k == "USERPROFILE"));
         assert_ne!(stage.dir, db.live(p).dir);
     }
+}
+
+#[test]
+fn keeps_desktop_environment_but_strips_provider_overrides() {
+    for name in [
+        "ANTHROPIC_BASE_URL",
+        "CLAUDECODE",
+        "CLAUDE_CONFIG_DIR",
+        "OPENAI_API_KEY",
+        "CODEX_HOME",
+        "CODEX_OTHER",
+        "AZURE_OPENAI_ENDPOINT",
+        "CHATGPT_BASE_URL",
+        "NODE_OPTIONS",
+    ] {
+        assert!(cli::overrides_login(name));
+    }
+    assert_eq!(cli::overrides_login("cOdEx_HoMe"), cfg!(windows));
+    for name in [
+        "HOME",
+        "USERPROFILE",
+        "PATH",
+        "BROWSER",
+        "XDG_RUNTIME_DIR",
+        "LOCALAPPDATA",
+    ] {
+        assert!(!cli::overrides_login(name));
+    }
+}
+
+#[test]
+fn future_lock_time_is_fresh_and_stale_owned_locks_are_released() {
+    let fake = Fake::new();
+    let db = fake.pair(Provider::Claude);
+    let guard = locks::Locks::take(&db.claude).unwrap();
+    let path = fake.tmp.0.join(".claude.json.lock");
+    locks::open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(2))
+        .unwrap();
+    guard.check().unwrap();
+    age(&path, 12);
+    assert!(guard.check().is_err());
+    drop(guard);
+    assert!(!path.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn ntfs_replacement_with_identical_creation_time_is_not_ours() {
+    use std::os::windows::fs::FileTimesExt;
+    let tmp = Temp::new();
+    let original = locks::open(&tmp.0).unwrap();
+    let other = tmp.0.join("replacement");
+    fs::create_dir(&other).unwrap();
+    let stamp = original.metadata().unwrap().created().unwrap();
+    locks::open(&other)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_created(stamp))
+        .unwrap();
+    assert_eq!(fs::metadata(&other).unwrap().created().unwrap(), stamp);
+    assert!(!locks::same(&original, &other));
+}
+
+#[test]
+fn codex_needs_matching_online_identity_and_a_successful_limits_reply() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    let parked = db.parked(&db.slots[1]);
+    let login = db.storage.load(&parked).unwrap();
+    let rpc = |id: &str, response: Value| {
+        let replies = [
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"account":{"email":"beta@example.test"},
+                "workspaceRouting":{"chatgptAccountId":id}}}),
+            response,
+        ]
+        .map(|v| v.to_string())
+        .join("\n");
+        let mut requests = Vec::new();
+        let reply = cli::codex(&mut requests, replies.as_bytes());
+        let requests = String::from_utf8(requests).unwrap();
+        assert!(
+            requests.contains("\"account/read\"")
+                && requests.contains("\"account/rateLimits/read\"")
+        );
+        reply
+    };
+    let ok = json!({"id":3,"result":{"rateLimits":{"primary":{"usedPercent":37,"windowDurationMins":300}}}});
+    assert!(login
+        .verified(Provider::Codex, &rpc("beta", ok.clone()).unwrap())
+        .is_ok());
+    assert!(matches!(
+        login.verified(Provider::Codex, &rpc("alpha", ok).unwrap()),
+        Err(CHANGED)
+    ));
+    for (code, err) in [(429, TRY_LATER), (503, TRY_LATER), (401, SIGNED_OUT)] {
+        let failure = rpc("beta", json!({"id":3,"error":{"code":code}})).unwrap_err();
+        assert_eq!(failure, err);
+        fake.errors.borrow_mut().insert(parked.dir.clone(), failure);
+        assert_eq!(db.switch(1), Err(err));
+        assert_eq!(db.slots[1].needs_sign_in, code == 401);
+        assert!(db.slots[0].checked_out);
+        assert!(db.storage.load(&parked).unwrap() == login);
+    }
+}
+
+#[test]
+fn expired_refused_or_marked_duplicates_are_replaced_including_live() {
+    for p in [Provider::Claude, Provider::Codex] {
+        for i in [0, 1] {
+            for reason in ["expired", "refused", "marked"] {
+                let fake = Fake::new();
+                let mut db = fake.pair(p);
+                let original = db.parked(&db.slots[i]);
+                let held = if i == 0 { db.live(p) } else { &original };
+                let path = held.credentials();
+                let mut value = files::json::<Value>(&path).unwrap().unwrap();
+                value["retired"] = json!(true);
+                if p == Provider::Claude {
+                    value["claudeAiOauth"]["old"] = json!(true);
+                }
+                files::save(&path, &value).unwrap();
+                match reason {
+                    "expired" => db.slots[i].expires = Some("2001-01-01T00:00:00Z".into()),
+                    "refused" => {
+                        fake.errors
+                            .borrow_mut()
+                            .insert(held.dir.clone(), SIGNED_OUT);
+                    }
+                    _ => db.slots[i].needs_sign_in = true,
+                }
+                db.save().unwrap();
+                fake.next.set(["alpha", "beta"][i]);
+                db.add(p, false, |_| unreachable!()).unwrap();
+                db.open().unwrap();
+                assert_pair(&db, 0);
+                let now = if i == 0 {
+                    db.live(p).clone()
+                } else {
+                    db.parked(&db.slots[i])
+                };
+                let auth = db.storage.load(&now).unwrap().auth;
+                assert!(auth.get("old").is_none() && auth.get("retired").is_none());
+                assert_ne!(original.dir, db.parked(&db.slots[i]).dir);
+            }
+        }
+    }
+}
+
+#[test]
+fn transient_duplicate_check_preserves_held_login_and_explains_the_decision() {
+    for p in [Provider::Claude, Provider::Codex] {
+        let fake = Fake::new();
+        let mut db = fake.pair(p);
+        let held = db.parked(&db.slots[1]);
+        fake.errors.borrow_mut().insert(held.dir.clone(), TRY_LATER);
+        let err = db.add(p, false, |_| unreachable!()).unwrap_err();
+        assert!(err.contains("Kept") && err.contains("later"));
+        assert_pair(&db, 0);
+        assert!(held.dir.exists());
+        db.slots[1].needs_sign_in = true;
+        db.add(p, false, |_| unreachable!()).unwrap();
+        assert!(!held.dir.exists());
+        assert_pair(&db, 0);
+    }
+}
+
+#[test]
+fn live_reauth_rollback_keeps_the_fresh_sign_in_for_retry() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    let live = db.codex.credentials();
+    let mut value = files::json::<Value>(&live).unwrap().unwrap();
+    value["old"] = true.into();
+    files::save(&live, &value).unwrap();
+    db.slots[0].needs_sign_in = true;
+    db.save().unwrap();
+    fake.next.set("alpha");
+    db.storage.rename = |src, dst| {
+        if dst.ends_with(".codex/auth.json") {
+            panic!("kill during live replacement");
+        } else {
+            files::rename(src, dst)
+        }
+    };
+    assert!(catch_unwind(AssertUnwindSafe(|| db.add(
+        Provider::Codex,
+        false,
+        |_| unreachable!()
+    )))
+    .is_err());
+    assert!(db.root.join("switch.json").is_file());
+    let mut db = fake.db();
+    db.open().unwrap();
+    assert!(db.storage.load(&db.codex).unwrap().auth["old"] == true);
+    assert!(db.list().contains("replacement parked"));
+    assert!(!db.list().contains("changed by hand"));
+    assert!(db.parked_identity(&db.slots[0]).unwrap().is_some());
+    db.switch(0).unwrap();
+    assert!(db
+        .storage
+        .load(&db.codex)
+        .unwrap()
+        .auth
+        .get("old")
+        .is_none());
+    assert_pair(&db, 0);
+}
+
+#[test]
+fn hand_changed_live_login_can_be_recorded_without_signing_in() {
+    for p in [Provider::Claude, Provider::Codex] {
+        for saved in [false, true] {
+            let fake = Fake::new();
+            let mut db = fake.pair(p);
+            if saved {
+                login(&db.parked(&db.slots[0]), "alpha");
+            }
+            login(db.live(p), "beta");
+            let listing = db.list();
+            assert!(listing.contains("changed by hand") && listing.contains("in use"));
+            assert!(db.slots.iter().all(|s| listing.contains(&s.name())));
+            let before = db.storage.load(db.live(p)).unwrap();
+            fake.fail.set(true);
+            db.add(p, false, |_| Ok(true)).unwrap();
+            db.open().unwrap();
+            assert!(db.storage.load(db.live(p)).unwrap() == before);
+            assert!(db.slots[1].checked_out && !db.slots[0].checked_out);
+            assert_eq!(db.slots[0].needs_sign_in, !saved);
+            assert!(db.storage.load(&db.parked(&db.slots[1])).unwrap() == Login::default());
+            assert!(!db.list().contains("changed by hand"));
+        }
+    }
+}
+
+#[test]
+fn adoption_cleanup_survives_a_kill_and_declining_adoption_can_restore_displaced_slot() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    login(&db.claude, "beta");
+    fake.next.set("alpha");
+    db.add(Provider::Claude, false, |_| Ok(false)).unwrap();
+    assert!(db.parked_identity(&db.slots[0]).unwrap().is_some());
+    db.storage.rename = |src, dst| {
+        if dst.ends_with("claude-2/.claude.json") {
+            panic!("kill during cleanup");
+        }
+        files::rename(src, dst)
+    };
+    assert!(catch_unwind(AssertUnwindSafe(|| db.add(
+        Provider::Claude,
+        false,
+        |_| Ok(true)
+    )))
+    .is_err());
+    let mut db = fake.db();
+    db.open().unwrap();
+    assert_pair(&db, 1);
+}
+
+#[test]
+fn claude_refresh_deadline_is_in_milliseconds_and_status_takes_priority() {
+    let fake = Fake::new();
+    let db = fake.pair(Provider::Claude);
+    let mut login = db.storage.load(&db.claude).unwrap();
+    login.auth["refreshTokenExpiresAt"] = json!(4102444800000_i64);
+    let who = login
+        .verified(Provider::Claude, &json!({"loggedIn":true}))
+        .unwrap();
+    assert_eq!(who.expires.as_deref(), Some("2100-01-01T00:00:00.000Z"));
+    login.auth["refreshTokenExpiresAt"] = json!(1000);
+    assert!(matches!(
+        login.verified(Provider::Claude, &json!({"loggedIn":true})),
+        Err(SIGNED_OUT)
+    ));
+    assert!(login
+        .verified(
+            Provider::Claude,
+            &json!({"loggedIn":true,"loginExpiresAt":"2100-01-01T00:00:00Z"})
+        )
+        .is_ok());
+}
+
+#[test]
+fn keychain_hex_and_plain_utf8_have_the_same_contents() {
+    let raw = "{\n\"mcpOAuth\":{\"label\":\"café\"}\n}";
+    let hex = raw
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let value = keychain::decode(raw.as_bytes()).unwrap();
+    assert_eq!(
+        keychain::decode(format!(" {hex}\n").as_bytes()),
+        Some(value)
+    );
+    for malformed in ["f", "zz", "ffaa", "7b7"] {
+        assert!(keychain::decode(malformed.as_bytes()).is_none());
+    }
+}
+
+#[test]
+fn lexical_paths_use_the_same_keychain_name_and_recovery_location() {
+    let fake = Fake::new();
+    let tmp = &fake.tmp;
+    let dir = tmp.0.join("custom");
+    let other = tmp.0.join("missing/.././custom/");
+    let custom = Home::parked(resolve(other).unwrap(), Provider::Claude);
+    let expected = Home::parked(dir.clone(), Provider::Claude);
+    assert_eq!(custom.dir.as_os_str(), dir.as_os_str());
+    assert_eq!(keychain::service(&custom), keychain::service(&expected));
+    assert_eq!(
+        resolve(PathBuf::from("./missing/../home/..")).unwrap(),
+        std::env::current_dir().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        let alias = tmp.0.join("alias");
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        assert_eq!(resolve(alias.clone()).unwrap(), alias);
+    }
+
+    let mut db = fake.pair(Provider::Codex);
+    assert!(catch_unwind(AssertUnwindSafe(|| db.switch_with(1, |state| {
+        if state == Installed {
+            panic!("interrupt");
+        }
+    })))
+    .is_err());
+    let mut db = fake.db();
+    db.codex.dir = resolve(tmp.0.join("missing/../.codex/")).unwrap();
+    db.root = resolve(tmp.0.join("./other/../logins/")).unwrap();
+    db.open().unwrap();
+    assert_pair(&db, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn helper_cannot_inherit_accounts_lock() {
+    let tmp = Temp::new();
+    let lock = homes::try_account(&tmp.0, "aoc-accounts").unwrap().unwrap();
+    let program = tmp.0.join("fake");
+    script(&program, "sleep 1 </dev/null >/dev/null 2>&1 &");
+    let cli = cli::Native { home: &tmp.0 };
+    let mut sign_in = cli
+        .login_command(&program, Provider::Claude, &tmp.0, false)
+        .unwrap();
+    assert!(sign_in.status().unwrap().success());
+    drop(lock);
+    assert!(homes::try_account(&tmp.0, "aoc-accounts")
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn timeout_stops_the_check_and_its_helper() {
+    use std::process::Command;
+    const KEY: &str = "AOC_FAKE_CHECK_CHILD";
+    let child = |mode| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args([
+            "--exact",
+            "core::accounts::tests::timeout_stops_the_check_and_its_helper",
+        ])
+        .env(KEY, mode);
+        c
+    };
+    match std::env::var(KEY).as_deref() {
+        Ok("parent") => {
+            let _ = child("helper").status();
+            return;
+        }
+        Ok("helper") => {
+            fs::write("started", []).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            fs::write("survived", []).unwrap();
+            return;
+        }
+        _ => (),
+    }
+    let tmp = Temp::new();
+    let mut cmd = child("parent");
+    cmd.current_dir(&tmp.0);
+    assert_eq!(
+        cli::run_check(cmd, cli::Check::Usage, Duration::from_millis(1300)),
+        Err(TRY_LATER)
+    );
+    assert!(tmp.0.join("started").exists());
+    std::thread::sleep(Duration::from_millis(2150));
+    assert!(!tmp.0.join("survived").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_codex_app_server_checks_the_parked_account() {
+    let tmp = Temp::new();
+    let program = tmp.0.join("fake");
+    script(
+        &program,
+        r#"
+        test "$CODEX_HOME" != "$HOME" && test "$CODEX_HOME" -ef . || exit 2
+        case "$*" in *app-server) ;; *) exit 2 ;; esac
+        read -r init
+        echo '{"id":1,"result":{}}'
+        read -r ready
+        read -r account
+        read -r limits
+        case "$limits" in *account/rateLimits/read*) ;; *) exit 2 ;; esac
+        echo '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":1,"windowDurationMins":300}}}}'
+        echo '{"id":2,"result":{"account":{},"workspaceRouting":{"chatgptAccountId":"beta"}}}'
+        cat >/dev/null
+    "#,
+    );
+    let cli = cli::Native { home: &tmp.0 };
+    let answer = cli.verify(&program, Provider::Codex, &tmp.0, None).unwrap();
+    assert_eq!(answer, quota::account_key("codex", "beta"));
+}
+
+#[test]
+fn transient_new_check_only_keeps_a_needed_replacement_and_requires_online_retry() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Codex);
+    fake.next.set("alpha");
+    fake.errors
+        .borrow_mut()
+        .insert(db.root.join("codex-3"), TRY_LATER);
+    db.add(Provider::Codex, false, |_| unreachable!()).unwrap();
+    assert_pair(&db, 0);
+    db.slots[0].needs_sign_in = true;
+    db.add(Provider::Codex, false, |_| unreachable!()).unwrap();
+    db.open().unwrap();
+    assert!(db.list().contains("replacement parked"));
+    assert_eq!(db.switch(0), Err(TRY_LATER));
+    assert!(!db.slots[0].checked_out);
+    fake.errors.borrow_mut().clear();
+    db.switch(0).unwrap();
+    assert_pair(&db, 0);
 }

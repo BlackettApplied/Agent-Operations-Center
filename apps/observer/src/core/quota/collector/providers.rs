@@ -410,14 +410,14 @@ fn codex_usage(reply: &Value) -> Option<Figure> {
     (!fig.limits.is_empty()).then_some(fig)
 }
 
-enum Reply {
+pub(in crate::core) enum Reply {
     Reading(QuotaReading),
     SignedOut,
     Limited,
 }
 
 /// Ignore asynchronous notifications. A response is identified only by its request id.
-fn codex_rpc(
+pub(in crate::core) fn codex_rpc(
     mut input: impl Write,
     output: impl Read,
     mut enabled: impl FnMut() -> bool,

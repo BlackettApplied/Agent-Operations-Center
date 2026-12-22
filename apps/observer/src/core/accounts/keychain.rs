@@ -47,6 +47,24 @@ pub(super) fn command(user: &str, service: &str, value: &Value, path: &str) -> R
     Ok(line)
 }
 
+// security -w renders binary (including non-ASCII) values as plain hex.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn decode(bytes: &[u8]) -> Option<Value> {
+    let bytes = bytes.trim_ascii();
+    if let Ok(value) = serde_json::from_slice(bytes) {
+        return Some(value);
+    }
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let raw = pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    serde_json::from_slice(&raw).ok()
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
@@ -111,9 +129,7 @@ mod mac {
                 .output()
                 .map_err(|_| ERROR)?;
             match result.status.code() {
-                Some(0) => serde_json::from_slice(&result.stdout)
-                    .map(Some)
-                    .map_err(|_| ERROR),
+                Some(0) => decode(&result.stdout).map(Some).ok_or(ERROR),
                 Some(44) => Ok(None), // errSecItemNotFound
                 _ => Err(ERROR),
             }

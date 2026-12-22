@@ -1,23 +1,21 @@
 use std::env;
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{providers, Provider, Result, SIGN_IN};
+use super::{providers, Home, Provider, Result, SIGNED_OUT, TRY_LATER};
 
 pub(super) trait Cli {
     fn login(&self, provider: Provider, dir: &Path, device: bool) -> Result<()>;
-    fn check(&self, provider: Provider, dir: &Path) -> Result<Value>;
+    fn check(&self, provider: Provider, dir: &Path, live: Option<&Home>) -> Result<Value>;
 }
 
 pub(super) struct Native<'a> {
     pub home: &'a Path,
-    #[cfg(unix)]
-    pub lock: &'a fs::File,
 }
 
 fn executable(path: &Path) -> bool {
@@ -112,59 +110,71 @@ fn find(home: &Path, provider: Provider) -> Result<PathBuf> {
     bundled(home, provider).ok_or("Install the provider CLI or its VS Code extension first.")
 }
 
-impl Native<'_> {
-    fn isolated(&self, program: &Path, provider: Provider, dir: &Path) -> Result<Command> {
-        provider
-            .configure(dir)
-            .map_err(|_| "Cannot prepare the private sign-in folder.")?;
-        let mut cmd = provider.with_env(Command::new(program), dir);
-        cmd.current_dir(dir);
-        #[cfg(windows)]
-        {
-            cmd.env("USERPROFILE", dir);
-            for key in ["SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
-                if let Some(value) = env::var_os(key) {
-                    cmd.env(key, value);
-                }
-            }
+pub(super) fn overrides_login(name: &str) -> bool {
+    #[cfg(windows)]
+    let upper = name.to_ascii_uppercase();
+    #[cfg(windows)]
+    let name = upper.as_str();
+    [
+        "ANTHROPIC_",
+        "CLAUDE",
+        "CODEX_",
+        "OPENAI_",
+        "AZURE_OPENAI_",
+        "CHATGPT_",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+        || matches!(
+            name,
+            "API_KEY"
+                | "AUTH_TOKEN"
+                | "AWS_BEARER_TOKEN_BEDROCK"
+                | "GOOGLE_APPLICATION_CREDENTIALS"
+                | "GEMINI_API_KEY"
+                | "GOOGLE_API_KEY"
+                | "NODE_OPTIONS"
+                | "NODE_PATH"
+                | "BUN_OPTIONS"
+                | "BASH_ENV"
+                | "ENV"
+                | "LD_PRELOAD"
+                | "DYLD_INSERT_LIBRARIES"
+                | "SSLKEYLOGFILE"
+        )
+}
+
+// Keep the OS home and desktop session. Only a duplicate check can target a live login.
+fn command(program: &Path, provider: Provider, dir: &Path, live: Option<&Home>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(dir);
+    for (key, _) in env::vars_os() {
+        if overrides_login(&key.to_string_lossy()) {
+            cmd.env_remove(key);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::{io::AsRawFd, process::CommandExt};
-            // As in the collector, a surviving child keeps recovery out of its home.
-            let fd = self.lock.as_raw_fd();
-            // SAFETY: only async-signal-safe calls between fork and exec.
-            unsafe {
-                cmd.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
-        #[cfg(unix)]
-        for key in ["USER", "LOGNAME"] {
-            if let Some(value) = env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        #[cfg(target_os = "linux")]
-        for key in [
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "XDG_RUNTIME_DIR",
-            "DBUS_SESSION_BUS_ADDRESS",
-        ] {
-            if let Some(value) = env::var_os(key) {
-                cmd.env(key, value);
-            }
-        }
-        if provider == Provider::Codex {
-            cmd.args(["-c", "cli_auth_credentials_store=\"file\""]);
-        }
-        Ok(cmd)
     }
+    let path = live.map_or(dir, |h| h.dir.as_path());
+    match provider {
+        Provider::Claude => {
+            if live.is_none_or(|h| h.config.as_ref() == Some(&path.join(".claude.json"))) {
+                cmd.env("CLAUDE_CONFIG_DIR", path);
+            }
+            cmd.args(["--setting-sources", "user"]);
+        }
+        Provider::Codex => {
+            cmd.env("CODEX_HOME", path).args([
+                "--disable",
+                "plugins",
+                "-c",
+                "analytics.enabled=false",
+                "-c",
+                "check_for_update_on_startup=false",
+                "-c",
+                "cli_auth_credentials_store=\"file\"",
+            ]);
+        }
+    }
+    cmd
 }
 
 pub(super) fn terminal() -> Result<()> {
@@ -187,8 +197,8 @@ impl Cli for Native<'_> {
         }
     }
 
-    fn check(&self, provider: Provider, dir: &Path) -> Result<Value> {
-        self.verify(&find(self.home, provider)?, provider, dir)
+    fn check(&self, provider: Provider, dir: &Path, live: Option<&Home>) -> Result<Value> {
+        self.verify(&find(self.home, provider)?, provider, dir, live)
     }
 }
 
@@ -200,7 +210,10 @@ impl Native<'_> {
         dir: &Path,
         device: bool,
     ) -> Result<Command> {
-        let mut cmd = self.isolated(program, provider, dir)?;
+        provider
+            .configure(dir)
+            .map_err(|_| "Cannot prepare the private sign-in folder.")?;
+        let mut cmd = command(program, provider, dir, None);
         match provider {
             Provider::Claude => {
                 cmd.args(["auth", "login"]);
@@ -215,60 +228,163 @@ impl Native<'_> {
         Ok(cmd)
     }
 
-    pub(super) fn verify(&self, program: &Path, provider: Provider, dir: &Path) -> Result<Value> {
-        let run = |args: &[&str], capture: bool| {
-            let mut cmd = self.isolated(program, provider, dir)?;
-            let mut child = cmd
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .stdout(if capture {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                })
-                .spawn()
-                .map_err(|_| SIGN_IN)?;
-            let start = Instant::now();
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        if capture {
-                            let output = child.wait_with_output().map_err(|_| SIGN_IN)?;
-                            let reply: Value =
-                                serde_json::from_slice(&output.stdout).map_err(|_| SIGN_IN)?;
-                            if reply["loggedIn"] == false {
-                                return Err(super::SIGNED_OUT);
-                            }
-                            if status.success() {
-                                return Ok(reply);
-                            }
-                        } else if status.success() {
-                            return Ok(Value::Null);
-                        }
-                        return Err(SIGN_IN);
-                    }
-                    Ok(None) if start.elapsed() < Duration::from_secs(60) => {
-                        std::thread::sleep(Duration::from_millis(50))
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err("Could not check the sign-in. Try again.");
-                    }
-                }
-            }
+    pub(super) fn verify(
+        &self,
+        program: &Path,
+        provider: Provider,
+        dir: &Path,
+        live: Option<&Home>,
+    ) -> Result<Value> {
+        provider
+            .configure(dir)
+            .map_err(|_| "Cannot prepare the private sign-in folder.")?;
+        let run = |kind| {
+            let mut cmd = command(program, provider, dir, live);
+            match kind {
+                Check::Usage => cmd.args(["-p", "/usage"]),
+                Check::Status => cmd.args(["auth", "status", "--json"]),
+                Check::Codex => cmd.arg("app-server"),
+            };
+            run_check(cmd, kind, Duration::from_secs(60))
         };
         if provider == Provider::Codex {
-            return run(&["login", "status"], false);
+            return run(Check::Codex);
         }
-        let before = providers::sessions(dir);
-        let result = run(&["-p", "/usage"], false);
-        for session in providers::sessions(dir).difference(&before) {
-            let _ = fs::remove_file(session);
+        // Never clean up sessions in a user's live folder.
+        let before = live.is_none().then(|| providers::sessions(dir));
+        let result = run(Check::Usage);
+        if let Some(before) = before {
+            for session in providers::sessions(dir).difference(&before) {
+                let _ = fs::remove_file(session);
+            }
         }
-        let status = run(&["auth", "status", "--json"], true)?;
+        if result == Err(SIGNED_OUT) {
+            return result;
+        }
+        // A silent /usage failure can still have an explicit signed-out status.
+        let status = run(Check::Status)?;
         result?;
         Ok(status)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Check {
+    Usage,
+    Status,
+    Codex,
+}
+
+pub(super) fn codex(input: impl io::Write, output: impl Read) -> Result<Value> {
+    use providers::Reply;
+    match providers::codex_rpc(input, output, || true) {
+        // The collector can still report an identity when the limits request failed.
+        Some(Reply::Reading(r)) if r.limits.is_some() => Ok(Value::String(r.account)),
+        Some(Reply::SignedOut) => Err(SIGNED_OUT),
+        _ => Err(TRY_LATER),
+    }
+}
+
+fn claude(kind: Check, output: impl Read) -> Result<Value> {
+    let mut bytes = vec![];
+    output
+        .take(1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|_| TRY_LATER)?;
+    if matches!(kind, Check::Status) {
+        let status: Value = serde_json::from_slice(&bytes).map_err(|_| TRY_LATER)?;
+        return if status["loggedIn"] == false {
+            Err(SIGNED_OUT)
+        } else {
+            Ok(status)
+        };
+    }
+    // /usage can report an OAuth refusal while local auth status still says logged in.
+    let msg = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    let contains = |terms: &[&str]| terms.iter().any(|s| msg.contains(s));
+    if contains(&["429", "too many requests", "rate_limit_error"]) {
+        Err(TRY_LATER)
+    } else if contains(&[
+        "http 401",
+        "http 403",
+        "error: 401",
+        "error: 403",
+        "unauthorized",
+        "authentication_error",
+        "invalid_grant",
+        "invalid oauth token",
+        "token revoked",
+        "token has been revoked",
+        "refresh token expired",
+        "refresh token has expired",
+        "not logged in",
+    ]) {
+        Err(SIGNED_OUT)
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Result<Value> {
+    use std::thread;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let (output, writer) = io::pipe().map_err(|_| TRY_LATER)?;
+    let stderr = if matches!(kind, Check::Usage) {
+        Stdio::from(writer.try_clone().map_err(|_| TRY_LATER)?)
+    } else {
+        Stdio::null()
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(writer)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|_| TRY_LATER)?;
+    drop(cmd);
+    let input = child.stdin.take().unwrap();
+    let worker = thread::spawn(move || match kind {
+        Check::Codex => codex(input, output),
+        _ => {
+            drop(input);
+            claude(kind, output)
+        }
+    });
+    let start = Instant::now();
+    while !worker.is_finished() && start.elapsed() < timeout {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let result = worker
+        .is_finished()
+        .then(|| worker.join().unwrap_or(Err(TRY_LATER)));
+    let grace = (start.elapsed() + Duration::from_secs(1)).min(timeout);
+    while start.elapsed() < grace {
+        if let Ok(Some(status)) = child.try_wait() {
+            let reply = result.ok_or(TRY_LATER)??;
+            return if status.success() || matches!(kind, Check::Codex) {
+                Ok(reply)
+            } else {
+                Err(TRY_LATER)
+            };
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    #[cfg(unix)]
+    // SAFETY: the unreaped child leads its own process group.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = crate::core::platform::hidden_command("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .output();
+    let _ = child.kill();
+    let _ = child.wait();
+    match kind {
+        Check::Codex => result.unwrap_or(Err(TRY_LATER)),
+        _ => Err(TRY_LATER),
     }
 }

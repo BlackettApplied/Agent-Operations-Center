@@ -71,6 +71,15 @@ pub(super) struct Identity {
     pub expires: Option<String>,
 }
 
+impl Identity {
+    pub fn expired(&self) -> bool {
+        self.expires
+            .as_deref()
+            .and_then(rfc3339_to_ms)
+            .is_some_and(|at| at <= crate::outbox::time::now_ms())
+    }
+}
+
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer)?.as_str().filter(|s| !s.is_empty())
 }
@@ -143,12 +152,19 @@ impl Login {
         Ok(Some(Identity {
             id,
             label,
-            expires: deadline(&self.auth).or_else(|| deadline(&self.profile)),
+            expires: self.auth["refreshTokenExpiresAt"]
+                .as_i64()
+                .map(ms_to_rfc3339_utc)
+                .or_else(|| deadline(&self.auth))
+                .or_else(|| deadline(&self.profile)),
         }))
     }
 
     pub fn verified(&self, provider: Provider, status: &Value) -> Result<Identity> {
         let mut who = self.identity(provider)?.ok_or(super::SIGN_IN)?;
+        if provider == Provider::Codex && status.as_str() != Some(&who.id) {
+            return Err(CHANGED);
+        }
         if provider == Provider::Claude {
             if status["loggedIn"] != true
                 || text(status, "/authMethod").is_some_and(|s| s != "claude.ai")
@@ -162,12 +178,7 @@ impl Login {
             }
             who.expires = deadline(status).or(who.expires);
         }
-        if who
-            .expires
-            .as_deref()
-            .and_then(rfc3339_to_ms)
-            .is_some_and(|at| at <= crate::outbox::time::now_ms())
-        {
+        if who.expired() {
             return Err(super::SIGNED_OUT);
         }
         Ok(who)

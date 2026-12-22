@@ -65,12 +65,15 @@ More detail: [Onboarding a machine](docs/onboarding-a-machine.md).
 Run these commands in a terminal on each machine. They work without the daemon. Check your plan's terms before using several subscriptions.
 
 ```sh
-aoc accounts add claude        # or add codex, optionally with --device-auth
+aoc accounts add claude
+aoc accounts add codex         # optionally add --device-auth
 aoc accounts list
 aoc accounts use claude-2      # also accepts a label or a unique part of it
 ```
 
-Record your current login when prompted. Run `add` again to sign in through the provider's CLI in a private folder. Parked logins stay on this machine under `<data>/logins` or in the macOS login Keychain. Keep using the same `CLAUDE_CONFIG_DIR` and `CODEX_HOME` if you set them. Run `list` after an interruption to recover the switch.
+Record your current login when prompted. Run `add` again to sign in through the provider's CLI. It uses a private folder under `<data>/logins` and keeps your normal browser and macOS login Keychain available. Keep using the same `CLAUDE_CONFIG_DIR` and `CODEX_HOME` if you set them.
+
+If you sign in by hand, `list` flags the change. Run `add` to record the live login and retire its older parked copy. Run `add` for a login that needs a fresh sign-in, too. AOC checks parked logins online through the provider's CLI before switching. A temporary failure leaves the current login in place. After an interruption, run `list` to recover and see whether a replacement is waiting for `use`.
 
 Claude switches enable `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in user settings so conversations can continue across your accounts. Claude may re-read the conversation at full cost. Codex requires ChatGPT sign-in stored in `auth.json`. Reload open VS Code windows to pick up the new Codex login.
 

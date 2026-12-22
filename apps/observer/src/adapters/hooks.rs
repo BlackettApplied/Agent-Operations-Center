@@ -1018,6 +1018,7 @@ pub(crate) fn write_settings_using(
     serialized.push('\n');
 
     // Always write BOM-free UTF-8 (critical for Codex hooks.json on Windows).
-    write(serialized.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    write(serialized.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(())
 }

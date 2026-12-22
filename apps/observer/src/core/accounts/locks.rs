@@ -15,19 +15,33 @@ struct Held {
     stale: Duration,
 }
 
-fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        a.dev() == b.dev() && a.ino() == b.ino()
-    }
-    #[cfg(windows)]
-    {
-        a.created().is_ok() && a.created().ok() == b.created().ok()
-    }
+#[cfg(unix)]
+fn id(file: &File) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata()?;
+    Ok((m.dev(), m.ino()))
 }
 
-fn open(path: &Path) -> std::io::Result<File> {
+#[cfg(windows)]
+fn id(file: &File) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the open directory handle and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((info.dwVolumeSerialNumber.into(), index))
+}
+
+pub(super) fn same(file: &File, path: &Path) -> bool {
+    id(file).is_ok_and(|a| open(path).and_then(|f| id(&f)).is_ok_and(|b| a == b))
+}
+
+pub(super) fn open(path: &Path) -> std::io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -38,7 +52,13 @@ fn open(path: &Path) -> std::io::Result<File> {
             .open(path)
     }
     #[cfg(unix)]
-    File::open(path)
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+    }
 }
 
 impl Held {
@@ -59,11 +79,13 @@ impl Held {
                             return Err(BUSY);
                         }
                         if m.modified()
-                            .ok()
-                            .and_then(|t| t.elapsed().ok())
-                            .is_some_and(|age| age > stale)
-                            && fs::symlink_metadata(&path).is_ok_and(|now| {
-                                same(&m, &now) && m.modified().ok() == now.modified().ok()
+                            .is_ok_and(|t| t.elapsed().unwrap_or_default() > stale)
+                            && open(&path).is_ok_and(|file| {
+                                same(&file, &path)
+                                    && file
+                                        .metadata()
+                                        .and_then(|m| m.modified())
+                                        .is_ok_and(|t| t.elapsed().unwrap_or_default() > stale)
                             })
                             && fs::remove_dir(&path).is_ok()
                         {
@@ -80,20 +102,19 @@ impl Held {
         }
     }
 
-    fn ours(&self) -> bool {
-        self.file.metadata().is_ok_and(|m| {
-            fs::symlink_metadata(&self.path).is_ok_and(|now| same(&m, &now))
-                && m.modified()
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age < self.stale)
-        })
+    fn fresh(&self) -> bool {
+        same(&self.file, &self.path)
+            && self
+                .file
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().unwrap_or_default() < self.stale)
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if self.ours() {
+        if same(&self.file, &self.path) {
             let _ = fs::remove_dir(&self.path);
         }
     }
@@ -134,7 +155,7 @@ impl Locks {
         let worker = thread::spawn(move || {
             while rx.recv_timeout(Duration::from_secs(2)) == Err(mpsc::RecvTimeoutError::Timeout) {
                 for lock in locks.iter() {
-                    if !lock.ours() || lock.file.set_modified(SystemTime::now()).is_err() {
+                    if !lock.fresh() || lock.file.set_modified(SystemTime::now()).is_err() {
                         return;
                     }
                 }
@@ -148,7 +169,7 @@ impl Locks {
 
     pub fn check(&self) -> Result<()> {
         if self.worker.as_ref().is_some_and(|(_, t)| t.is_finished())
-            || !self.held.iter().all(Held::ours)
+            || !self.held.iter().all(Held::fresh)
         {
             return Err(BUSY);
         }
