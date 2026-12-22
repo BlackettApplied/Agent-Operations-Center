@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Home, Result};
 
+pub(super) const ERROR: &str = "Cannot access the login Keychain. Unlock it and retry.";
+
 pub(super) trait Keychain {
     fn read(&self, service: &str) -> Result<Option<Value>>;
     fn validate(&self, _service: &str, _value: &Value) -> Result<()> {
@@ -71,7 +73,6 @@ mod mac {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    const ERROR: &str = "Cannot access the login Keychain. Unlock it and retry.";
     const SECURITY: &str = "/usr/bin/security";
 
     #[derive(Default)]
@@ -113,9 +114,40 @@ mod mac {
         Ok((user, path.into()))
     }
 
+    // security has no non-interactive "is unlocked" command. Ask only for lock
+    // state here. All item access still goes through /usr/bin/security.
+    fn unlocked(path: &str) -> Result<()> {
+        use std::ffi::{c_char, c_void, CString};
+        #[link(name = "Security", kind = "framework")]
+        unsafe extern "C" {
+            fn SecKeychainOpen(path: *const c_char, keychain: *mut *const c_void) -> i32;
+            fn SecKeychainGetStatus(keychain: *const c_void, status: *mut u32) -> i32;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFRelease(object: *const c_void);
+        }
+        let path = CString::new(path).map_err(|_| ERROR)?;
+        let mut keychain = std::ptr::null();
+        let mut status = 0;
+        // SAFETY: the path and outputs outlive the calls. Open returns a retained reference.
+        unsafe {
+            if SecKeychainOpen(path.as_ptr(), &mut keychain) != 0 || keychain.is_null() {
+                return Err(ERROR);
+            }
+            let result = SecKeychainGetStatus(keychain, &mut status);
+            CFRelease(keychain);
+            if result != 0 || status & 1 == 0 {
+                return Err(ERROR);
+            }
+        }
+        Ok(())
+    }
+
     impl Keychain for Login {
         fn read(&self, service: &str) -> Result<Option<Value>> {
             let (user, path) = self.0.get_or_init(login).as_ref().map_err(|e| *e)?;
+            unlocked(path)?;
             let result = Command::new(SECURITY)
                 .args([
                     "find-generic-password",
@@ -129,7 +161,9 @@ mod mac {
                 .output()
                 .map_err(|_| ERROR)?;
             match result.status.code() {
-                Some(0) => decode(&result.stdout).map(Some).ok_or(ERROR),
+                Some(0) => decode(&result.stdout)
+                    .map(Some)
+                    .ok_or("Invalid Keychain credentials."),
                 Some(44) => Ok(None), // errSecItemNotFound
                 _ => Err(ERROR),
             }
@@ -142,6 +176,7 @@ mod mac {
 
         fn write(&self, service: &str, value: Option<&Value>) -> Result<()> {
             let (user, path) = self.0.get_or_init(login).as_ref().map_err(|e| *e)?;
+            unlocked(path)?;
             let ok = if let Some(value) = value {
                 let line = command(user, service, value, path)?;
                 let mut child = Command::new(SECURITY)

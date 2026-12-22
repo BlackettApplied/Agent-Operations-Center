@@ -46,6 +46,8 @@ pub struct AllowlistedHookFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) limit: Option<crate::core::accounts::Limit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
@@ -211,6 +213,45 @@ fn enqueue(db_path: &Path, record: &crate::outbox::api::InboxRecord) -> bool {
     super::spool::write(db_path, record).is_ok()
 }
 
+// A 429 can be a throttle. Assistant prose is not evidence of a limit.
+fn stop_limit(obj: &Map<String, Value>) -> Option<crate::core::accounts::Limit> {
+    use crate::core::accounts::Limit;
+    if obj.get("error")?.as_str()? != "rate_limit" {
+        return None;
+    }
+    for field in ["error_details", "last_assistant_message"] {
+        let Some(raw) = obj.get(field).and_then(Value::as_str) else {
+            continue;
+        };
+        if raw.len() > 240 || raw.contains(['\n', '\r']) {
+            return Some(Limit::Refresh);
+        }
+        let s = raw.to_ascii_lowercase();
+        if [
+            "per minute",
+            "per second",
+            "throttl",
+            "overload",
+            "requests/min",
+        ]
+        .iter()
+        .any(|term| s.contains(term))
+        {
+            return Some(Limit::Refresh);
+        }
+        let banner = s.split_once(" · resets ").map_or(s.as_str(), |(text, _)| text);
+        match banner {
+            "you've hit your weekly limit" | "you've hit your weekly usage limit" => return Some(Limit::Week),
+            "you've hit your session limit" | "you've hit your 5-hour limit" => return Some(Limit::Session),
+            "5-hour limit reached" if field == "error_details" => return Some(Limit::Session),
+            "claude usage limit reached" | "you've hit your usage limit" => return Some(Limit::Usage),
+            "you've hit your limit" if banner != s => return Some(Limit::Usage),
+            _ => (),
+        }
+    }
+    Some(Limit::Refresh)
+}
+
 /// Construct an allowlisted `InboxRecord` from a parsed raw hook JSON object.
 pub fn build_inbox_record(
     provider: &str,
@@ -284,6 +325,11 @@ pub fn build_inbox_record(
     } else {
         None
     };
+    let limit = if is_claude && event == "StopFailure" {
+        stop_limit(obj)
+    } else {
+        None
+    };
     let last_message = if matches!(event.as_str(), "Stop" | "StopFailure") {
         obj.get("last_assistant_message")
             .and_then(Value::as_str)
@@ -311,6 +357,7 @@ pub fn build_inbox_record(
         hook_event_name,
         source: get_str(obj, "source"),
         reason,
+        limit,
         permission_mode: get_str(obj, "permission_mode"),
         tool_name,
         tool_use_id: get_str(obj, "tool_use_id"),
@@ -811,4 +858,68 @@ pub fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[test]
+fn stop_failure_distinguishes_explicit_limits_from_ambiguous_throttles() {
+    use crate::core::accounts::Limit::*;
+    for (error, detail, message, expected) in [
+        ("server_error", "529 overloaded", "", None),
+        (
+            "rate_limit",
+            "429 Too Many Requests",
+            "API Error: Rate limit reached",
+            Some(Refresh),
+        ),
+        (
+            "rate_limit",
+            "usage limit exceeded for requests per minute",
+            "",
+            Some(Refresh),
+        ),
+        ("rate_limit", "", "You've hit your weekly limit", Some(Week)),
+        ("rate_limit", "5-hour limit reached", "", Some(Session)),
+        (
+            "rate_limit",
+            "",
+            "You've hit your limit · resets at noon",
+            Some(Usage),
+        ),
+    ] {
+        let input = serde_json::json!({
+            "error": error, "error_details": detail, "last_assistant_message": message,
+        });
+        assert_eq!(stop_limit(input.as_object().unwrap()), expected);
+    }
+}
+
+#[test]
+fn throttle_does_not_turn_assistant_prose_into_a_stop() {
+    use crate::core::accounts::Limit;
+    for message in [
+        "We should test the weekly limit and session limit on a plain 429.",
+        "You've hit your weekly limit is an example banner.",
+        "You've hit your weekly limit\nThis is an example.",
+        &format!("You've hit your limit · resets {}", "x".repeat(240)),
+    ] {
+        let input = serde_json::json!({
+            "error": "rate_limit", "error_details": "429 Too Many Requests",
+            "last_assistant_message": message,
+        });
+        assert_eq!(stop_limit(input.as_object().unwrap()), Some(Limit::Refresh));
+    }
+}
+
+#[test]
+fn claude_stop_failure_keeps_the_same_message_preview_as_stop() {
+    let input = serde_json::json!({
+        "last_assistant_message": "Ran the tests.\n\n~~~\n\nCheck the last case.",
+        "error": "rate_limit", "provider_version": "test",
+    });
+    let preview = |event| {
+        let record = build_inbox_record("claude", event, input.as_object().unwrap(), 0);
+        serde_json::from_str::<Value>(&record.fields_json).unwrap()["last_message"].clone()
+    };
+    assert!(preview("Stop").is_string());
+    assert_eq!(preview("StopFailure"), preview("Stop"));
 }

@@ -7,8 +7,8 @@ import type {
   ObserverRole,
   QuotaLimit,
   QuotaReading,
-  TelemetrySnapshot,
 } from "@aoc/protocol";
+import type { StoredSnapshot } from "../quota/accounts";
 import {
   bigint,
   boolean,
@@ -78,7 +78,7 @@ export const machines = pgTable(
     lastSnapshotAt: timestamp("last_snapshot_at", { withTimezone: true }),
     lastStreamId: text("last_stream_id"),
     reconciledThroughSeq: bigint("reconciled_through_seq", { mode: "number" }),
-    latestSnapshot: jsonb("latest_snapshot").$type<TelemetrySnapshot>(),
+    latestSnapshot: jsonb("latest_snapshot").$type<StoredSnapshot>(),
     /** First utilization sample ever recorded (kept when old history is pruned). */
     metricsSince: timestamp("metrics_since", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

@@ -181,6 +181,7 @@ fn only_an_explicit_collector_response_can_enable_collection() {
     ] {
         for quota_enabled in [None, Some(false), Some(true)] {
             let response = SnapshotResponse {
+                account_plan: None,
                 role,
                 quota_enabled,
                 received_at: "now".into(),

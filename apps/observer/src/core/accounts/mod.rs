@@ -1,16 +1,21 @@
-//! Manual, machine-local account switching. A checked-out slot has no login.
+//! Machine-local account switching. A checked-out slot has no login.
+mod auto;
 mod cli;
 mod files;
 mod keychain;
 mod locks;
 mod login;
 mod switch;
+mod worker;
+pub(crate) use worker::{Limit, Worker};
 #[cfg(test)]
 mod tests;
 
+use aoc_protocol::wire::{AccountAutomation, AccountSwitch, SwitchDeferred, SwitchReason};
+use auto::Control;
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -48,6 +53,15 @@ pub enum Accounts {
     List,
     /// Switch to a label, a unique part of it, or a slot name
     Use { account: String },
+    /// Turn automatic Claude switching on or off, or show its state
+    Auto { action: Auto },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum Auto {
+    On,
+    Off,
+    Status,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -59,6 +73,8 @@ struct Slot {
     checked_out: bool,
     expires: Option<String>,
     needs_sign_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry: Option<auto::Retry>,
     // Retry a parked replacement only against the login it was meant to replace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaces_live: Option<Generation>,
@@ -93,6 +109,7 @@ impl Slot {
             expires: who.expires,
             checked_out,
             needs_sign_in: false,
+            retry: None,
             replaces_live: None,
         }
     }
@@ -127,38 +144,7 @@ fn resolve(path: PathBuf) -> Result<PathBuf> {
 
 impl Accounts {
     pub fn execute(self) -> std::result::Result<(), String> {
-        let home = quota::home_dir()
-            .filter(|p| p.is_absolute())
-            .ok_or("Cannot find your home folder.")?;
-        let (config, dir) = quota::claude_paths().ok_or("Cannot find Claude's folder.")?;
-        let codex = quota::codex_home_dir().ok_or("Cannot find Codex's folder.")?;
-        let root = resolve(default_data_dir())?.join("logins");
-        let _machine = homes::try_account(&home, "aoc-accounts")
-            .map_err(|_| "Cannot lock accounts.")?
-            .ok_or(BUSY)?;
-        files::directory(&root)?;
-        let _lock = homes::try_account(&root, "accounts")
-            .map_err(|_| "Cannot lock logins.")?
-            .ok_or(BUSY)?;
-        let mut db = AccountsDb {
-            root,
-            claude: Home {
-                dir: resolve(dir)?,
-                config: Some(resolve(config)?),
-            },
-            codex: Home::parked(resolve(codex)?, Provider::Codex),
-            storage: Storage {
-                #[cfg(target_os = "macos")]
-                keys: Some(&keychain::Login::default()),
-                #[cfg(not(target_os = "macos"))]
-                keys: None,
-                rename: files::rename,
-            },
-            cli: &cli::Native { home: &home },
-            slots: vec![],
-        };
-        db.open()?;
-        match self {
+        with_db(&default_data_dir(), false, |db| match self {
             Self::Add {
                 provider,
                 device_auth,
@@ -168,14 +154,62 @@ impl Accounts {
                 Ok(())
             }
             Self::Use { account } => db.select(&account).and_then(|i| db.switch(i)),
-        }
+            Self::Auto { action } => db.auto(action, now_ms()),
+        })
         .map_err(String::from)
     }
 }
 
-fn offer(label: &str) -> Result<bool> {
+fn machine_lock(home: &Path) -> Result<fs::File> {
+    homes::try_account(home, "aoc-accounts")
+        .map_err(|_| "Cannot lock accounts.")?
+        .ok_or(BUSY)
+}
+
+fn with_db<T>(
+    data: &Path,
+    background: bool,
+    run: impl FnOnce(&mut AccountsDb<'_>) -> Result<T>,
+) -> Result<T> {
+    let home = quota::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or("Cannot find your home folder.")?;
+    let (config, dir) = quota::claude_paths().ok_or("Cannot find Claude's folder.")?;
+    let codex = quota::codex_home_dir().ok_or("Cannot find Codex's folder.")?;
+    let root = resolve(data.into())?.join("logins");
+    let _machine = machine_lock(&home)?;
+    if background {
+        homes::directory(&root).map_err(|_| "Cannot secure the login folder.")?;
+    } else {
+        files::directory(&root)?;
+    }
+    let _lock = homes::try_account(&root, "accounts")
+        .map_err(|_| "Cannot lock logins.")?
+        .ok_or(BUSY)?;
+    let mut db = AccountsDb {
+        root,
+        claude: Home {
+            dir: resolve(dir)?,
+            config: Some(resolve(config)?),
+        },
+        codex: Home::parked(resolve(codex)?, Provider::Codex),
+        storage: Storage {
+            #[cfg(target_os = "macos")]
+            keys: Some(&keychain::Login::default()),
+            #[cfg(not(target_os = "macos"))]
+            keys: None,
+            rename: files::rename,
+        },
+        cli: &cli::Native { home: &home },
+        slots: vec![],
+    };
+    db.open()?;
+    run(&mut db)
+}
+
+fn offer(question: &str) -> Result<bool> {
     cli::terminal()?;
-    print!("Record {label} as the current login? [Y/n] ");
+    print!("{question} [Y/n] ");
     io::stdout()
         .flush()
         .map_err(|_| "Cannot open the terminal.")?;
@@ -216,10 +250,17 @@ impl AccountsDb<'_> {
                         || s.id == slot.id
                         || (s.checked_out && slot.checked_out))
             }) || slot.label.chars().any(char::is_control)
+                || slot.id.len() != 16
+                || !slot.id.bytes().all(|b| b.is_ascii_hexdigit())
             {
                 return Err("Conflicting account slots. Check the local index.");
             }
-            files::directory(&self.parked(slot).dir)?;
+            let dir = self.parked(slot).dir;
+            if !dir.is_dir() {
+                files::directory(&dir)?;
+            } else {
+                homes::directory(&dir).map_err(|_| "Cannot secure the login folder.")?;
+            }
         }
         self.recover()?;
         self.clear_stage()
@@ -255,7 +296,11 @@ impl AccountsDb<'_> {
                 }
             });
             if let Some((i, _)) = found.next() {
-                if found.next().is_some() {
+                let names: Vec<_> = std::iter::once(self.slots[i].name())
+                    .chain(found.map(|(_, s)| s.name()))
+                    .collect();
+                if names.len() > 1 {
+                    eprintln!("Matching slots: {}", names.join(", "));
                     return Err("Several accounts match. Use the slot name.");
                 }
                 return Ok(i);
@@ -289,7 +334,10 @@ impl AccountsDb<'_> {
 
     fn list(&self) -> String {
         use std::fmt::Write;
-        let mut out = String::from("Slot\tProvider\tAccount\tState\tLogin expires\n");
+        let state = Control::status(&self.root);
+        let mut out = format!(
+            "Automatic Claude switching: {state}\nSlot\tProvider\tAccount\tState\tLogin expires\n"
+        );
         for p in [Provider::Claude, Provider::Codex] {
             let slots = || self.slots.iter().filter(|s| s.provider == p);
             if slots().next().is_none() {
@@ -397,7 +445,7 @@ impl AccountsDb<'_> {
         &mut self,
         provider: Provider,
         device: bool,
-        ask: impl FnOnce(&str) -> Result<bool>,
+        mut ask: impl FnMut(&str) -> Result<bool>,
     ) -> Result<()> {
         if provider == Provider::Claude && device {
             return Err("--device-auth is for Codex only.");
@@ -410,10 +458,55 @@ impl AccountsDb<'_> {
                 .slots
                 .iter()
                 .find(|s| s.provider == provider && s.id == who.id);
-            if known.is_none_or(|s| !s.checked_out && !s.replaces(&before)) && ask(&who.label)? {
-                return self.record(provider, who.clone(), &before);
+            if known.is_none_or(|s| !s.checked_out && !s.replaces(&before))
+                && ask(&format!("Record {} as the current login?", who.label))?
+            {
+                let displaced = self
+                    .slots
+                    .iter()
+                    .position(|s| s.provider == provider && s.checked_out && s.id != who.id);
+                self.record(provider, who.clone(), &before)?;
+                if let Some(i) = displaced.filter(|&i| self.slots[i].needs_sign_in) {
+                    println!(
+                        "{} lost its login. Run aoc accounts add {} to sign it in again.",
+                        self.slots[i].label,
+                        provider.name()
+                    );
+                }
+                if !ask("Sign in to another account now?")? {
+                    return Ok(());
+                }
             }
         }
+        let saved = self
+            .slots
+            .iter()
+            .filter(|s| {
+                s.provider == provider
+                    && !s.needs_sign_in
+                    && (if s.checked_out {
+                        current
+                            .as_ref()
+                            .is_some_and(|c| c.id == s.id && !s.needs_login(c))
+                    } else {
+                        self.parked_identity(s)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|w| !s.needs_login(&w))
+                    })
+            })
+            .map(|s| s.label.as_str())
+            .collect::<Vec<_>>();
+        println!(
+            "Saved here for {}: {}.",
+            provider.name(),
+            if saved.is_empty() {
+                "none".into()
+            } else {
+                saved.join(", ")
+            }
+        );
+        println!("Choose the account in your browser. Its login will be saved privately.");
         // The staging path is final. Renaming it would orphan a Keychain entry.
         let (number, stage) = self.available(provider)?;
         let mut marker = Stage {
@@ -469,17 +562,24 @@ impl AccountsDb<'_> {
             } else {
                 self.parked_identity(old)?
             };
-            if held.as_ref().is_some_and(|w| !old.needs_login(w)) {
+            let why = if old.needs_sign_in {
+                "was marked signed out"
+            } else if held.is_none() {
+                "was missing"
+            } else if held.as_ref().is_some_and(|w| old.needs_login(w)) {
+                "expired"
+            } else {
                 match self.check_slot(old, replace_live.then_some(live)) {
                     Ok(_) => {
                         println!("Already signed in as {}. Kept the previous login.", old.label);
                         return Ok(());
                     }
-                    Err(SIGNED_OUT) => (),
+                    Err(SIGNED_OUT) => "was refused by the provider",
                     Err(CHANGED) => return Err(CHANGED),
                     Err(_) => return Err("Could not verify the previous login. Kept it and discarded the new sign-in. Try again later."),
                 }
-            }
+            };
+            println!("Replacing the login for {} because it {why}.", old.label);
             if replace_live || pending {
                 slot.replaces_live = Some(Generation::of(before));
             }
@@ -501,7 +601,7 @@ impl AccountsDb<'_> {
         if status.is_err() {
             println!("Saved the new login in {name}. Try aoc accounts use {name} later.");
         } else if self.slots[i].replaces_live.is_some() {
-            if let Err(error) = self.install(i, before, &fresh, |_| ()) {
+            if let Err(error) = self.install(i, before, &fresh, None, |_| ()) {
                 eprintln!("Saved the new login in {name}. Run aoc accounts list before retrying.");
                 return Err(error);
             }
