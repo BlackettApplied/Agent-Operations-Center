@@ -288,11 +288,15 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       expect(executedSql.join(" ")).not.toContain("collected_at");
 
       expect(onJson.account_plan).toBeUndefined();
-      const automatic = JSON.stringify({ ...JSON.parse(body), account_status: {
-        automation: "on", held: [], deferred: null,
-        last_switch: { provider: "claude_code", from: null, to: "aaaa1111bbbb2222", at: nowIso, reason: "manual" },
-      } });
-      const requestPlan = async () => {
+      const entry = (provider: string) => ({
+        provider, automation: "on", deferred: null,
+        last_switch: { provider, from: null, to: "aaaa1111bbbb2222", at: nowIso, reason: "manual" },
+      });
+      const requestPlan = async (legacy = false) => {
+        const account_status = legacy
+          ? { automation: "on", held: [], deferred: null, last_switch: entry("claude_code").last_switch }
+          : { providers: [entry("claude_code"), entry("codex")], held: [] };
+        const automatic = JSON.stringify({ ...JSON.parse(body), account_status });
         const response = await app.request(path, {
           method: "POST",
           headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body: automatic }),
@@ -301,9 +305,14 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
         expect(response.status).toBe(200);
         return (await response.json() as SnapshotResponse).account_plan;
       };
+      // A pre-upgrade snapshot could record a manual Codex switch.
+      Object.assign(saved!, { last_account_switch_at: nowIso, account_status: entry("codex") });
+      expect(await requestPlan(true)).toBeUndefined();
+      expect(saved?.account_status).toBeUndefined();
+      expect(saved?.last_account_switch_at).toEqual({ codex: nowIso });
       expect((await requestPlan())?.providers[0].ranked[0].account).toBe("aaaa1111bbbb2222");
       expect(saved?.account_warnings?.missing).toEqual(["aaaa1111bbbb2222"]);
-      expect(saved?.account_status?.automation).toBe("on");
+      expect(saved?.account_status?.providers[0].automation).toBe("on");
       const startup = await app.request(path, {
         method: "POST",
         headers: await signTelemetryPost({ regId, privateKey: kp.privateKey, path, audience, body }),
@@ -311,7 +320,7 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       });
       expect(startup.status).toBe(200);
       expect(saved?.account_status).toBeUndefined();
-      expect(saved?.last_account_switch_at).toBe(nowIso);
+      expect(saved?.last_account_switch_at).toEqual({ claude_code: nowIso, codex: nowIso });
       rankingError = true;
       expect(await requestPlan()).toBeUndefined();
       rankingError = false;

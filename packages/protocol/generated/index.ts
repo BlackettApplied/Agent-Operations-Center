@@ -61,6 +61,7 @@ export type { ProtocolVersion } from "./ProtocolVersion";
 export type { Provider } from "./Provider";
 export type { ProviderCoverage } from "./ProviderCoverage";
 export type { ProviderPlan } from "./ProviderPlan";
+export type { ProviderStatus } from "./ProviderStatus";
 export type { QuotaLimit } from "./QuotaLimit";
 export type { QuotaProvider } from "./QuotaProvider";
 export type { QuotaReading } from "./QuotaReading";

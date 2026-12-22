@@ -108,7 +108,20 @@
     }
   ],
   "account_status": {
-    "automation": "on",
+    "providers": [
+      {
+        "provider": "claude_code",
+        "automation": "on",
+        "last_switch": null,
+        "deferred": null
+      },
+      {
+        "provider": "codex",
+        "automation": "off",
+        "last_switch": null,
+        "deferred": null
+      }
+    ],
     "held": [
       {
         "provider": "claude_code",
@@ -117,8 +130,6 @@
         "in_use": true,
         "login_expires_at": null
       }
-    ],
-    "last_switch": null,
-    "deferred": null
+    ]
   }
 }

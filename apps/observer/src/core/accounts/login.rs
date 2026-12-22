@@ -9,6 +9,7 @@ use crate::outbox::time::{ms_to_rfc3339_utc, rfc3339_to_ms};
 
 pub(super) const CODEX_ONLY: &str =
     "Codex needs a ChatGPT login in auth.json. API keys and keyring logins are unsupported.";
+pub(super) const RENEWING: &str = "Codex may be renewing this login. Retry in a few minutes.";
 const CLAUDE_ONLY: &str = "Claude needs a subscription sign-in with an account ID.";
 
 #[derive(Clone)]
@@ -41,6 +42,9 @@ impl Home {
 
     pub fn check_codex_store(&self) -> Result<()> {
         if self.config.is_none() {
+            if self.credentials().is_symlink() {
+                return Err("Codex auth.json is a symlink. Use a regular file to switch accounts.");
+            }
             if let Some(bytes) = files::read(&self.dir.join("config.toml"))? {
                 let config = std::str::from_utf8(&bytes).map_err(|_| CODEX_ONLY)?;
                 for line in config.lines().map(|s| s.split('#').next().unwrap().trim()) {
@@ -98,6 +102,18 @@ fn deadline(value: &Value) -> Option<String> {
 }
 
 impl Login {
+    // Codex renews over the network before taking its file locks.
+    pub fn check_renewal(&self, now: i64) -> Result<()> {
+        let expiry = text(&self.auth, "/tokens/access_token")
+            .and_then(quota::jwt_claims)
+            .and_then(|claims| claims["exp"].as_i64())
+            .and_then(|seconds| seconds.checked_mul(1000));
+        if expiry.is_some_and(|at| (now - 120_000..=now + 360_000).contains(&at)) {
+            return Err(RENEWING);
+        }
+        Ok(())
+    }
+
     pub fn identity(&self, provider: Provider) -> Result<Option<Identity>> {
         if self.auth.is_null() {
             return Ok(None);
@@ -204,6 +220,15 @@ impl Storage<'_> {
     fn credentials(&self, home: &Home) -> Result<Document> {
         home.check_codex_store()?;
         let file = files::json::<Value>(&home.credentials())?;
+        if home.config.is_none()
+            && file.as_ref().is_some_and(|v| {
+                v["other_sessions"]
+                    .as_array()
+                    .is_some_and(|sessions| !sessions.is_empty())
+            })
+        {
+            return Err("Codex auth.json has multiple saved sessions. Use a single login to switch accounts.");
+        }
         if home.config.is_some() {
             if let Some(keys) = self.keys {
                 let service = keychain::service(home)?;

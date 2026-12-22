@@ -1076,7 +1076,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   const status = collector ? undefined : cleanStatus(body.account_status);
   const snapshot: StoredSnapshot = { ...body, account_status: status };
   let plan: SnapshotResponse["account_plan"];
-  let line: string | undefined;
+  const lines: string[] = [];
   const accepted = await db.transaction(async (tx) => {
     // Revoke takes this lock first. A signature checked before we waited
     // cannot authorize a write after revocation has committed.
@@ -1092,9 +1092,23 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
       )).limit(1);
     if (!approved) return false;
     // Startup can send a heartbeat before the account worker has loaded its status.
-    const last = machine.previous?.last_account_switch_at;
-    line = switchLine(reg.machineId, status?.last_switch, last);
-    snapshot.last_account_switch_at = line ? status?.last_switch?.at : last;
+    const previous = machine.previous?.last_account_switch_at;
+    const last: NonNullable<StoredSnapshot["last_account_switch_at"]> =
+      typeof previous === "string" ? {} : { ...previous };
+    if (typeof previous === "string") {
+      const legacy = machine.previous?.account_status;
+      const move = legacy && "last_switch" in legacy ? legacy.last_switch : null;
+      last[move && typeof move === "object" && "provider" in move && move.provider === "codex"
+        ? "codex" : "claude_code"] = previous;
+    }
+    for (const { provider, last_switch } of status?.providers ?? []) {
+      const line = switchLine(reg.machineId, last_switch, last[provider]);
+      if (line && last_switch) {
+        lines.push(line);
+        last[provider] = last_switch.at;
+      }
+    }
+    snapshot.last_account_switch_at = last;
     let healthy = quotasOn;
     // In a savepoint: a metrics failure must never fail the heartbeat.
     if (agents) {
@@ -1121,13 +1135,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
         }
       }
     }
-    if (healthy && status?.automation === "on") {
-      try {
-        plan = await tx.transaction(sp => accountPlan(sp, serverNow, reg.role, healthy, status));
-      } catch {
-        console.error("[accounts] Ranking unavailable");
-      }
-    }
+    plan = await accountPlan(tx, serverNow, reg.role, healthy, status);
     snapshot.account_warnings = warnings(status, plan, serverNow);
     await applySnapshotInTx(tx, reg.machineId, reg.registrationId, snapshot, serverNow, reg.role);
     return true;
@@ -1136,7 +1144,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
 
   wallBroadcaster.notifyChange();
 
-  if (line) console.log(line);
+  for (const line of lines) console.log(line);
   const response: SnapshotResponse = {
     account_plan: plan,
     role: reg.role,

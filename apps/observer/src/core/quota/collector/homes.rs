@@ -66,7 +66,7 @@ pub(super) fn save(path: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::rename(tmp, path.join(name))
 }
 
-fn lock_file(root: &Path, name: &str) -> io::Result<File> {
+pub(in crate::core) fn lock_file(root: &Path, name: &str) -> io::Result<File> {
     let mut opts = File::options();
     #[cfg(unix)]
     opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);

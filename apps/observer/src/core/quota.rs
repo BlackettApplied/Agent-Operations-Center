@@ -11,7 +11,7 @@
 //!   the account that cache names.
 //! - **Codex**: the newest weekly `rate_limits` record in its session transcripts (Codex writes
 //!   one with every model reply), from sessions the signed-in account (`~/.codex/auth.json`)
-//!   created.
+//!   created. After an AOC switch the session must also have started since the switch.
 //! - **Antigravity**: asks the local hub every running `agy` keeps (announced in
 //!   `~/.gemini/antigravity/daemon/hub_<port>.json`, with the token it wants back) for the
 //!   account's quota summary. Antigravity has two weekly quotas per account, each its own pool
@@ -84,7 +84,8 @@ struct QuotaPass {
 
 struct QuotaGate {
     policy: AtomicU8,
-    cache: Mutex<Option<QuotaPass>>,
+    cache: Mutex<Option<(Option<i64>, QuotaPass)>>,
+    logins: std::sync::OnceLock<PathBuf>,
     collector_policy: std::sync::OnceLock<std::sync::Arc<collector::Policy>>,
     wake: (Mutex<u64>, Condvar),
     started: AtomicBool,
@@ -95,6 +96,7 @@ impl QuotaGate {
         Self {
             policy: AtomicU8::new(POLICY_UNKNOWN),
             cache: Mutex::new(None),
+            logins: std::sync::OnceLock::new(),
             collector_policy: std::sync::OnceLock::new(),
             wake: (Mutex::new(0), Condvar::new()),
             started: AtomicBool::new(false),
@@ -181,13 +183,22 @@ impl QuotaGate {
         }
     }
 
+    fn codex_since(&self) -> Option<i64> {
+        super::accounts::codex_switched_at(self.logins.get()?)
+    }
+
     fn completed_pass(&self) -> Option<QuotaPass> {
-        let cache = self.cache.lock().ok()?;
-        if self.is_enabled() {
-            cache.clone()
-        } else {
-            None
+        let (since, mut pass) = self.cache.lock().ok()?.clone()?;
+        if !self.is_enabled() {
+            return None;
         }
+        // Discard a cached or in-flight scan across a switch, even after A -> B -> A.
+        if pass.readings.iter().any(|r| r.provider == QuotaProvider::Codex)
+            && since != self.codex_since()
+        {
+            pass.readings.retain(|r| r.provider != QuotaProvider::Codex);
+        }
+        Some(pass)
     }
 
     fn readings(&self) -> Vec<QuotaReading> {
@@ -208,6 +219,7 @@ impl QuotaGate {
             }
             return false;
         }
+        let since = self.codex_since();
         let Ok(out) = collect() else {
             // A failed scan cannot repeat an earlier authoritative inventory.
             if let Ok(mut c) = self.cache.lock() {
@@ -217,7 +229,7 @@ impl QuotaGate {
         };
         if let Ok(mut c) = self.cache.lock() {
             if self.is_enabled() {
-                *c = Some(out);
+                *c = Some((since, out));
                 return true;
             }
             *c = None;
@@ -416,7 +428,8 @@ fn spawn_quota_thread() {
 /// The background reader thread is never spawned and makes no provider calls until this is first
 /// called with `true`. Calling with `false` immediately empties cached readings and pauses the
 /// reader thread; calling with `true` again resumes it on the next wake without restarting.
-pub fn set_enabled(enabled: bool) {
+pub fn set_enabled(data: &Path, enabled: bool) {
+    GATE.logins.get_or_init(|| data.join("logins"));
     GATE.set_enabled(enabled, spawn_quota_thread);
 }
 
@@ -999,11 +1012,19 @@ fn codex_with(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis() as i64);
 
+    // The new login can be visible before its switch time is committed.
+    if gate.logins.get().is_some_and(|root| root.join(super::accounts::CODEX_JOURNAL).exists()) {
+        return Ok(None);
+    }
+    let switched = gate.codex_since();
     let rollouts = recent_rollouts(&dir.join("sessions"), gate)?;
     let mut fig: Option<(Figure, Option<String>)> = None;
     for p in &rollouts {
         gate.ensure_enabled()?;
+        // A resumed transcript keeps its creator ID even when another login supplied the figure.
         let matches = match read_meta(p) {
+            Some(Session { started_ms, .. })
+                if switched.is_some_and(|t| started_ms.is_none_or(|at| at <= t)) => false,
             Some(Session { creator: Some(c), .. }) => c == who.id,
             Some(Session { creator: None, started_ms: Some(at) }) => {
                 signed_in_ms.is_some_and(|s| at >= s)
@@ -1161,7 +1182,7 @@ fn last_weekly(path: &Path) -> Option<(Figure, Option<String>)> {
     records.find(|(f, _)| f.week().is_some()).or(Some(newest))
 }
 
-/// The claims of a JWT, unverified (only the email and plan are read from it).
+/// Unverified JWT claims for local account metadata and expiry checks.
 pub(super) fn jwt_claims(jwt: &str) -> Option<Value> {
     let payload = jwt.split('.').nth(1)?;
     serde_json::from_slice(&base64url(payload)?).ok()
@@ -1600,6 +1621,62 @@ mod tests {
         assert!(partial.week().is_none());
         assert_eq!(partial.limits[0].kind, "5h");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn codex_excludes_resumes_and_cached_figures_across_a_b_a() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+        let sessions = dir.join("sessions/2026/12/20");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let gate = QuotaGate::new();
+        gate.logins.set(dir.clone()).unwrap();
+        gate.set_enabled(true, || {});
+        let start = 1_800_000_000_000;
+        let install = |account: &str, at: i64| {
+            let auth = json!({"tokens":{"account_id":account}});
+            std::fs::write(dir.join("auth.json"), auth.to_string()).unwrap();
+            if at > 0 {
+                let mut state = json!({"automation":"off", "since":0, "moves":[], "version":0,
+                    "stopped":[], "last_switch":null});
+                let claude = state.clone();
+                state["last_switch"] = json!({"provider":"codex","reason":"manual","from":null,
+                    "to":account_key("codex",account),"at":rfc3339_ms(start + at)});
+                std::fs::write(dir.join("auto.json"), json!({"claude":claude,"codex":state}).to_string()).unwrap();
+            }
+        };
+        let write = |name: &str, creator: &str, began: i64, observed: i64, pct: u32| {
+            let meta = json!({"type":"session_meta","payload":{
+                "creator_account_id":creator, "timestamp":rfc3339_ms(start + began)}});
+            let reply = json!({"timestamp":rfc3339_ms(start + observed),"payload":{
+                "rate_limits":{"primary":{"window_minutes":10080,"used_percent":pct}}}});
+            std::fs::write(sessions.join(name), format!("{meta}\n{reply}\n")).unwrap();
+        };
+        let scan = || codex_with(&dir, &gate, session_meta, last_weekly).unwrap().unwrap();
+        install("a", 0);
+        write("original.jsonl", "a", 1, 2, 10);
+        assert_eq!(scan().used_pct, Some(10.0));
+        assert!(gate.poll_once(&mut || Ok(vec![scan()])));
+        install("b", 10);
+        write("original.jsonl", "a", 1, 50, 100); // A's session resumed on B.
+        write("b.jsonl", "b", 11, 12, 35);
+        assert_eq!(scan().used_pct, Some(35.0));
+        let journal = dir.join(crate::core::accounts::CODEX_JOURNAL);
+        std::fs::write(&journal, "{}").unwrap();
+        install("a", 0);
+        assert!(codex_with(&dir, &gate, session_meta, last_weekly).unwrap().is_none());
+        install("a", 20);
+        std::fs::remove_file(journal).unwrap();
+        assert!(gate.readings().is_empty());
+        write("edge.jsonl", "a", 20, 51, 99);
+        assert_eq!(scan().used_pct, None);
+        write("new.jsonl", "a", 21, 22, 15);
+        assert!(gate.poll_once(&mut || Ok(vec![scan()])));
+        assert_eq!(gate.readings()[0].used_pct, Some(15.0));
+        std::fs::write(dir.join("auto.json"), "{").unwrap();
+        assert!(gate.readings().is_empty());
+        assert_eq!(scan().used_pct, None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -25,7 +25,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 - **For one person.** It's built for an individual running their own fleet, not a team.
 - **Run it from source.** Clone it, build it, run it. You don't have to trust anyone's binaries, and when you or your agents improve something, send it back.
 
-The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. The [account commands](#switch-accounts) use those same CLIs. With automatic Claude switching enabled, the observer also checks parked Claude logins through Claude Code. These are AOC's only outside connections.
+The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. The [account commands](#switch-accounts) use those same CLIs. With automatic switching enabled, the observer checks parked logins through each provider's CLI. These are AOC's only outside connections.
 
 ## How it works
 
@@ -75,23 +75,28 @@ Record your current login, then answer **yes** to sign in to another account. Ch
 
 If you sign in by hand, `list` flags the change. Run `add` to record the live login and retire its older parked copy. Run `add` for a login that needs a fresh sign-in, too. AOC checks parked logins online through the provider's CLI before switching. A temporary failure leaves the current login in place. After an interruption, run `list` to recover and see whether a replacement is waiting for `use`.
 
-Claude switches enable `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in user settings so conversations can continue across your accounts. Claude may re-read the conversation at full cost. Codex requires ChatGPT sign-in stored in `auth.json`. Reload open VS Code windows to pick up the new Codex login.
+Claude switches enable `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in user settings so conversations can continue across your accounts. Claude may re-read the conversation at full cost.
 
-### Automatic Claude switching
+Codex needs one ChatGPT login in a regular `auth.json` file. AOC refuses symlinks, multiple saved sessions, API keys and keyring storage. Near a token renewal, wait a few minutes and try again.
 
-Automatic switching starts off. Record the current Claude login and add at least one more usable Claude login. On an approved machine with the observer running, use these commands.
+New Codex commands use the new login. Running processes keep their old login and can fail at renewal. Reload existing VS Code windows to change the panel's account. AOC never restarts Codex. After a switch, only sessions started since that switch supply local Codex quota.
+
+### Automatic switching
+
+Automation starts off on each machine. Record a live login and add a second usable login for each provider you want to enable. Run the observer on an approved machine.
 
 ```sh
-aoc accounts auto on
+aoc accounts auto on codex
 aoc accounts auto status
-aoc accounts auto off
+aoc accounts auto off claude
+aoc accounts auto on           # enable each provider that qualifies
 ```
 
-`auto on` also sets the Claude user setting above. A manual `use` pauses automation until the next `auto on`. `list` shows the state. Codex stays manual.
+Each command accepts `claude` or `codex` after the action. Omit the provider for both. Enabling Claude sets the user setting above. A manual `use` pauses only that provider until the next `auto on`. Both `list` and `auto status` show the states.
 
 If `auto status` says it cannot read `auto.json`, automation is off. Manual commands and switch recovery still work. Run `aoc accounts auto off` to replace a damaged settings file before enabling automation again.
 
-The observer follows the server's quota ranking, skipping unavailable logins and limits for models in use. It normally stays at least 30 minutes, then waits up to five more minutes to stagger moves across machines. Running out skips both waits. The cap of two automatic switches per hour always applies. Without a fresh plan or with `AOC_QUOTA=off`, it stays put. Paid extra usage never counts as available quota. If every account is out, continuing to work can still incur charges.
+The observer follows the server's quota ranking, skipping unavailable logins and limits for models in use. It normally stays at least 30 minutes, then waits up to five more minutes to stagger moves across machines. Running out skips both waits. Each provider has a cap of two automatic switches per hour. Without a fresh plan or with `AOC_QUOTA=off`, it stays put. Paid extra usage never counts as available quota. If every account is out, continuing to work can still incur charges.
 
 ## Account collector
 

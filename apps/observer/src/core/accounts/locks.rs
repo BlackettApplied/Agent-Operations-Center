@@ -1,4 +1,4 @@
-//! Claude's proper-lockfile directories, in the same order as the CLI.
+//! Take each provider's locks in the same order as its CLI.
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
@@ -7,7 +7,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{Home, Result};
 
-const BUSY: &str = "Claude is busy. Wait for it to finish and retry.";
+pub(super) const BUSY: &str = "The login is busy. Wait a few seconds and retry.";
+
+fn codex_lock(dir: &Path, name: &str, until: Instant) -> Result<File> {
+    let file = super::homes::lock_file(dir, name).map_err(|_| BUSY)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                thread::sleep(Duration::from_millis(50))
+            }
+            Err(_) => return Err(BUSY),
+        }
+    }
+}
 
 struct Held {
     path: PathBuf,
@@ -121,6 +134,7 @@ impl Drop for Held {
 }
 
 pub(super) struct Locks {
+    _codex: Option<[File; 2]>,
     held: Arc<Vec<Held>>,
     worker: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
 }
@@ -134,13 +148,17 @@ fn sibling(path: &Path) -> PathBuf {
 impl Locks {
     pub fn take(home: &Home) -> Result<Self> {
         let mut held = Vec::new();
+        let until = Instant::now() + Duration::from_secs(3);
         let Some(config) = &home.config else {
+            home.check_codex_store()?;
+            let auth = codex_lock(&home.dir, "auth.lock", until)?;
+            let json = codex_lock(&home.dir, "auth.json.lock", until)?;
             return Ok(Self {
+                _codex: Some([json, auth]),
                 held: Arc::new(held),
                 worker: None,
             });
         };
-        let until = Instant::now() + Duration::from_secs(3);
         for (path, secs) in [
             (home.dir.join(".oauth_refresh.lock"), 60),
             (sibling(&home.dir), 60),
@@ -162,6 +180,7 @@ impl Locks {
             }
         });
         Ok(Self {
+            _codex: None,
             held,
             worker: Some((tx, worker)),
         })

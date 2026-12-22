@@ -12,6 +12,7 @@ pub(crate) use worker::{Limit, Worker};
 mod tests;
 
 use aoc_protocol::wire::{AccountAutomation, AccountSwitch, SwitchDeferred, SwitchReason};
+pub(crate) use auto::codex_switched_at;
 use auto::Control;
 use std::fs;
 use std::io::{self, Write};
@@ -30,6 +31,7 @@ use crate::outbox::{
 };
 use login::{Home, Identity, Login, Storage};
 use switch::Generation;
+pub(crate) use switch::CODEX_JOURNAL;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const CHANGED: &str = "The login changed. Check the provider account before retrying.";
@@ -51,10 +53,14 @@ pub enum Accounts {
     },
     /// Show local logins
     List,
-    /// Switch to a label, a unique part of it, or a slot name
+    /// Switch by label or slot and pause that provider's automation
     Use { account: String },
-    /// Turn automatic Claude switching on or off, or show its state
-    Auto { action: Auto },
+    /// Control automatic switching for Claude and Codex on this machine
+    Auto {
+        action: Auto,
+        /// Omit to apply to both providers. On enables each with two usable logins.
+        provider: Option<Provider>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -144,7 +150,7 @@ fn resolve(path: PathBuf) -> Result<PathBuf> {
 
 impl Accounts {
     pub fn execute(self) -> std::result::Result<(), String> {
-        with_db(&default_data_dir(), false, |db| match self {
+        with_db(&default_data_dir(), None, |db| match self {
             Self::Add {
                 provider,
                 device_auth,
@@ -154,7 +160,7 @@ impl Accounts {
                 Ok(())
             }
             Self::Use { account } => db.select(&account).and_then(|i| db.switch(i)),
-            Self::Auto { action } => db.auto(action, now_ms()),
+            Self::Auto { action, provider } => db.auto(action, provider, now_ms()),
         })
         .map_err(String::from)
     }
@@ -168,7 +174,7 @@ fn machine_lock(home: &Path) -> Result<fs::File> {
 
 fn with_db<T>(
     data: &Path,
-    background: bool,
+    background: Option<Provider>,
     run: impl FnOnce(&mut AccountsDb<'_>) -> Result<T>,
 ) -> Result<T> {
     let home = quota::home_dir()
@@ -178,7 +184,7 @@ fn with_db<T>(
     let codex = quota::codex_home_dir().ok_or("Cannot find Codex's folder.")?;
     let root = resolve(data.into())?.join("logins");
     let _machine = machine_lock(&home)?;
-    if background {
+    if background.is_some() {
         homes::directory(&root).map_err(|_| "Cannot secure the login folder.")?;
     } else {
         files::directory(&root)?;
@@ -203,7 +209,7 @@ fn with_db<T>(
         cli: &cli::Native { home: &home },
         slots: vec![],
     };
-    db.open()?;
+    db.open_for(background)?;
     run(&mut db)
 }
 
@@ -236,7 +242,12 @@ struct Stage {
 }
 
 impl AccountsDb<'_> {
+    #[cfg(test)]
     fn open(&mut self) -> Result<()> {
+        self.open_for(None)
+    }
+
+    fn open_for(&mut self, only: Option<Provider>) -> Result<()> {
         for home in [&self.claude, &self.codex] {
             if home.dir.starts_with(&self.root) || self.root.starts_with(&home.dir) {
                 return Err("Keep provider homes separate from the logins folder.");
@@ -255,6 +266,9 @@ impl AccountsDb<'_> {
             {
                 return Err("Conflicting account slots. Check the local index.");
             }
+            if only.is_some_and(|p| p != slot.provider) {
+                continue;
+            }
             let dir = self.parked(slot).dir;
             if !dir.is_dir() {
                 files::directory(&dir)?;
@@ -262,8 +276,8 @@ impl AccountsDb<'_> {
                 homes::directory(&dir).map_err(|_| "Cannot secure the login folder.")?;
             }
         }
-        self.recover()?;
-        self.clear_stage()
+        self.recover(only)?;
+        self.clear_stage(only)
     }
 
     fn save(&self) -> Result<()> {
@@ -334,10 +348,8 @@ impl AccountsDb<'_> {
 
     fn list(&self) -> String {
         use std::fmt::Write;
-        let state = Control::status(&self.root);
-        let mut out = format!(
-            "Automatic Claude switching: {state}\nSlot\tProvider\tAccount\tState\tLogin expires\n"
-        );
+        let mut out = self.auto_status(None);
+        out.push_str("Slot\tProvider\tAccount\tState\tLogin expires\n");
         for p in [Provider::Claude, Provider::Codex] {
             let slots = || self.slots.iter().filter(|s| s.provider == p);
             if slots().next().is_none() {
@@ -519,7 +531,7 @@ impl AccountsDb<'_> {
             .cli
             .login(provider, &stage.dir, device)
             .and_then(|_| self.promote(&mut marker, &stage, &before, current));
-        self.clear_stage()?;
+        self.clear_stage(None)?;
         result
     }
 
@@ -612,11 +624,14 @@ impl AccountsDb<'_> {
     }
 
     // Only the durable index can authorize discarding the previous folder.
-    fn clear_stage(&self) -> Result<()> {
+    fn clear_stage(&self, only: Option<Provider>) -> Result<()> {
         let path = self.root.join(STAGE);
         let Some(stage) = files::json::<Stage>(&path)? else {
             return Ok(());
         };
+        if only.is_some_and(|p| p != stage.provider) {
+            return Ok(());
+        }
         let slots: Vec<Slot> = files::json(&self.root.join(INDEX))?.unwrap_or_default();
         for n in [Some(stage.number), stage.replaces].into_iter().flatten() {
             if slots

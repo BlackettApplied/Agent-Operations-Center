@@ -7,8 +7,10 @@ import { FRESH_MS, MINUTE, rankAccounts, type Sample } from "../src/quota/rankin
 const now = new Date("2026-12-22T18:00:00Z");
 const time = now.getTime();
 const a = "a".repeat(16), b = "b".repeat(16), c = "c".repeat(16);
+const claude = { provider: "claude_code", automation: "on", last_switch: null, deferred: null } as const;
+const codex = { ...claude, provider: "codex" } as const;
 const status: AccountStatus = {
-  automation: "on", last_switch: null, deferred: null,
+  providers: [claude],
   held: [{ provider: "claude_code", account: a, in_use: true, usable: true,
     login_expires_at: new Date(time + 3 * 24 * 60 * MINUTE).toISOString() }],
 };
@@ -44,15 +46,17 @@ test("old observers, collectors, paused machines and disabled quota receive no p
   expect(await accountPlan(db, now, "collector", true, status, fail)).toBeUndefined();
   expect(await accountPlan(db, now, "machine", false, status, fail)).toBeUndefined();
   for (const automation of ["off", "paused_by_hand"] as const) {
-    expect(await accountPlan(db, now, "machine", true, { ...status, automation }, fail)).toBeUndefined();
+    expect(await accountPlan(db, now, "machine", true, { ...status, providers: [{ ...claude, automation }] }, fail)).toBeUndefined();
   }
 });
 
 test("only opaque status survives and repeated switch notifications produce one short line", () => {
   const move: AccountSwitch = { provider: "claude_code", from: b, to: c, reason: "limit", at: now.toISOString() };
-  const raw = { ...status, last_switch: { ...move, label: "omit" }, held: [{ ...status.held[0], token: "omit" }] };
-  expect(cleanStatus(raw)).toEqual({ ...status, last_switch: move });
-  expect(cleanStatus({ ...raw, last_switch: { ...move, to: "x@example.test" } })).toBeUndefined();
+  const raw = { providers: [{ ...claude, last_switch: { ...move, label: "omit" } }], held: [{ ...status.held[0], token: "omit" }] };
+  expect(cleanStatus(raw)).toEqual({ ...status, providers: [{ ...claude, last_switch: move }] });
+  expect(cleanStatus({ ...raw, providers: [{ ...claude, last_switch: { ...move, to: "x@example.test" } }] })).toBeUndefined();
+  expect(cleanStatus({ ...status, providers: [codex, codex] })).toBeUndefined();
+  expect(cleanStatus({ ...status, providers: [{ ...codex, last_switch: move }] })).toBeUndefined();
   expect(switchLine("test-machine", move)).toBe(`[accounts] ${move.at} test-mac claude_code bbbbbb -> cccccc (limit)`);
   expect(switchLine("test-machine", move, move.at)).toBeUndefined();
 });
@@ -80,4 +84,27 @@ test("Claude automation warns only for missing Claude choices", async () => {
   expect(warnings(status, plan, now)?.missing).toEqual([c]);
   const codex = { ...status.held[0], provider: "codex" as const, account: c };
   expect(warnings({ ...status, held: [codex] }, plan, now)?.missing).toEqual([c]);
+});
+
+test("plans and warnings follow each provider independently", async () => {
+  const calls: string[] = [];
+  const both = async (_: unknown, p: "claude_code" | "codex") => {
+    calls.push(p);
+    return { from: b, ...rankAccounts(p, time, samples.map(s => ({ ...s, provider: p })), null) };
+  };
+  const machine: AccountStatus = {
+    providers: [{ ...claude, automation: "paused_by_hand" }, codex],
+    held: [...status.held, { ...status.held[0], provider: "codex", account: c }],
+  };
+  const plan = await accountPlan(db, now, "machine", true, machine, both);
+  expect(calls).toEqual(["codex"]);
+  expect(plan?.providers.map(p => p.provider)).toEqual(["codex"]);
+  expect(warnings(machine, plan, now)).toEqual({ missing: [b], expiring: [c] });
+  machine.providers = [claude, codex];
+  const partial = await accountPlan(db, now, "machine", true, machine, async (tx, p) => {
+    if (p === "claude_code") throw new Error("unavailable");
+    return both(tx, p);
+  });
+  expect(partial?.providers.map(p => p.provider)).toEqual(["codex"]);
+  expect(warnings(machine, partial, now)?.expiring).toEqual([a, c]);
 });
