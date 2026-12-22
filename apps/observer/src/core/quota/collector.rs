@@ -1,8 +1,8 @@
 //! Linux quota-only observer. One provider-owned home per login. The only
 //! persisted AOC data in a home is the last public reading and login status.
-mod homes;
+pub(in crate::core) mod homes;
 mod policy;
-mod providers;
+pub(in crate::core) mod providers;
 use homes::{lock, recover, scan, try_account};
 pub(crate) use policy::acknowledged;
 pub(super) use policy::Policy;
@@ -46,14 +46,15 @@ pub enum Collect {
     Remove { folder: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
     Codex,
 }
 
 impl Provider {
-    fn name(self) -> &'static str {
+    pub(in crate::core) fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",

@@ -146,6 +146,6 @@ export function rankAccounts(
   });
   if (!next) return stay("awaiting reset or two low readings");
   const leaving = held ? held.out : stopped ? "stop" : "no fresh reading";
-  const reason = leaving ?? (next.reset ? "reset" : "two low readings");
+  const reason = leaving ?? (next.reset ? "reset" : "resets sooner");
   return { choice: next.account, reason, ranking };
 }

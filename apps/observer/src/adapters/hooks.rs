@@ -962,7 +962,7 @@ pub fn normalize_path_for_compare(path: &Path) -> String {
     }
 }
 
-fn read_settings_json(path: &Path) -> Result<(Value, bool), String> {
+pub(crate) fn read_settings_json(path: &Path) -> Result<(Value, bool), String> {
     if !path.exists() {
         return Ok((Value::Object(Map::new()), false));
     }
@@ -984,6 +984,15 @@ fn read_settings_json(path: &Path) -> Result<(Value, bool), String> {
 }
 
 fn write_settings_with_backup(path: &Path, root: &Value, existed: bool) -> Result<(), String> {
+    write_settings_using(path, root, existed, |bytes| fs::write(path, bytes))
+}
+
+pub(crate) fn write_settings_using(
+    path: &Path,
+    root: &Value,
+    existed: bool,
+    write: impl FnOnce(&[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -1009,7 +1018,7 @@ fn write_settings_with_backup(path: &Path, root: &Value, existed: bool) -> Resul
     serialized.push('\n');
 
     // Always write BOM-free UTF-8 (critical for Codex hooks.json on Windows).
-    fs::write(path, serialized.as_bytes())
+    write(serialized.as_bytes())
         .map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(())
 }

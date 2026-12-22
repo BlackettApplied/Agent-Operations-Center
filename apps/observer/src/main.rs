@@ -19,6 +19,9 @@ struct Cli {
 enum Command {
     /// Run the observer daemon loop
     Run(core::RunArgs),
+    /// Manage local Claude Code and Codex sign-ins
+    #[command(subcommand)]
+    Accounts(core::accounts::Accounts),
     /// Manage the Linux account collector
     #[command(subcommand)]
     Collect(core::quota::collector::Collect),
@@ -54,15 +57,19 @@ fn main() -> ExitCode {
         init_stderr_logging();
     }
 
-    let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
-    tracing::debug!(
-        major = proto.major,
-        minor = proto.minor,
-        command = ?cli.command,
-        "aoc invoked"
-    );
+    // Keep account selectors out of debug logs.
+    if !matches!(cli.command, Command::Accounts(_)) {
+        let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
+        tracing::debug!(
+            major = proto.major,
+            minor = proto.minor,
+            command = ?cli.command,
+            "aoc invoked"
+        );
+    }
 
     match cli.command {
+        Command::Accounts(cmd) => report("accounts", cmd.execute()),
         Command::Run(args) => report("run", core::run(args)),
         Command::Collect(cmd) => report("collect", cmd.execute()),
         Command::Status(args) => report("status", core::status(args)),

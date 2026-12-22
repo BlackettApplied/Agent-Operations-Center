@@ -369,7 +369,7 @@ fn claude_auth_stamp(config_path: &Path, creds_path: &Path) -> ClaudeAuthStamp {
     }
 }
 
-fn claude_paths() -> Option<(PathBuf, PathBuf)> {
+pub(super) fn claude_paths() -> Option<(PathBuf, PathBuf)> {
     let home = home()?;
     let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
@@ -1151,7 +1151,7 @@ fn last_weekly(path: &Path) -> Option<(Figure, Option<String>)> {
 }
 
 /// The claims of a JWT, unverified (only the email and plan are read from it).
-fn jwt_claims(jwt: &str) -> Option<Value> {
+pub(super) fn jwt_claims(jwt: &str) -> Option<Value> {
     let payload = jwt.split('.').nth(1)?;
     serde_json::from_slice(&base64url(payload)?).ok()
 }

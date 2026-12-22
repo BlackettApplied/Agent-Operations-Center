@@ -33,7 +33,7 @@ fn secure(path: &Path, directory: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn directory(path: &Path) -> io::Result<()> {
+pub(in crate::core) fn directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
@@ -84,7 +84,7 @@ pub(super) fn lock(root: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) fn try_account(root: &Path, name: &str) -> io::Result<Option<File>> {
+pub(in crate::core) fn try_account(root: &Path, name: &str) -> io::Result<Option<File>> {
     let file = lock_file(root, &format!(".lock-{name}"))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
@@ -168,7 +168,7 @@ pub(super) fn recover(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn available(root: &Path, prefix: &str) -> io::Result<String> {
+pub(in crate::core) fn available(root: &Path, prefix: &str) -> io::Result<String> {
     for n in 1usize.. {
         let name = format!("{prefix}-{n}");
         if !root.join(&name).try_exists()?
