@@ -174,6 +174,10 @@ account, has no Codex, and does not know about the fleet. Its lock handling is a
 3. Automatic switching on the pilot machines.
 4. Codex.
 5. The fleet, one machine at a time.
+6. Use up what is left. When every account of a provider is past 97%, go round them again, soonest
+   reset first, and work through the last few percent. Accounts without paid extra usage can run
+   until the provider stops them. Those with it must be left before 100%, by projected pace, because
+   going over bills the owner. One pass only, so machines do not bounce between nearly empty accounts.
 
 **The pilot passes when**, in the real VS Code extension with subagents, several windows and a
 session over 4 hours old:
