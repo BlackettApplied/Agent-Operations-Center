@@ -1,6 +1,7 @@
 //! Observer core: identity, config, enrollment, signing, transport, metrics, locking,
 //! binary installation, background service management, and status (Lane C).
 
+pub mod accounts;
 pub mod config;
 pub mod daemon;
 pub mod enroll;

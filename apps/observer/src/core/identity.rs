@@ -139,12 +139,12 @@ fn write_signing_key(path: &Path, key: &SigningKey) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn apply_windows_user_only_acl(path: &Path) {
+pub(super) fn windows_principal() -> Option<String> {
     use crate::core::platform::hidden_command;
 
     // Prefer `whoami` over %USERDOMAIN%\%USERNAME%: in OpenSSH/workgroup sessions,
     // USERDOMAIN can be "WORKGROUP" which icacls cannot map to a SID.
-    let principal = hidden_command("whoami")
+    hidden_command("whoami")
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -155,9 +155,14 @@ fn apply_windows_user_only_acl(path: &Path) {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-        });
+        })
+}
 
-    let Some(principal) = principal else {
+#[cfg(windows)]
+fn apply_windows_user_only_acl(path: &Path) {
+    use crate::core::platform::hidden_command;
+
+    let Some(principal) = windows_principal() else {
         return;
     };
 

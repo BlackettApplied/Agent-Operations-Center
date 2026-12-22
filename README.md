@@ -60,6 +60,20 @@ On Windows, turn on OpenSSH Server first ([how](docs/onboarding-a-machine.md#wor
 
 More detail: [Onboarding a machine](docs/onboarding-a-machine.md).
 
+## Switch accounts by hand
+
+Run these commands in a terminal on each machine. They work without the daemon. Check your plan's terms before using several subscriptions.
+
+```sh
+aoc accounts add claude        # or add codex, optionally with --device-auth
+aoc accounts list
+aoc accounts use claude-2      # also accepts a label or a unique part of it
+```
+
+Record your current login when prompted. Run `add` again to sign in through the provider's CLI in a private folder. Parked logins stay on this machine under `<data>/logins` or in the macOS login Keychain. Keep using the same `CLAUDE_CONFIG_DIR` and `CODEX_HOME` if you set them. Run `list` after an interruption to recover the switch.
+
+Claude switches enable `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in user settings so conversations can continue across your accounts. Claude may re-read the conversation at full cost. Codex requires ChatGPT sign-in stored in `auth.json`. Reload open VS Code windows to pick up the new Codex login.
+
 ## Account collector
 
 An optional Linux container keeps weekly quota visible for up to 64 Claude Code and Codex accounts, even when no dashboard machine is signed in. It uses its own logins. Machine rings still show the accounts in use on each machine. The Accounts row warns when a reading is late, a login needs attention or the collector goes offline.
