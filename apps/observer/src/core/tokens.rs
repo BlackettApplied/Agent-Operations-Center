@@ -3403,7 +3403,7 @@ mod tests {
 
         // Older file B has a valid line larger than byte_budget (400B > 250B, <= 600B cap),
         // followed by a huge oversized line (1500B > 600B cap), followed by another valid line.
-        let file_b = projects.join("p/older_large.jsonl");
+        let file_b = projects.join("p").join("older_large.jsonl");
         let large_valid = format!(
             r#"{{"type":"assistant","timestamp":"{ts}","requestId":"rb1","pad":"{}","message":{{"id":"mb1","model":"claude-sonnet-4-5","usage":{{"input_tokens":77,"output_tokens":13}}}}}}"#,
             "P".repeat(260)
