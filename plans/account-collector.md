@@ -15,7 +15,7 @@ changed. The collector adds readings for accounts; it does not replace machine r
 ## What exists
 
 - `apps/observer/src/core/quota.rs` reads Claude through `api.anthropic.com/api/oauth/profile`
-  and `/api/oauth/usage` with the token Claude Code keeps in `.credentials.json`, once a minute.
+  and `/api/oauth/usage` with the token Claude Code keeps in `.credentials.json`, every two minutes.
   It never renews that token, because renewing replaces the refresh token and signs Claude
   Code out on that machine.
 - Codex is read from the newest `rate_limits` record in session transcripts; there is no live

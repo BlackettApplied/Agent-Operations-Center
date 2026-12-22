@@ -83,9 +83,11 @@ function assess(history: Sample[], now: number, since: number, stops: readonly S
   }
 
   const elapsed = previous ? latest.observedAt - previous.observedAt : 0;
+  // Until the next reading. Claude is read every two minutes.
+  const ahead = latest.provider === "claude_code" ? 2 * MINUTE : MINUTE;
   const limits = windows(latest).map(({ kind, used_pct, resets_at }) => {
     const before = prior.find((p) => p.kind === kind);
-    const horizon = resets_at ? Math.min(MINUTE, Date.parse(resets_at) - latest.observedAt) : MINUTE;
+    const horizon = resets_at ? Math.min(ahead, Date.parse(resets_at) - latest.observedAt) : ahead;
     const projected = before ? used_pct + Math.max(0, used_pct - before.used_pct) * horizon / elapsed : null;
     const reason = used_pct >= 97 ? "limit" : projected !== null && projected > 100 ? "pace" : null;
     if (reason) {

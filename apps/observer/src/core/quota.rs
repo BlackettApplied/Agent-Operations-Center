@@ -2,7 +2,7 @@
 //! the wall can show how much of each account's week is left and the owner can switch before one
 //! runs out. An account is reported as soon as it is signed in, before there is a figure for it.
 //!
-//! - **Claude Code**: asks Anthropic once a minute with the login Claude Code keeps in
+//! - **Claude Code**: asks Anthropic every two minutes with the login Claude Code keeps in
 //!   `~/.claude/.credentials.json`: the profile endpoint says whose login it is (once per token)
 //!   and the usage endpoint gives the figure, so the figure is always credited to the token's own
 //!   account. The token is only ever sent there, is never stored or reported, and is never
@@ -35,6 +35,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const REFRESH: Duration = Duration::from_secs(60);
+/// Between usage requests for one Claude login. Once a minute gets refused after about nine
+/// requests, and each refusal costs `BACKOFF`. Just under two passes, so every second pass asks.
+const CLAUDE_REFRESH: Duration = Duration::from_secs(110);
 /// After the endpoint says to slow down.
 const BACKOFF: Duration = Duration::from_secs(10 * 60);
 const PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
@@ -89,6 +92,8 @@ struct QuotaGate {
     collector_policy: std::sync::OnceLock<std::sync::Arc<collector::Policy>>,
     wake: (Mutex<u64>, Condvar),
     started: AtomicBool,
+    /// An agent hit a limit: the next pass asks at once.
+    ask_now: AtomicBool,
 }
 
 impl QuotaGate {
@@ -100,6 +105,7 @@ impl QuotaGate {
             collector_policy: std::sync::OnceLock::new(),
             wake: (Mutex::new(0), Condvar::new()),
             started: AtomicBool::new(false),
+            ask_now: AtomicBool::new(false),
         }
     }
 
@@ -436,6 +442,7 @@ pub fn set_enabled(data: &Path, enabled: bool) {
 /// Wake the existing machine reader without bypassing policy or provider backoff.
 pub(super) fn request_refresh() {
     if GATE.is_enabled() {
+        GATE.ask_now.store(true, Ordering::Relaxed);
         let (generation, wake) = &GATE.wake;
         if let Ok(mut g) = generation.lock() {
             *g = g.wrapping_add(1);
@@ -707,6 +714,8 @@ struct ClaudeLive {
     last: Option<(String, Figure)>,
     /// No asking before this (rate limited).
     quiet_until: Option<Instant>,
+    /// When the last figure was read, to space out requests.
+    asked: Option<Instant>,
     /// A token the endpoint refused: not tried again until Claude Code writes a new one.
     refused: Option<[u8; 32]>,
 }
@@ -866,6 +875,15 @@ impl ClaudeLive {
             });
         }
 
+        // The last figure still stands. A new token or account is always asked about.
+        let ask_now = gate.ask_now.swap(false, Ordering::Relaxed);
+        if !ask_now && self.asked.is_some_and(|t| t.elapsed() < CLAUDE_REFRESH) {
+            if let Some(who) = known.clone().filter(|w| self.last.as_ref().is_some_and(|(id, _)| *id == w.id)) {
+                gate.ensure_enabled()?;
+                return Ok(AskOutcome::Resolved(who, None));
+            }
+        }
+
         let mut new_profile = None;
         let who = match known {
             Some(who) => who,
@@ -918,6 +936,7 @@ impl ClaudeLive {
         if let Some(profile) = new_profile {
             self.profile = Some(profile);
         }
+        self.asked = fig.is_some().then(Instant::now);
         Ok(AskOutcome::Resolved(who, fig))
     }
 
@@ -2149,6 +2168,47 @@ mod tests {
             cvar.notify_all();
         }
         handle.expect("worker spawned").join().unwrap();
+    }
+
+    #[test]
+    fn claude_usage_requests_are_spaced_out_except_for_a_new_token_or_a_limit() {
+        let dir = std::env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join(".claude.json");
+        let sign_in = |token: &str| {
+            let auth = serde_json::json!({"claudeAiOauth":{"accessToken":token,"expiresAt":now_ms() + 3_600_000}});
+            std::fs::write(dir.join(".credentials.json"), auth.to_string()).unwrap();
+        };
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let cache = Mutex::new(None);
+        let mut live = ClaudeLive::default();
+        let pass = |live: &mut ClaudeLive, account: &str, pct: u32| {
+            let mut asked = 0;
+            let reading = live
+                .read_with(&config_path, &dir, &cache, &gate, |_, url, _, _| {
+                    asked += usize::from(url == USAGE_URL);
+                    Ok(Answer::Body(if url == PROFILE_URL {
+                        serde_json::json!({"account":{"uuid":account}})
+                    } else {
+                        serde_json::json!({"seven_day":{"utilization":pct}})
+                    }))
+                })
+                .unwrap()
+                .unwrap();
+            (asked, reading.used_pct)
+        };
+        sign_in("one");
+        assert_eq!(pass(&mut live, "a", 10), (1, Some(10.0)));
+        assert_eq!(pass(&mut live, "a", 20), (0, Some(10.0)));
+        gate.ask_now.store(true, Ordering::Relaxed);
+        assert_eq!(pass(&mut live, "a", 30), (1, Some(30.0)));
+        assert_eq!(pass(&mut live, "a", 40), (0, Some(30.0)));
+        live.asked = Instant::now().checked_sub(CLAUDE_REFRESH);
+        assert_eq!(pass(&mut live, "a", 50), (1, Some(50.0)));
+        sign_in("two");
+        assert_eq!(pass(&mut live, "b", 60), (1, Some(60.0)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

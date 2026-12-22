@@ -86,6 +86,13 @@ describe("leave", () => {
     expect(rank([sample("a", 96), sample("a", 40, -1, MINUTE), b]).choice).toBe("a");
   });
 
+  test("Claude is projected two minutes ahead, the time to its next reading", () => {
+    const claude = (rows: Sample[]) => rankAccounts("claude_code", now,
+      rows.map((s) => ({ ...s, provider: "claude_code" })), held("a", 1)).choice;
+    expect(claude([sample("a", 95), sample("a", 91, first, 2 * MINUTE), b])).toBe("a");
+    expect(claude([sample("a", 95), sample("a", 89, first, 2 * MINUTE), b])).toBe("b");
+  });
+
   test("model limits and stops exclude only those models, a throttle never forces a move", () => {
     const rows = [sample("a", 20, first, 0, limit("week:opus", 97), limit("week:fast", 95)),
       sample("a", 20, first, MINUTE, limit("week:fast", 89)), b];
