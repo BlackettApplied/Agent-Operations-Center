@@ -3,6 +3,7 @@
 //! All structs serialize with camelCase field names. All timestamps are `Ts` (`u64` epoch ms,
 //! exported to TypeScript as `number`).
 
+use crate::wire::{AccountAutomation, SwitchReason};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
@@ -49,6 +50,24 @@ pub struct WallSnapshot {
     pub exchange: Option<ExchangeStatus>,
     #[serde(default)]
     pub collectors: Vec<Collector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub quota_alerts: Option<Vec<QuotaAlert>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaAlert {
+    pub provider: Provider,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub since: Ts,
+    pub account: String,
+    pub label: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub resets_at: Option<Ts>,
+    pub unread: u32,
+    pub billing_machines: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -449,6 +468,34 @@ pub struct Machine {
     /// M2: observer version reported at startup.
     #[serde(default)]
     pub observer_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub accounts: Option<Vec<MachineAccount>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct MachineAccount {
+    pub provider: Provider,
+    pub account: Option<String>,
+    pub label: Option<String>,
+    pub automation: AccountAutomation,
+    pub waiting: Option<String>,
+    pub missing: Vec<String>,
+    pub expiring: Vec<String>,
+    pub switches: Vec<RecentSwitch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct RecentSwitch {
+    pub from: Option<String>,
+    pub to: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at: Ts,
+    pub reason: SwitchReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -662,6 +709,7 @@ mod tests {
             coverage: vec![],
             machine_attention: vec![],
             quotas: vec![],
+            quota_alerts: None,
             consultations,
             exchange,
         }

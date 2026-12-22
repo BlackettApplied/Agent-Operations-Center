@@ -8,6 +8,7 @@ import type { ExchangeStatus } from "./ExchangeStatus";
 import type { Header } from "./Header";
 import type { Machine } from "./Machine";
 import type { MachineAttentionItem } from "./MachineAttentionItem";
+import type { QuotaAlert } from "./QuotaAlert";
 import type { SessionRow } from "./SessionRow";
 
 /**
@@ -30,4 +31,4 @@ consultations?: Array<ConsultationItem>,
 /**
  * M6.5: whether the server can reach Exchange. Absent when Exchange is not configured.
  */
-exchange?: ExchangeStatus, collectors: Array<Collector>, };
+exchange?: ExchangeStatus, collectors: Array<Collector>, quotaAlerts?: Array<QuotaAlert>, };

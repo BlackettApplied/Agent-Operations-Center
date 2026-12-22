@@ -5,7 +5,7 @@ export type Provider = typeof PROVIDERS[number];
 export const MINUTE = 60_000;
 export const FRESH_MS = 5 * MINUTE;
 /** A failed read backs off for 10 minutes; that alone is no reason to leave an account. */
-const UNREAD_MS = 30 * MINUTE;
+export const UNREAD_MS = 30 * MINUTE;
 
 export interface Sample {
   provider: string;
@@ -35,7 +35,7 @@ function windows({ figure: f }: Sample): QuotaLimit[] {
   ];
 }
 
-function model(kind: string): string | undefined {
+export function model(kind: string): string | undefined {
   return /^(?:week|5h|\d+m):(.+)$/.exec(kind)?.[1];
 }
 

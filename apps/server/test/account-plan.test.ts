@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AccountStatus, AccountSwitch } from "@aoc/protocol";
 import { db } from "../src/db";
-import { accountPlan, cleanStatus, switchLine, warnings } from "../src/quota/accounts";
+import { accountPlan, cleanStatus, machineAccounts, switchLine, warnings, type StoredSnapshot } from "../src/quota/accounts";
 import { FRESH_MS, MINUTE, rankAccounts, type Sample } from "../src/quota/ranking";
 
 const now = new Date("2026-12-22T18:00:00Z");
@@ -36,7 +36,7 @@ test("committed first, exhausted omitted even with extra usage, model limits ret
       { account: b, observed_at: now.toISOString(), blocked_models: [] },
     ] }],
   });
-  expect(warnings(status, plan, now)).toEqual({ missing: [c], expiring: [a] });
+  expect(warnings(status, plan, now)?.claude_code).toEqual({ missing: [c], expiring: [a] });
   expect(await accountPlan(db, new Date(time + FRESH_MS + 1), "machine", true, status, rank)).toBeUndefined();
 });
 
@@ -81,9 +81,28 @@ test("an exhausted decision defers to the simulation, rejected returns are a las
 test("Claude automation warns only for missing Claude choices", async () => {
   const plan = (await accountPlan(db, now, "machine", true, status, rank))!;
   plan.providers.push({ ...plan.providers[0], provider: "codex" });
-  expect(warnings(status, plan, now)?.missing).toEqual([c]);
+  expect(warnings(status, plan, now)?.claude_code?.missing).toEqual([c]);
   const codex = { ...status.held[0], provider: "codex" as const, account: c };
-  expect(warnings({ ...status, held: [codex] }, plan, now)?.missing).toEqual([c]);
+  expect(warnings({ ...status, held: [codex] }, plan, now)?.claude_code?.missing).toEqual([c]);
+});
+
+test("only actionable problems and enabled login warnings reach the machine panel", async () => {
+  const plan = await accountPlan(db, now, "machine", true, status, rank);
+  const held = { ...status.held[0], account: c, usable: false, in_use: false,
+    login_expires_at: new Date(time + 3 * 86400000 + 1).toISOString() };
+  const account_status: AccountStatus = { ...status, held: [...status.held, held] };
+  const snapshot = { account_status, account_warnings: warnings(account_status, plan, now) } as StoredSnapshot;
+  expect(machineAccounts("desk", null, [], [])).toBeUndefined();
+  for (const deferred of ["delay", "no_plan", "dwell", "busy", "hourly_cap"] as const) {
+    account_status.providers = [{ ...claude, deferred }];
+    expect(machineAccounts("desk", snapshot, [], [])?.[0]).toMatchObject({
+      account: a, label: null, missing: [c], expiring: [a], waiting: null,
+    });
+  }
+  account_status.providers = [{ ...claude, deferred: "verification" }];
+  expect(machineAccounts("desk", snapshot, [], [])?.[0].waiting).toBe("could not verify login");
+  account_status.providers = [{ ...claude, automation: "paused_by_hand" }];
+  expect(machineAccounts("desk", snapshot, [], [])?.[0]).toMatchObject({ missing: [], expiring: [] });
 });
 
 test("plans and warnings follow each provider independently", async () => {
@@ -99,12 +118,14 @@ test("plans and warnings follow each provider independently", async () => {
   const plan = await accountPlan(db, now, "machine", true, machine, both);
   expect(calls).toEqual(["codex"]);
   expect(plan?.providers.map(p => p.provider)).toEqual(["codex"]);
-  expect(warnings(machine, plan, now)).toEqual({ missing: [b], expiring: [c] });
+  expect(warnings(machine, plan, now)).toEqual({ codex: { missing: [b], expiring: [c] } });
   machine.providers = [claude, codex];
   const partial = await accountPlan(db, now, "machine", true, machine, async (tx, p) => {
     if (p === "claude_code") throw new Error("unavailable");
     return both(tx, p);
   });
   expect(partial?.providers.map(p => p.provider)).toEqual(["codex"]);
-  expect(warnings(machine, partial, now)?.expiring).toEqual([a, c]);
+  expect(warnings(machine, partial, now)).toMatchObject({
+    claude_code: { expiring: [a] }, codex: { expiring: [c] },
+  });
 });

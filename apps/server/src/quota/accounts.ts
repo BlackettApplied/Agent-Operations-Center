@@ -1,6 +1,8 @@
 import type {
-  AccountPlan, AccountStatus, AccountSwitch, ObserverRole, ProviderPlan, TelemetrySnapshot,
+  AccountPlan, AccountQuota, AccountStatus, AccountSwitch, MachineAccount, ObserverRole, Provider,
+  ProviderPlan, RecentSwitch, SwitchDeferred, TelemetrySnapshot,
 } from "@aoc/protocol";
+import { sql } from "drizzle-orm";
 import type { DbTx } from "../projection/engine";
 import { FRESH_MS, MINUTE, PROVIDERS } from "./ranking";
 import { currentRanking } from "./simulation";
@@ -83,18 +85,67 @@ export async function accountPlan(
 
 export type StoredSnapshot = TelemetrySnapshot & {
   last_account_switch_at?: Partial<Record<AccountSwitch["provider"], string>>;
-  account_warnings?: { missing: string[]; expiring: string[] };
+  account_warnings?: Partial<Record<Provider, { missing: string[]; expiring: string[] }>>;
 };
 
 export function warnings(status: AccountStatus | undefined, plan: AccountPlan | undefined, now: Date) {
   if (!status) return;
-  const on = new Set(status.providers.filter(p => p.automation === "on").map(p => p.provider));
-  const missing = (plan?.providers ?? []).filter(p => on.has(p.provider) &&
-    !status.held.some(h => h.provider === p.provider && h.account === p.ranked[0].account && h.usable))
-    .map(p => p.ranked[0].account);
-  const expiring = status.held.filter(h => on.has(h.provider) && h.login_expires_at &&
-    Date.parse(h.login_expires_at) <= now.getTime() + 3 * 24 * 60 * MINUTE).map(h => h.account);
-  return { missing, expiring };
+  const result: NonNullable<StoredSnapshot["account_warnings"]> = {};
+  for (const { provider, automation } of status.providers) {
+    if (automation !== "on") continue;
+    const next = plan?.providers.find(p => p.provider === provider)?.ranked[0]?.account;
+    const held = status.held.filter(h => h.provider === provider);
+    const missing = next && !held.some(h => h.account === next && h.usable) ? [next] : [];
+    const expiring = held.filter(h => h.login_expires_at &&
+      Date.parse(h.login_expires_at) <= now.getTime() + 3 * 24 * 60 * MINUTE).map(h => h.account);
+    result[provider] = { missing, expiring };
+  }
+  return result;
+}
+
+export async function recordSwitch(tx: DbTx, id: string, move: AccountSwitch) {
+  await tx.execute(sql`
+    INSERT INTO account_switches (machine_id, provider, at, from_account, to_account, reason)
+    VALUES (${id}, ${move.provider}, ${move.at}, ${move.from}, ${move.to}, ${move.reason})
+    ON CONFLICT DO NOTHING
+  `);
+}
+
+type History = RecentSwitch & { machine: string; provider: Provider };
+
+export async function recentSwitches(tx: DbTx) {
+  return tx.execute<History>(sql`
+    SELECT machine_id AS machine, provider, from_account AS "from", to_account AS "to",
+      (extract(epoch FROM at) * 1000)::float8 AS at, reason
+    FROM (SELECT *, row_number() OVER (PARTITION BY machine_id ORDER BY at DESC, provider) AS n
+          FROM account_switches WHERE at >= now() - interval '30 days') recent
+    WHERE n <= 5 ORDER BY at DESC, provider
+  `);
+}
+
+const problems: Partial<Record<SwitchDeferred, string>> = {
+  login_changed: "login changed", no_login: "login needed",
+  verification: "could not verify login", unavailable: "account unavailable",
+};
+
+export function machineAccounts(
+  id: string, snapshot: StoredSnapshot | null, quotas: AccountQuota[], history: History[],
+): MachineAccount[] | undefined {
+  const status = cleanStatus(snapshot?.account_status);
+  if (!status?.providers.length) return;
+  return status.providers.map(({ provider, automation, deferred }) => {
+    const known = quotas.filter(q => q.provider === provider);
+    const account = status.held.find(h => h.provider === provider && h.in_use)?.account
+      ?? known.find(q => q.machineIds.includes(id))?.account ?? null;
+    const warning = automation === "on" ? snapshot?.account_warnings?.[provider] : undefined;
+    return {
+      provider, account, automation, label: known.find(q => q.account === account)?.label ?? null,
+      waiting: automation === "on" && deferred ? problems[deferred] ?? null : null,
+      missing: warning?.missing ?? [], expiring: warning?.expiring ?? [],
+      switches: history.filter(h => h.machine === id && h.provider === provider)
+        .map(({ from, to, at, reason }) => ({ from, to, at, reason })),
+    };
+  });
 }
 
 export function switchLine(id: string, move?: AccountSwitch | null, last?: string) {

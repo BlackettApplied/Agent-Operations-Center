@@ -43,6 +43,7 @@ import {
   MachineMissingRow,
   MachineNeedsYouRow,
   NeedsYouRow,
+  QuotaAlertRow,
   SessionRowView,
   TierSection,
   YourMoveRow,
@@ -104,7 +105,7 @@ function deriveVisualState(
 ): VisualState {
   if (status === "reconnecting") return "dropped";
   if (!snapshot) return "calm";
-  if (snapshot.header.needsYouCount > 0 || hasLiveMachineAttention) return "attention";
+  if (snapshot.header.needsYouCount > 0 || hasLiveMachineAttention || snapshot.quotaAlerts?.length) return "attention";
   if (snapshot.header.machinesMissing > 0) return "missing";
   return "calm";
 }
@@ -259,6 +260,7 @@ export function Wall({
   const exchangeDown = exchangeUnreachable(snapshot);
 
   const machineAttention = snapshot?.machineAttention ?? [];
+  const quotaAlerts = snapshot?.quotaAlerts ?? [];
   const liveMachineAttention = machineAttention.filter((m) => m.freshness === "live");
   const lastKnownMachineAttention = machineAttention.filter((m) => m.freshness === "last_known");
 
@@ -306,7 +308,7 @@ export function Wall({
   // board would overflow, then it scrolls. Nothing is ever hidden or folded to make room; only
   // the owner collapses a tier. On phone (<=600px) the whole page scrolls in a single column.
   const layoutKey = snapshot
-    ? `${visualState}:${shownConsultations.length}:${consultAnswers.notices.length}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${collapsed.idle}:${collapsed.finished}`
+    ? `${visualState}:${shownConsultations.length}:${consultAnswers.notices.length}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${quotaAlerts.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${collapsed.idle}:${collapsed.finished}`
     : `empty:${status}`;
 
   useLayoutEffect(() => {
@@ -579,6 +581,11 @@ export function Wall({
         )}
 
         <main className="board" ref={boardRef}>
+          {quotaAlerts.length > 0 && (
+            <TierSection className="t-mm" icon={<WarnIcon />} label="Account quota" count={quotaAlerts.length}>
+              {quotaAlerts.map(a => <QuotaAlertRow key={a.provider} alert={a} now={boardNow} />)}
+            </TierSection>
+          )}
           {snapshot && h && missing.length > 0 && (
             <TierSection
               className="t-mm"

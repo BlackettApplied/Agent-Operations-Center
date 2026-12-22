@@ -68,7 +68,7 @@ import {
   recordSnapshotSample,
 } from "./metrics/store";
 import { buildWallSnapshot } from "./wall/builder";
-import { accountPlan, cleanStatus, switchLine, warnings, type StoredSnapshot } from "./quota/accounts";
+import { accountPlan, cleanStatus, recordSwitch, switchLine, warnings, type StoredSnapshot } from "./quota/accounts";
 import { quotaEnabled } from "./quota/config";
 import { cleanReadings, quotaHistory, recordQuotas, retireMissingLogins } from "./quota/store";
 import {
@@ -1104,8 +1104,13 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
     for (const { provider, last_switch } of status?.providers ?? []) {
       const line = switchLine(reg.machineId, last_switch, last[provider]);
       if (line && last_switch) {
-        lines.push(line);
-        last[provider] = last_switch.at;
+        try {
+          await tx.transaction((sp) => recordSwitch(sp, reg.machineId, last_switch));
+          lines.push(line);
+          last[provider] = last_switch.at;
+        } catch {
+          console.error(`[accounts] ${provider} switch history unavailable`);
+        }
       }
     }
     snapshot.last_account_switch_at = last;

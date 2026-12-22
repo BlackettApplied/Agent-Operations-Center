@@ -39,7 +39,7 @@ import { FRESH_MS } from "./ranking";
 /** A machine's account counts as signed in while its snapshots keep reporting it. */
 const SIGNED_IN_MS = 10 * 60_000;
 /** Accounts no machine has been signed in to for this long leave the wall (history is kept). */
-const FORGET_DAYS = 30;
+export const FORGET_DAYS = 30;
 /** Reset times of one week can differ this much between readings (Claude's carry jitter). */
 const SAME_WEEK = sql`interval '1 hour'`;
 const RETENTION_DAYS = 90;
@@ -406,6 +406,7 @@ export async function pruneQuotas(ex: Pick<DbTx, "execute"> = db): Promise<void>
     sql`DELETE FROM account_quota_minutes WHERE bucket_at < now() - make_interval(days => ${RETENTION_DAYS})`,
   );
   await ex.execute(sql`DELETE FROM quota_samples WHERE observed_at < now() - interval '1 hour'`);
+  await ex.execute(sql`DELETE FROM account_switches WHERE at < now() - interval '30 days'`);
   // The latest decision is also the restart position for a quiet provider.
   await ex.execute(sql`
     DELETE FROM quota_decisions d WHERE changed_at < now() - make_interval(days => ${RETENTION_DAYS})

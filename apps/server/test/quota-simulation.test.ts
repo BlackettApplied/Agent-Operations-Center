@@ -49,7 +49,7 @@ test.skipIf(!url)("atomic readings, replay, source conflicts and restart in Post
   try {
     await drizzle(client, { schema }).transaction(async (tx) => {
       for (const name of ["account_quotas", "machine_accounts", "collector_logins", "account_quota_minutes",
-        "quota_samples", "quota_decisions"]) {
+        "quota_samples", "quota_decisions", "account_switches"]) {
         const table = sql.identifier(name);
         await tx.execute(sql`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING ALL) ON COMMIT DROP`);
       }

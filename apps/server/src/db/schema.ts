@@ -5,10 +5,13 @@ import type {
   Fact,
   MinimalInventory,
   ObserverRole,
+  Provider,
   QuotaLimit,
   QuotaReading,
+  SwitchReason,
 } from "@aoc/protocol";
 import type { StoredSnapshot } from "../quota/accounts";
+import type { Episode } from "../quota/episodes";
 import {
   bigint,
   boolean,
@@ -353,7 +356,7 @@ export const pushSubscriptions = pgTable(
     yourMove: boolean("your_move").notNull().default(false),
     /** Alert when a machine stops reporting (laptops going to sleep count too). */
     missing: boolean("missing").notNull().default(true),
-    /** Alert when an agent account's weekly quota runs out. */
+    /** Alert on low provider quota and exhausted account weeks. */
     quota: boolean("quota").notNull().default(true),
     userAgent: text("user_agent"),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -488,6 +491,26 @@ export const quotaDecisions = pgTable(
   },
   (table) => [primaryKey({ columns: [table.provider, table.changedAt] })],
 );
+
+export const accountSwitches = pgTable(
+  "account_switches",
+  {
+    machineId: uuid("machine_id").notNull().references(() => machines.id, { onDelete: "cascade" }),
+    provider: text("provider").$type<Provider>().notNull(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    fromAccount: text("from_account"),
+    toAccount: text("to_account").notNull(),
+    reason: text("reason").$type<SwitchReason>().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.machineId, table.provider, table.at] })],
+);
+
+/** One row per provider. No labels or push endpoints. */
+export const quotaEpisodes = pgTable("quota_episodes", {
+  provider: text("provider").$type<Provider>().primaryKey(),
+  state: jsonb("state").$type<Episode>().notNull(),
+  pending: uuid("pending").array().notNull(),
+});
 
 /** Health belongs to one collector login. The winning quota figure is shared. */
 export const collectorLogins = pgTable(

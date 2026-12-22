@@ -1716,6 +1716,20 @@
   color: var(--coral);
 }
 
+.row.quota-alert {
+  display: flex;
+  gap: 1.4rem;
+  font-size: 1.7rem;
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.quota-alert .verb {
+  margin-bottom: 0.5rem;
+  text-wrap: balance;
+}
+
 .mm .proj {
   font-size: 4.4rem;
   line-height: 1.08;
@@ -3415,6 +3429,34 @@ button.acct-card:disabled {
   padding-bottom: 0;
 }
 
+.mp-account {
+  font-size: 1.32rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.mp-login {
+  white-space: pre-line;
+  color: var(--amber);
+}
+
+.mp-move {
+  display: flex;
+  text-wrap: pretty;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.1rem 1rem;
+  margin-top: 0.4rem;
+  font-size: 1.2rem;
+  color: var(--ink-2);
+}
+
+.mp-move > div {
+  font: 1.05rem var(--mono);
+  color: var(--ink-3);
+}
+
 .mp-id-row {
   display: flex;
   align-items: center;
@@ -4123,6 +4165,11 @@ button.acct-card:disabled {
     padding: 1.4rem;
     border-radius: 1.1rem;
     row-gap: 0.85rem;
+  }
+
+  .row.quota-alert {
+    gap: 1rem;
+    font-size: 1.4rem;
   }
 
   .ny > .g,

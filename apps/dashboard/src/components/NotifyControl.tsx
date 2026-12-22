@@ -79,7 +79,7 @@ export function NotifyControl() {
                   checked={push.prefs.quota}
                   onChange={(e) => void push.setPrefs({ ...push.prefs, quota: e.target.checked })}
                 />
-                Account quota runs out
+                Account quota runs low
               </label>
               <label className="notify-opt">
                 <input

@@ -784,6 +784,29 @@ function buildAttention(now: number): WallSnapshot {
   ];
 
   const machines = baseMachines(ago);
+  const claude = "b6ce100a1f2e3d4c", spare = "5e1a9c0b7d3f2a10";
+  const codex = "c0de5a11e7a3b9f0", build = "c0de5a11e7a3b9f1";
+  machines[0].accounts = [
+    {
+      provider: "claude_code", account: claude, label: "work@example.com",
+      automation: "on", waiting: null, missing: [], expiring: [],
+      switches: [{ from: spare, to: claude, at: ago(42 * 60), reason: "limit" }],
+    },
+    {
+      provider: "codex", account: codex, label: "work@example.com",
+      automation: "on", waiting: null, missing: [], expiring: [],
+      switches: [{ from: build, to: codex, at: ago(75 * 60), reason: "fleet" }],
+    },
+  ];
+  machines[2].accounts = [{
+    provider: "claude_code", account: spare, label: "spare@example.com",
+    automation: "paused_by_hand", waiting: null, missing: [], expiring: [],
+    switches: [{ from: claude, to: spare, at: ago(680), reason: "manual" }],
+  }];
+  machines[3].accounts = [{
+    provider: "codex", account: null, label: null,
+    automation: "on", waiting: "login needed", missing: [codex], expiring: [], switches: [],
+  }];
   machines.push(
     {
       machineId: "m-studio",
@@ -849,8 +872,13 @@ function buildAttention(now: number): WallSnapshot {
       machineId: "collector-1", name: "Account collector", connectivity: "online",
       lastHeartbeatAt: ago(5), observerVersion: "0.2.0",
     }],
+    quotaAlerts: [{
+      provider: "claude_code", since: ago(80), account: claude, label: "work@example.com",
+      resetsAt: now + 2 * 86_400_000, unread: 2, billingMachines: ["workstation", "buildbox"],
+    }],
     quotas: [
-      ...baseQuotas(now),
+      ...baseQuotas(now).map(q => q.account === claude ? { ...q, usedPct: 97 }
+        : q.account === spare ? { ...q, usedPct: 99 } : q),
       {
         provider: "codex",
         account: "c0de5a11e7a3b9f1",

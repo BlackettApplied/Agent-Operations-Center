@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use aoc_protocol::view::{
     AccountQuota, AttentionItem, AttentionKind, AttentionStatus, AttentionTier, Confidence, CoverageGap,
     Evidence, EvidenceAtStyle, Fact, Freshness, Header, Machine, MachineConnectivity,
-    SessionCoverage, SessionRow, SessionState, Ts, WallSnapshot,
+    MachineAccount, QuotaAlert, RecentSwitch, SessionCoverage, SessionRow, SessionState, Ts, WallSnapshot,
 };
 use aoc_protocol::wire::{
     TurnStartedPayload, EventBatchRequest, EventEnvelope, EventSource, EventSourceKind, HostApp,
@@ -447,6 +447,21 @@ fn build_wall_attention() -> WallSnapshot {
         Machine {
             machine_id: "m-desk".to_string(),
             name: "workstation".to_string(),
+            accounts: Some(vec![MachineAccount {
+                provider: Provider::ClaudeCode,
+                account: Some("3f9a1c0d2b7e4a51".into()),
+                label: Some("dev@example.com".into()),
+                automation: aoc_protocol::wire::AccountAutomation::On,
+                waiting: None,
+                missing: vec![],
+                expiring: vec![],
+                switches: vec![RecentSwitch {
+                    from: Some("01d0ac0c0de00001".into()),
+                    to: "3f9a1c0d2b7e4a51".into(),
+                    at: ago(3600),
+                    reason: aoc_protocol::wire::SwitchReason::Fleet,
+                }],
+            }]),
             os: Os::Windows,
             connectivity: MachineConnectivity::Online,
             offline_silenced: false,
@@ -460,6 +475,7 @@ fn build_wall_attention() -> WallSnapshot {
         Machine {
             machine_id: "m-rip".to_string(),
             name: "buildbox".to_string(),
+            accounts: None,
             os: Os::Windows,
             connectivity: MachineConnectivity::Online,
             offline_silenced: false,
@@ -473,6 +489,7 @@ fn build_wall_attention() -> WallSnapshot {
         Machine {
             machine_id: "m-mbp".to_string(),
             name: "MacBook Pro".to_string(),
+            accounts: None,
             os: Os::Macos,
             connectivity: MachineConnectivity::Online,
             offline_silenced: false,
@@ -486,6 +503,7 @@ fn build_wall_attention() -> WallSnapshot {
         Machine {
             machine_id: "m-mini".to_string(),
             name: "mini".to_string(),
+            accounts: None,
             os: Os::Macos,
             connectivity: MachineConnectivity::Online,
             offline_silenced: false,
@@ -499,6 +517,7 @@ fn build_wall_attention() -> WallSnapshot {
         Machine {
             machine_id: "m-air".to_string(),
             name: "air".to_string(),
+            accounts: None,
             os: Os::Macos,
             connectivity: MachineConnectivity::Online,
             offline_silenced: false,
@@ -1015,6 +1034,15 @@ fn build_wall_attention() -> WallSnapshot {
         collectors: vec![],
         coverage,
         machine_attention: vec![],
+        quota_alerts: Some(vec![QuotaAlert {
+            provider: Provider::ClaudeCode,
+            since: ago(60),
+            account: "3f9a1c0d2b7e4a51".into(),
+            label: Some("dev@example.com".into()),
+            resets_at: Some(T0 + 3 * 86_400_000),
+            unread: 0,
+            billing_machines: vec!["workstation".into(), "MacBook Pro".into()],
+        }]),
         quotas: vec![
             AccountQuota {
                 collector_id: None,
@@ -1027,7 +1055,7 @@ fn build_wall_attention() -> WallSnapshot {
                 pool: None,
                 label: Some("dev@example.com".to_string()),
                 plan: Some("Max".to_string()),
-                used_pct: Some(37),
+                used_pct: Some(98),
                 resets_at: Some(T0 + 3 * 86_400_000),
                 observed_at: Some(ago(60)),
                 source: "live".to_string(),

@@ -8,13 +8,16 @@
  * cannot read them. The server only needs outbound internet; the phone does not need to reach
  * the server to receive an alert.
  */
-import type { AccountQuota, ConsultationItem, QuotaProvider, WallSnapshot } from "@aoc/protocol";
+import type { AccountQuota, ConsultationItem, QuotaAlert, QuotaProvider, WallSnapshot } from "@aoc/protocol";
 import { eq, sql as dsql } from "drizzle-orm";
 import { generateVapidKeys, sendNotification } from "./webpush";
 import { db } from "../db";
 import { pushSubscriptions, serverSettings } from "../db/schema";
 import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
+import { wallBroadcaster } from "../wall/sse";
+import { quotaEnabled } from "../quota/config";
+import { acknowledge, refreshEpisodes } from "../quota/episodes";
 
 const VAPID_KEY = "vapid";
 /** The VAPID contact: the wall's public HTTPS address. Apple rejects every push (403
@@ -390,19 +393,81 @@ export function createConsultationPusher(deps: ConsultationPushDeps = defaultPus
   return { offer, deliveredTo: (key) => delivered.get(key) ?? new Set() };
 }
 
+export interface EpisodePushDeps {
+  sendOne: (sub: SubRow, alert: Alert, hooks: SendHooks) => Promise<boolean>;
+  acknowledge: (alert: QuotaAlert, id: string) => Promise<unknown>;
+}
+
+/** Each device gets the alert once. A failed send waits longer each time and never affects the
+ * other alerts; a failed acknowledgement is retried without sending again. */
+export function createEpisodePusher(deps: EpisodePushDeps) {
+  const tries = new Map<string, { failed: number; next: number; accepted: boolean }>();
+  return async (alert: QuotaAlert, subs: SubRow[], now: number) => {
+    await Promise.all(subs.map(async (sub) => {
+      const key = `${alert.provider}:${alert.since}:${sub.id}`;
+      const t = tries.get(key) ?? { failed: 0, next: 0, accepted: false };
+      if (now < t.next) return;
+      tries.set(key, t);
+      try {
+        if (!t.accepted) {
+          await deps.sendOne(sub, allOutAlert(alert, now), {
+            proceed: quotaEnabled, accepted: () => { t.accepted = true; }, retried: true,
+          });
+        }
+        if (t.accepted) {
+          await deps.acknowledge(alert, sub.id);
+          tries.delete(key);
+          return;
+        }
+      } catch (err) {
+        console.warn(`[quota] Account alert not finished, will retry (${(err as Error).name})`);
+      }
+      t.next = now + Math.min(60_000 * 2 ** t.failed++, 30 * 60_000);
+    }));
+  };
+}
+
+const pushEpisode = createEpisodePusher({ sendOne: send, acknowledge: (alert, id) => acknowledge(db, alert, id) });
+
+export function allOutAlert(a: QuotaAlert, now: number): Alert {
+  const name = clip(a.label ?? a.account.slice(0, 6), 100);
+  const reset = a.resetsAt === null ? "· reset time unknown" : `resets in ${fmtResetsIn(a.resetsAt - now)}`;
+  const unread = a.unread ? ` · Couldn't read ${a.unread} account${a.unread === 1 ? "" : "s"}` : "";
+  const billing = a.billingMachines.length ? `\nExtra usage can bill on: ${clip(a.billingMachines.join(", "), 600)}` : "";
+  return {
+    key: `all-out:${a.provider}:${a.since}`, category: "quota",
+    title: `All ${a.provider === "claude_code" ? "Claude" : "Codex"} accounts are nearly out`,
+    body: `${name} ${reset}${unread}${billing}`,
+  };
+}
+
 async function poll(): Promise<void> {
   if (polling) return;
   polling = true;
   try {
     const subs = await db.select().from(pushSubscriptions);
+    const devices = subs.filter(s => s.quota).map(s => s.id);
+    const episodes = await db.transaction(tx => refreshEpisodes(tx, new Date(), devices), {
+      isolationLevel: "repeatable read",
+    }).catch(() => {
+      console.error("[quota] Could not evaluate account alerts");
+      return { changed: false, deliveries: [] };
+    });
+    if (episodes.changed) wallBroadcaster.notifyChange();
     if (subs.length === 0) {
       // Nothing to notify; forget state so a new subscriber does not get a backlog.
       seen = null;
       quotaOut = null;
-      stop();
+      if (!quotaEnabled()) stop();
       return;
     }
     const snapshot = await buildWallSnapshot(runtime.currentSeq());
+    // These have their own delivery record and never enter the summary or startup seed.
+    for (const { provider, state, pending } of episodes.deliveries) {
+      const alert = snapshot.quotaAlerts?.find(a => a.provider === provider && a.since === state.since);
+      if (!alert) continue;
+      await pushEpisode(alert, subs.filter(s => pending.includes(s.id)), Date.now());
+    }
     const next = selectFresh(seen, alertsFrom(snapshot));
     const quota = quotaOutAlerts(snapshot.quotas ?? [], Date.now(), quotaOut);
     const fresh = [...next.fresh, ...quota.alerts];
@@ -449,11 +514,13 @@ export function payloadFor(alert: Alert): string {
   return JSON.stringify({ title: alert.title, body: alert.body, tag: alert.key, url: "/" });
 }
 
-/** For consultation pushes: a last check right before the transport call, and a hook that
- * records provider acceptance before any bookkeeping. */
+/** For pushes with their own delivery record: a last check right before the transport call, and a
+ * hook that records provider acceptance before any bookkeeping. */
 export interface SendHooks {
   proceed: () => boolean;
   accepted: () => void;
+  /** Sent again on failure, so one outage must not count as several towards removing the device. */
+  retried?: boolean;
 }
 
 async function send(sub: SubRow, alert: Alert, hooks?: SendHooks): Promise<boolean> {
@@ -486,6 +553,7 @@ async function send(sub: SubRow, alert: Alert, hooks?: SendHooks): Promise<boole
     console.warn(
       `[aoc-server] Push send failed (${status ?? "network"}): ${(err as Error).message}${reason ? ` ${reason}` : ""}`,
     );
+    if (hooks?.retried) return false;
     await db
       .update(pushSubscriptions)
       .set({ failures: dsql`${pushSubscriptions.failures} + 1` })
@@ -516,7 +584,7 @@ function stop(): void {
   }
 }
 
-/** Start watching the wall if anyone is subscribed (call at startup and on subscribe). */
+/** Quota episodes also drive the wall when there are no subscribers. */
 export function ensureRunning(): void {
   if (timer) return;
   timer = setInterval(() => void poll(), POLL_MS);

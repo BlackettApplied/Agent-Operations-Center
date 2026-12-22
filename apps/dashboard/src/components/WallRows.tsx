@@ -6,6 +6,7 @@ import type {
   Machine,
   MachineAttentionItem,
   Provider,
+  QuotaAlert,
   SessionRow,
 } from "@aoc/protocol";
 import { Fragment, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -43,7 +44,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { copyOrShow } from "../lib/clipboard";
-import { QuotaBars } from "./Quota";
+import { fmtResets, QuotaBars } from "./Quota";
 
 export type ConfKind = "confirmed" | "inferred" | "last_known";
 
@@ -945,6 +946,23 @@ export function SessionRowView({
       <div className="ev">{said}</div>
       <div className="act">{saidAge}</div>
       <div className="cap">{cap}</div>
+    </article>
+  );
+}
+
+export function QuotaAlertRow({ alert, now }: { alert: QuotaAlert; now: number }) {
+  const provider = alert.provider === "claude_code" ? "Claude" : "Codex";
+  return (
+    <article className="row mm quota-alert">
+      <span className="g"><WarnIcon /></span>
+      <div>
+        <div className="verb">All {provider} accounts are nearly out</div>
+        <div>
+          {alert.label ?? alert.account.slice(0, 6)} {fmtResets(alert.resetsAt, now) ?? "· reset time unknown"}
+          {alert.unread > 0 && ` · Couldn't read ${alert.unread} account${alert.unread === 1 ? "" : "s"}`}
+        </div>
+        {alert.billingMachines.length > 0 && <div>Extra usage can bill on: {alert.billingMachines.join(", ")}</div>}
+      </div>
     </article>
   );
 }

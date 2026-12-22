@@ -724,7 +724,26 @@
       "sessionCount": 0,
       "metrics": null,
       "coverage": [],
-      "observerVersion": null
+      "observerVersion": null,
+      "accounts": [
+        {
+          "provider": "claude_code",
+          "account": "3f9a1c0d2b7e4a51",
+          "label": "dev@example.com",
+          "automation": "on",
+          "waiting": null,
+          "missing": [],
+          "expiring": [],
+          "switches": [
+            {
+              "from": "01d0ac0c0de00001",
+              "to": "3f9a1c0d2b7e4a51",
+              "at": 1795802566000,
+              "reason": "fleet"
+            }
+          ]
+        }
+      ]
     },
     {
       "machineId": "m-rip",
@@ -797,7 +816,7 @@
       "pool": null,
       "label": "dev@example.com",
       "plan": "Max",
-      "usedPct": 37,
+      "usedPct": 98,
       "resetsAt": 1796065366000,
       "observedAt": 1795806106000,
       "source": "live",
@@ -850,5 +869,19 @@
       "signedOut": false
     }
   ],
-  "collectors": []
+  "collectors": [],
+  "quotaAlerts": [
+    {
+      "provider": "claude_code",
+      "since": 1795806106000,
+      "account": "3f9a1c0d2b7e4a51",
+      "label": "dev@example.com",
+      "resetsAt": 1796065366000,
+      "unread": 0,
+      "billingMachines": [
+        "workstation",
+        "MacBook Pro"
+      ]
+    }
+  ]
 }

@@ -59,6 +59,9 @@ export function useTabStatus(
           ? `(${needsYou}) Needs you · ${h.yourMoveCount} your move · AOC`
           : `(${needsYou}) Needs you · AOC`;
       setFavicon("#ffb62e", needsYou);
+    } else if (snapshot.quotaAlerts?.length) {
+      document.title = "Account quota low · AOC";
+      setFavicon("#ff7566", snapshot.quotaAlerts.length);
     } else if (h.yourMoveCount > 0) {
       document.title = `(${h.yourMoveCount}) Your move · AOC`;
       setFavicon("#8cc8ff", h.yourMoveCount);

@@ -98,6 +98,8 @@ If `auto status` says it cannot read `auto.json`, automation is off. Manual comm
 
 The observer follows the server's quota ranking, skipping unavailable logins and limits for models in use. It normally stays at least 30 minutes, then waits up to five more minutes to stagger moves across machines. Running out skips both waits. Each provider has a cap of two automatic switches per hour. Without a fresh plan or with `AOC_QUOTA=off`, it stays put. Paid extra usage never counts as available quota. If every account is out, continuing to work can still incur charges.
 
+Click a machine to see its accounts and last five switches. A warning on the tile tells you when to sign in again. If every Claude or Codex account AOC can read is nearly out, the wall shows the next weekly reset and where extra usage can bill. Turn on quota alerts to get the warning on your phone too.
+
 ## Account collector
 
 An optional Linux container keeps weekly quota visible for up to 64 Claude Code and Codex accounts, even when no dashboard machine is signed in. It uses its own logins. Machine rings still show the accounts in use on each machine. The Accounts row warns when a reading is late, a login needs attention or the collector goes offline.

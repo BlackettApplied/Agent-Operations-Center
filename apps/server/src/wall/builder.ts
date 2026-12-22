@@ -30,6 +30,7 @@ import {
   enrollmentRequests,
   machines,
   observerRegistrations,
+  quotaEpisodes,
 } from "../db/schema";
 import {
   backgroundSummary,
@@ -39,6 +40,9 @@ import {
 } from "../projection/engine";
 import { runtime } from "../state/runtime";
 import { wallQuotas } from "../quota/store";
+import { quotaEnabled } from "../quota/config";
+import { machineAccounts, recentSwitches } from "../quota/accounts";
+import { quotaAlerts } from "../quota/episodes";
 import { exchangeWallFields } from "../exchange/service";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
@@ -193,6 +197,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     collectors,
     sessionRows,
     openConditions,
+    quotas, episodes, history,
   } = await db.transaction(
     async (tx) => {
       const pendingCountRows = await tx
@@ -220,8 +225,13 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         new Set(approvedRegs.map((r) => r.machineId)),
       );
 
+      const quotas = await wallQuotas(tx);
+      const episodes = quotaEnabled() ? await tx.select({
+        provider: quotaEpisodes.provider, state: quotaEpisodes.state,
+      }).from(quotaEpisodes).orderBy(asc(quotaEpisodes.provider)) : [];
       if (approvedMachineIds.length === 0) {
         return {
+          quotas, episodes, history: [],
           pendingEnrollmentCount: pendingCount,
           collectors: [],
           machineRows: [] as (typeof machines.$inferSelect)[],
@@ -276,6 +286,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
 
       return {
         pendingEnrollmentCount: pendingCount,
+        quotas, episodes,
+        history: machineRows.some(m => m.latestSnapshot?.account_status) ? await recentSwitches(tx) : [],
         machineRows,
         collectors,
         sessionRows: sRows,
@@ -314,7 +326,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       collectors,
       coverage: [],
       machineAttention: [],
-      quotas: await wallQuotas(),
+      quotas, quotaAlerts: quotaAlerts(episodes, quotas, []),
       ...exchangeWallFields(serverTime),
     };
   }
@@ -390,6 +402,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       sessionCount: sessionCountByMachine.get(m.id) ?? 0,
       metrics: projectMachineMetrics(snap, lastHeartbeatAt, serverTime),
       coverage: projectMachineCoverage(snap, serverTime),
+      accounts: machineAccounts(m.id, snap, quotas, history),
       observerVersion: m.observerVersion ?? snap?.heartbeat?.observer_version ?? null,
     };
   });
@@ -714,7 +727,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     collectors,
     coverage: coverageDtos,
     machineAttention: machineAttentionDtos,
-    quotas: await wallQuotas(),
+    quotas, quotaAlerts: quotaAlerts(episodes, quotas, machineDtos),
     // M6.5: open Exchange consultations from server memory; no keys at all when Exchange is off.
     ...exchangeWallFields(serverTime),
   };

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { AccountQuota, Machine, SessionRow } from "@aoc/protocol";
 import { renderToStaticMarkup } from "react-dom/server";
-import { type MachineWork, MachineStrip } from "../src/components/MachinePanel";
+import { AccountsSection, type MachineWork, MachineStrip } from "../src/components/MachinePanel";
+import { QuotaAlertRow } from "../src/components/WallRows";
 import { barTitle, QuotaContext, quotaTitle } from "../src/components/Quota";
 import { createFixtureBundle } from "../src/fixtures/wallFixtures";
 
@@ -45,7 +46,7 @@ describe("machine quota bars and warnings", () => {
     }
     expect(html).not.toContain("spare@example.com");
     expect(html).not.toContain("ms-warning");
-    expect(html).toContain('title="Claude 7%\nCodex 22%\nAntigravity 54%"');
+    expect(html).toContain('title="Claude 3%\nCodex 22%\nAntigravity 54%"');
   });
 
   test("a bar shows the lowest readable account, including zero; missing agents keep their slot", () => {
@@ -132,5 +133,49 @@ describe("machine quota bars and warnings", () => {
     expect(html).toContain("no metrics");
     expect(html).not.toContain("q-bars");
     expect(html).not.toContain("ms-warning");
+  });
+});
+
+describe("account switching", () => {
+  const panel = (machine: Machine) => renderToStaticMarkup(
+    <QuotaContext.Provider value={{ quotas: wall.quotas, now }}>
+      <AccountsSection machine={machine} now={now} />
+    </QuotaContext.Provider>,
+  );
+
+  test("only the details show switches, labels, and the command to resume", () => {
+    expect(panel({ ...desk, accounts: undefined })).toBe("");
+    expect(panel(desk)).toContain("spare@example.com → work@example.com · account ran low");
+    expect(panel(desk)).toContain("build@example.com → work@example.com · week resets sooner");
+    expect(panel(desk)).toContain("switching on");
+    expect(tile(desk, wall.quotas)).not.toContain("switching on");
+    expect(tile(desk, wall.quotas)).not.toContain("account ran low");
+    const paused = panel(wall.machines.find(m => m.machineId === "m-mbp")!);
+    expect(paused).toContain("paused by hand");
+    expect(paused).toContain("aoc accounts auto on claude");
+  });
+
+  test("a missing or expiring login shares the hook warning and is readable in the panel", () => {
+    const mini = wall.machines.find(m => m.machineId === "m-mini")!;
+    const account = mini.accounts![0];
+    expect(panel(mini)).toContain("work@example.com · login needed\nrun aoc accounts add codex");
+    const both = tile({ ...wall.machines[1], accounts: [account] }, wall.quotas);
+    expect(both.match(/class="ms-warning /g)).toHaveLength(1);
+    expect(both).toContain("Codex: hooks not installed\nwork@example.com · login needed");
+    expect(both).toContain("run aoc accounts add codex");
+    const expiring = { ...account, missing: [], expiring: account.missing };
+    expect(tile({ ...mini, accounts: [expiring] }, wall.quotas)).toContain("login expires within 3 days");
+    for (const automation of ["off", "paused_by_hand"] as const) {
+      expect(tile({ ...mini, accounts: [{ ...expiring, automation }] }, wall.quotas)).not.toContain("accounts add");
+    }
+  });
+
+  test("all-out row includes the next reset, unread count and possible billing without a Connect action", () => {
+    const row = renderToStaticMarkup(<QuotaAlertRow alert={wall.quotaAlerts![0]} now={now} />);
+    expect(row).toContain("All Claude accounts are nearly out");
+    expect(row).toContain("work@example.com resets");
+    expect(row).toContain("read 2 accounts");
+    expect(row).toContain("Extra usage can bill on: workstation, buildbox");
+    expect(row).not.toContain("Connect");
   });
 });

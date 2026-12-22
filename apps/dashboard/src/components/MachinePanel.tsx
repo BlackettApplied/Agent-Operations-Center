@@ -1,5 +1,5 @@
-import type { Machine, MachineCoverage, MetricsRange, QuotaProvider, SessionRow } from "@aoc/protocol";
-import { type FormEvent, useEffect, useState } from "react";
+import type { AccountQuota, Machine, MachineAccount, MachineCoverage, MetricsRange, QuotaProvider, SessionRow } from "@aoc/protocol";
+import { type FormEvent, useContext, useEffect, useRef, useState } from "react";
 import type { MachinePatch, PatchMachine } from "../hooks/useWallStream";
 import {
   fmtAge,
@@ -23,7 +23,7 @@ import {
   WarnIcon,
 } from "./Icons";
 import { MachineUtilization } from "./metrics/MachineUtilization";
-import { QuotaBars, useQuotaFor } from "./Quota";
+import { QuotaBars, QuotaContext, useQuotaFor } from "./Quota";
 import { ConnectButton, CopyRustdeskButton } from "./WallRows";
 
 async function machinePatchError(response: Response): Promise<string> {
@@ -55,7 +55,23 @@ function coverageWarning(cov: MachineCoverage): string | null {
   return null;
 }
 
+function accountName(quotas: AccountQuota[], provider: QuotaProvider, key: string) {
+  return quotas.find(q => q.provider === provider && q.account === key)?.label ?? key.slice(0, 6);
+}
+
+function loginWarning(a: MachineAccount | undefined, quotas: AccountQuota[]) {
+  if (a?.automation !== "on") return;
+  const keys = new Set([...a.missing, ...a.expiring]);
+  if (!keys.size) return;
+  const lines = [...keys].map(key => {
+    const reason = a.missing.includes(key) ? "login needed" : "login expires within 3 days";
+    return `${accountName(quotas, a.provider, key)} · ${reason}`;
+  });
+  return `${lines.join("\n")}\nrun aoc accounts add ${a.provider === "claude_code" ? "claude" : "codex"}`;
+}
+
 function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: SessionRow[]) {
+  const { quotas } = useContext(QuotaContext);
   const quota = useQuotaFor(provider, machine.machineId);
   const cov = machine.coverage.find((c) => c.provider === provider);
   // The observer probes both hook providers even on a machine that has never run them.
@@ -65,10 +81,12 @@ function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: Se
       (cov && (cov.hooksInstalled || cov.lastEventAt != null || cov.inboxDropped > 0 || cov.spoolBacklog > 0)) ||
       sessions.some((s) => s.machineId === machine.machineId && s.provider === provider),
   );
-  return { provider, quota, cov, seen, warning: seen && cov ? coverageWarning(cov) : null };
+  const hook = seen && cov ? coverageWarning(cov) : null;
+  const login = loginWarning(machine.accounts?.find(a => a.provider === provider), quotas);
+  return { provider, cov, warning: [hook, login].filter(Boolean).join("\n") };
 }
 
-/** Under the name: each agent whose hooks are not reporting, in the bars' order. */
+/** One warning per agent, in the bars' order. */
 function MachineWarnings({ machine, sessions }: { machine: Machine; sessions: SessionRow[] }) {
   const agents = [
     useMachineAgent(machine, HOOK_AGENTS[0], sessions),
@@ -88,6 +106,41 @@ function MachineWarnings({ machine, sessions }: { machine: Machine; sessions: Se
         </span>
       ))}
     </span>
+  );
+}
+
+const switchReasons = { fleet: "week resets sooner", limit: "account ran low", manual: "by hand" };
+
+export function AccountsSection({ machine, now }: { machine: Machine; now: number }) {
+  const { quotas } = useContext(QuotaContext);
+  if (!machine.accounts?.length) return null;
+  return (
+    <section className="mp-section">
+      <h4 className="mp-sec-title">Accounts</h4>
+      {machine.accounts.map(a => {
+        const paused = a.automation === "paused_by_hand";
+        const warning = loginWarning(a, quotas);
+        const name = (key: string) => accountName(quotas, a.provider, key);
+        return (
+          <div className="mp-account" key={a.provider}>
+            <div>
+              <b>{PROVIDER_LABEL[a.provider]}</b>
+              {` · ${a.account ? `on ${a.label ?? name(a.account)}` : "no account reported"} · `}
+              {paused ? "paused by hand" : `switching ${a.automation}`}
+            </div>
+            {paused && <div>Resume with <code>aoc accounts auto on {a.provider === "claude_code" ? "claude" : "codex"}</code></div>}
+            {a.waiting && !(a.missing.length > 0 && a.waiting === "login needed") && <div className="mp-login">{a.waiting}</div>}
+            {warning && <div className="mp-login">{warning}</div>}
+            {a.switches.map(s => (
+              <div className="mp-move" key={s.at}>
+                {s.from && `${name(s.from)} → `}{name(s.to)} · {switchReasons[s.reason]}
+                <div>{fmtAge(Math.max(0, now - s.at) / 1000)} ago ({fmtClock(s.at)})</div>
+              </div>
+            ))}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -281,6 +334,7 @@ export function MachinePanel({
 }: MachinePanelProps) {
   const machine = machines.find((m) => m.machineId === selectedMachineId) ?? machines[0] ?? null;
   const work = machine ? workByMachine?.[machine.machineId] : undefined;
+  const selectedTab = useRef<HTMLButtonElement>(null);
   const [range, setRange] = useState<MetricsRange>("24h");
 
   const [nameInput, setNameInput] = useState(machine?.name ?? "");
@@ -298,6 +352,7 @@ export function MachinePanel({
   // Sync form fields when switching selected machine or when server updates values
   useEffect(() => {
     if (!machine) return;
+    selectedTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setNameInput(machine.name);
     setRustdeskInput(machine.rustdeskId ? fmtRustdeskId(machine.rustdeskId) : "");
   }, [machine?.machineId, machine?.name, machine?.rustdeskId]);
@@ -473,6 +528,7 @@ export function MachinePanel({
                 key={m.machineId}
                 type="button"
                 className={`mp-tab${active ? " active" : ""}${tone}`}
+                ref={active ? selectedTab : undefined}
                 onClick={() => onSelectMachine(m.machineId)}
                 aria-pressed={active}
               >
@@ -514,6 +570,8 @@ export function MachinePanel({
               </span>
             </div>
           </section>
+
+          <AccountsSection machine={machine} now={boardNow} />
 
           <section className="mp-section">
             <h4 className="mp-sec-title">Offline alerts</h4>

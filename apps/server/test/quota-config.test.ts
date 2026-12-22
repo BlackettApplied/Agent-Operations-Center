@@ -205,6 +205,7 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
 
     let saved: StoredSnapshot | undefined;
     let rankingError = false;
+    let historyError = false;
     const makeFakeTx = () => {
       let locked = false;
       const fakeTx = {
@@ -237,6 +238,7 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
         execute: async (q: SQL) => {
           const compiled = pgDialect.sqlToQuery(q);
           executedSql.push(compiled.sql);
+          if (historyError && compiled.sql.includes("INSERT INTO account_switches")) throw new Error("unavailable");
           if (compiled.sql.includes("INSERT INTO account_quotas")) {
             return [{ used_pct: 42 }];
           }
@@ -310,8 +312,13 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       expect(await requestPlan(true)).toBeUndefined();
       expect(saved?.account_status).toBeUndefined();
       expect(saved?.last_account_switch_at).toEqual({ codex: nowIso });
+      historyError = true;
+      expect((await requestPlan())?.providers[0].provider).toBe("claude_code");
+      expect(saved?.last_account_switch_at).toEqual({ codex: nowIso });
+      historyError = false;
       expect((await requestPlan())?.providers[0].ranked[0].account).toBe("aaaa1111bbbb2222");
-      expect(saved?.account_warnings?.missing).toEqual(["aaaa1111bbbb2222"]);
+      expect(saved?.account_warnings?.claude_code?.missing).toEqual(["aaaa1111bbbb2222"]);
+      expect(executedSql.filter(s => s.includes("INSERT INTO account_switches"))).toHaveLength(2);
       expect(saved?.account_status?.providers[0].automation).toBe("on");
       const startup = await app.request(path, {
         method: "POST",

@@ -16,7 +16,7 @@ Per provider, the fleet uses **the account whose week resets soonest and still h
 
 - **Every limit counts**, not only the week: the per-model and 5-hour windows where a plan has
   them. Claude's Ultra plans report a week for all models and a second week for one model, and no
-  5-hour window. AOC reads only the first today, so the readers, protocol and storage grow first.
+  5-hour window. AOC reads both weeks.
 - **Leave** at 97% of any window, or earlier when the fleet's recent pace would pass 100% before
   the next reading. A limit stop from a session counts as out at once; a brief throttle does not.
   A stop on one model moves only machines working with that model.
@@ -158,9 +158,21 @@ its provider. Each provider has its own timing, cap, stops, plan version and ret
 The old flat `auto.json` supplies Claude's state. Codex starts off. Only Claude uses hook
 stops. Codex relies on quota readings.
 
-**Wall:** pause and resume per machine; a warning when a machine lacks a login
-for the chosen account or one expires within 3 days; a note of each switch and why; one alert
-when every account of a provider is out.
+**Wall.** Open a machine to see its accounts, whether switching is on, and its last five
+reported switches. AOC keeps 30 days of history. If two switches happen between heartbeats,
+only the last one is reported. A tile warns when switching is on and the next login is missing
+or unusable, or a login expires within three days. Pause and resume from the machine's terminal.
+
+When every fresh Claude or Codex reading is out, the wall shows one warning for that provider.
+An account that had room at its last reading, up to 30 minutes ago, holds the warning back.
+It names the next weekly reset, counts unread accounts and lists machines where extra usage
+can bill. A model limit alone does not trigger it. Devices with quota alerts on get a separate
+push, even when other alerts are grouped. A restart preserves the warning and pending pushes.
+
+Any fresh account with room clears the warning. Another warning needs a reading below 95%
+on all general limits or a passed reset. With no fresh readings, AOC starts no warning
+and keeps an existing one for 30 minutes. It returns without another push if they are
+still out. Turning quota collection off hides the warning.
 
 ## Costs and risks
 
