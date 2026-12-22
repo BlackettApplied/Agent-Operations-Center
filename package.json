@@ -16,6 +16,7 @@
     "fixtures:generate": "cargo run -p aoc-protocol --example sign_fixture",
     "fixtures:protocol": "cargo run -p aoc-protocol --example protocol_fixtures",
     "verify:fixtures": "bun run apps/server/src/auth/verify-fixtures.ts",
+    "quota:simulation": "bun run apps/server/src/quota/report.ts",
     "db:generate": "bun --filter @aoc/server db:generate",
     "db:migrate": "bun --filter @aoc/server db:migrate",
     "db:push": "bun --filter @aoc/server db:push"

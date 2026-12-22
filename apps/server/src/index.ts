@@ -12,6 +12,7 @@ import { startPriceRefresher } from "./usage/pricing";
 import { runConnectivityAndAgingSweep } from "./projection/engine";
 import { createConsultationPusher, ensureRunning as ensurePushNotifier } from "./push/notifier";
 import { quotaEnabled } from "./quota/config";
+import { startQuotaSimulation } from "./quota/simulation";
 import { runtime } from "./state/runtime";
 import { wallBroadcaster } from "./wall/sse";
 
@@ -24,6 +25,7 @@ await runtime.hydrateActivityFromDb().catch((err) => {
 
 ensurePushNotifier();
 startMetrics();
+startQuotaSimulation();
 startPriceRefresher();
 const exchangeOn = startExchange(() => wallBroadcaster.notifyChange(), createConsultationPusher().offer);
 

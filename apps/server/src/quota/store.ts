@@ -21,10 +21,12 @@ import {
   METRICS_RANGE_MS,
   METRICS_RANGE_STEP_SEC,
   type AccountQuota,
+  type ExtraUsage,
   type MetricsRange,
   type ObserverRole,
   type QuotaHistory,
   type QuotaHistoryAccount,
+  type QuotaLimit,
   type QuotaProvider,
   type QuotaReading,
 } from "@aoc/protocol";
@@ -32,6 +34,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import type { DbTx } from "../projection/engine";
 import { quotaEnabled } from "./config";
+import { FRESH_MS } from "./ranking";
 
 /** A machine's account counts as signed in while its snapshots keep reporting it. */
 const SIGNED_IN_MS = 10 * 60_000;
@@ -54,7 +57,6 @@ type Row = Record<string, unknown>;
 
 /** In the account upsert, comparing the incoming figure's week with the held one's. */
 const LATER_WEEK = sql`(EXCLUDED.resets_at > q.resets_at + ${SAME_WEEK})`;
-const EARLIER_WEEK = sql`(EXCLUDED.resets_at < q.resets_at - ${SAME_WEEK})`;
 /** The incoming figure replaces the held one: none held, the held week is over, a later week,
  *  a figure that knows its week replacing one that does not, or observed later. A figure for a
  *  week already over never replaces one held. (An incoming figure without a reset time counts
@@ -76,17 +78,52 @@ const WINS = sql`EXCLUDED.used_pct IS NOT NULL AND (
     OR q.observed_at IS NULL
     OR EXCLUDED.observed_at > q.observed_at
   ))
-)`;
-/** The same figure again: only the "as of" time moves on. */
-const SAME = sql`EXCLUDED.used_pct IS NOT NULL AND EXCLUDED.used_pct = q.used_pct
-  AND ${LATER_WEEK} IS NOT TRUE AND ${EARLIER_WEEK} IS NOT TRUE`;
+) OR (q.used_pct IS NULL AND EXCLUDED.observed_at IS NOT NULL
+  AND (q.observed_at IS NULL OR EXCLUDED.observed_at > q.observed_at))`;
 
 async function rows(ex: { execute: (q: SQL) => Promise<unknown> }, q: SQL): Promise<Row[]> {
   return (await ex.execute(q)) as unknown as Row[];
 }
 
 function text(v: unknown, max: number): string | null {
-  return typeof v === "string" && v.length > 0 && v.length <= max ? v : null;
+  if (typeof v !== "string" || !v.length || v.length > max) return null;
+  return /[\x00-\x1f\x7f\ud800-\udfff]/u.test(v) ? null : v;
+}
+
+function timestamp(value: unknown): number {
+  const ms = Date.parse(text(value, 64) ?? "");
+  return ms >= 0 && ms < Date.UTC(10000, 0, 1) ? ms : NaN;
+}
+
+function percent(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : null;
+}
+
+function cleanLimits(raw: unknown, used: number | null, reset: string | null): QuotaLimit[] | undefined {
+  if (!Array.isArray(raw)) return;
+  const limits = new Map<string, QuotaLimit>();
+  if (used !== null) limits.set("week", { kind: "week", used_pct: used, resets_at: reset });
+  for (const w of raw.slice(0, 32)) {
+    if (!w || typeof w !== "object" || limits.size >= 32) continue;
+    const kind = text(w.kind, 64);
+    const used_pct = percent(w.used_pct);
+    if (!kind || !/^[a-z0-9][a-z0-9_.:-]*$/.test(kind) || used_pct === null || limits.has(kind)) continue;
+    const label = text(w.label, 100);
+    const at = timestamp(w.resets_at);
+    limits.set(kind, {
+      kind, ...(label && { label }), used_pct,
+      resets_at: Number.isFinite(at) ? new Date(at).toISOString() : null,
+    });
+  }
+  return [...limits.values()];
+}
+
+function cleanExtra(raw: unknown): ExtraUsage | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const { enabled, used_cents, limit_cents } = raw as Record<string, unknown>;
+  if (typeof enabled !== "boolean") return;
+  const cents = (v: unknown) => typeof v === "number" && v >= 0 && v <= Number.MAX_SAFE_INTEGER ? v : null;
+  return { enabled, used_cents: cents(used_cents), limit_cents: cents(limit_cents) };
 }
 
 /** A pool as the database keys it: `''` for none. */
@@ -117,12 +154,15 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
     const pool = poolOf(q.pool);
     if (pool !== null && !POOL_RE.test(pool)) continue;
     if (pool !== null && IGNORED_POOLS.has(`${provider}:${pool}`)) continue;
-    const expires = typeof q.login_expires_at === "string" ? Date.parse(q.login_expires_at) : NaN;
-    const observed = typeof q.observed_at === "string" ? Date.parse(q.observed_at) : NaN;
-    const used = typeof q.used_pct === "number" ? q.used_pct : NaN;
+    const expires = timestamp(q.login_expires_at);
+    const observed = timestamp(q.observed_at);
+    const used = percent(q.used_pct);
+    const resets = timestamp(q.resets_at);
+    const reset = used !== null && Number.isFinite(resets) ? new Date(resets).toISOString() : null;
+    const limits = cleanLimits(q.limits, used, reset);
+    const extra_usage = cleanExtra(q.extra_usage);
     // Without a figure the account is still signed in.
-    const figure = Number.isFinite(used) && Number.isFinite(observed);
-    const resets = typeof q.resets_at === "string" ? Date.parse(q.resets_at) : NaN;
+    const figure = Number.isFinite(observed) && (used !== null || !!limits?.length || !!extra_usage);
     out.push({
       provider,
       account,
@@ -131,8 +171,10 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
       login_expires_at: Number.isFinite(expires) ? new Date(expires).toISOString() : null,
       signed_out: q.signed_out === true,
       plan: text(q.plan, 64),
-      used_pct: figure ? Math.min(100, Math.max(0, used)) : null,
-      resets_at: figure && Number.isFinite(resets) ? new Date(resets).toISOString() : null,
+      used_pct: figure ? used : null,
+      resets_at: figure ? reset : null,
+      ...(figure && limits && { limits }),
+      ...(figure && extra_usage && { extra_usage }),
       ...(observed > serverNow.getTime() ? { clamped: true } : {}),
       // Shown as "as of"; a clock running ahead must not show a time from the future.
       observed_at: figure ? new Date(Math.min(observed, serverNow.getTime())).toISOString() : null,
@@ -202,13 +244,17 @@ export async function recordQuotas(
     const held = await rows(
       tx,
       sql`
-      INSERT INTO account_quotas AS q (provider, account, pool, label, plan, used_pct, resets_at, observed_at, source, last_seen_at)
-      VALUES (${r.provider}, ${r.account}, ${pool}, ${r.label}, ${r.plan}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at}, ${r.source}, ${now})
+      INSERT INTO account_quotas AS q
+        (provider, account, pool, label, plan, used_pct, resets_at, observed_at, source, last_seen_at, limits, extra_usage)
+      VALUES (${r.provider}, ${r.account}, ${pool}, ${r.label}, ${r.plan}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at},
+        ${r.source}, ${now}, ${JSON.stringify(r.limits) ?? null}::jsonb, ${JSON.stringify(r.extra_usage) ?? null}::jsonb)
       ON CONFLICT (provider, account, pool) DO UPDATE SET
         label = COALESCE(EXCLUDED.label, q.label),
         plan = COALESCE(EXCLUDED.plan, q.plan),
         last_seen_at = EXCLUDED.last_seen_at,
         used_pct = EXCLUDED.used_pct,
+        limits = EXCLUDED.limits,
+        extra_usage = EXCLUDED.extra_usage,
         resets_at = COALESCE(EXCLUDED.resets_at, CASE WHEN q.resets_at > now() THEN q.resets_at END),
         source = EXCLUDED.source,
         observed_at = EXCLUDED.observed_at
@@ -216,6 +262,17 @@ export async function recordQuotas(
       RETURNING q.used_pct
     `,
     );
+    // A later machine figure can win the wall while the collector still wins the simulation.
+    if (!pool && r.provider !== "antigravity" && !r.clamped && !r.signed_out && r.observed_at
+        && r.used_pct !== null && Date.parse(r.observed_at) >= serverNow.getTime() - FRESH_MS) {
+      const { used_pct, resets_at, limits, extra_usage } = r;
+      await tx.execute(sql`
+        INSERT INTO quota_samples (provider, account, role, observed_at, figure)
+        VALUES (${r.provider}, ${r.account}, ${role}, ${r.observed_at},
+          ${JSON.stringify({ used_pct, resets_at, limits, extra_usage })}::jsonb)
+        ON CONFLICT DO NOTHING
+      `);
+    }
     if (role === "collector") {
       // Login health is independent of the winning figure. Replaying the same cached
       // answer every heartbeat must never make a stalled collector look current.
@@ -232,21 +289,13 @@ export async function recordQuotas(
       `);
     }
     if (held.length === 0) {
-      // Non-winning reading on an existing account: refresh presence metadata and advance
-      // `observed_at` for `SAME` without overwriting the held figure or writing quota history.
+      // Presence can advance independently. The figure and its timestamp stay together.
       await tx.execute(sql`
         UPDATE account_quotas AS q
         SET
           label = COALESCE(${r.label}, q.label),
           plan = COALESCE(${r.plan}, q.plan),
-          last_seen_at = ${now},
-          observed_at = CASE
-            WHEN ${SAME} THEN GREATEST(q.observed_at, EXCLUDED.observed_at)
-            ELSE q.observed_at
-          END
-        FROM (
-          VALUES (${r.used_pct}::real, ${r.resets_at}::timestamptz, ${r.observed_at}::timestamptz)
-        ) AS EXCLUDED (used_pct, resets_at, observed_at)
+          last_seen_at = ${now}
         WHERE q.provider = ${r.provider} AND q.account = ${r.account} AND q.pool = ${pool}
       `);
       continue;
@@ -351,9 +400,16 @@ export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
   return { range, stepSec: step, accounts: [...byAccount.values()] };
 }
 
-export async function pruneQuotas(): Promise<void> {
+export async function pruneQuotas(ex: Pick<DbTx, "execute"> = db): Promise<void> {
   if (!quotaEnabled()) return;
-  await db.execute(
+  await ex.execute(
     sql`DELETE FROM account_quota_minutes WHERE bucket_at < now() - make_interval(days => ${RETENTION_DAYS})`,
   );
+  await ex.execute(sql`DELETE FROM quota_samples WHERE observed_at < now() - interval '1 hour'`);
+  // The latest decision is also the restart position for a quiet provider.
+  await ex.execute(sql`
+    DELETE FROM quota_decisions d WHERE changed_at < now() - make_interval(days => ${RETENTION_DAYS})
+      AND EXISTS (SELECT 1 FROM quota_decisions newer
+        WHERE newer.provider = d.provider AND newer.changed_at > d.changed_at)
+  `);
 }

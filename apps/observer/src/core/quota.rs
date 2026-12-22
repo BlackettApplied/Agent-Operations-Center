@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aoc_protocol::wire::QuotaReading;
+use aoc_protocol::wire::{ExtraUsage, QuotaLimit, QuotaReading};
 use aoc_protocol::QuotaProvider;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -577,17 +577,50 @@ struct Identity {
     plan: Option<String>,
 }
 
-/// A figure for an account: weekly share used, when the window resets, when it was read.
+/// Keep the windows of one reply together, including when cached.
 #[derive(Clone, Debug)]
 struct Figure {
-    used: f64,
-    resets_at: Option<String>,
+    limits: Vec<QuotaLimit>,
+    extra_usage: Option<ExtraUsage>,
     at_ms: i64,
     source: &'static str,
 }
 
+impl Figure {
+    fn new(at_ms: i64, source: &'static str) -> Self {
+        Self { limits: Vec::new(), extra_usage: None, at_ms, source }
+    }
+
+    fn week(&self) -> Option<&QuotaLimit> {
+        self.limits.iter().find(|l| l.kind == "week")
+    }
+
+    fn add(&mut self, kind: &str, label: Option<&str>, used: f64, resets_at: Option<String>) {
+        if self.limits.len() >= 32 || kind.is_empty() || kind.len() > 64
+            || !kind.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        {
+            return;
+        }
+        let kind = kind.to_ascii_lowercase();
+        let resets_at = resets_at.filter(|s| !s.is_empty() && s.len() <= 64);
+        if let Some(existing) = self.limits.iter_mut().find(|l| l.kind == kind) {
+            if existing.resets_at.is_none() {
+                existing.resets_at = resets_at;
+            }
+            return;
+        }
+        self.limits.push(QuotaLimit {
+            kind,
+            label: label.filter(|s| s.len() <= 100 && !s.chars().any(char::is_control)).map(str::to_owned),
+            used_pct: used.clamp(0.0, 100.0) as f32,
+            resets_at,
+        });
+    }
+}
+
 /// `pool`: which of the account's weekly quotas, for an account with several (Antigravity).
 fn reading(provider: QuotaProvider, who: &Identity, pool: Option<&str>, fig: Option<&Figure>) -> QuotaReading {
+    let week = fig.and_then(Figure::week);
     QuotaReading {
         account: account_key(provider.as_str(), &who.id),
         login_expires_at: None,
@@ -596,8 +629,10 @@ fn reading(provider: QuotaProvider, who: &Identity, pool: Option<&str>, fig: Opt
         pool: pool.map(str::to_string),
         label: who.email.clone(),
         plan: who.plan.clone(),
-        used_pct: fig.map(|f| f.used.clamp(0.0, 100.0) as f32),
-        resets_at: fig.and_then(|f| f.resets_at.clone()),
+        used_pct: week.map(|w| w.used_pct),
+        resets_at: week.and_then(|w| w.resets_at.clone()),
+        limits: fig.map(|f| f.limits.clone()),
+        extra_usage: fig.and_then(|f| f.extra_usage.clone()),
         observed_at: fig.map(|f| rfc3339_ms(f.at_ms)),
         source: fig.map_or("none", |f| f.source).to_string(),
     }
@@ -606,6 +641,39 @@ fn reading(provider: QuotaProvider, who: &Identity, pool: Option<&str>, fig: Opt
 // ---------------------------------------------------------------------------
 // Claude Code
 // ---------------------------------------------------------------------------
+
+fn claude_usage(body: &Value, at_ms: i64, source: &'static str) -> Option<Figure> {
+    let mut fig = Figure::new(at_ms, source);
+    for (field, kind) in [("seven_day", "week"), ("five_hour", "5h")] {
+        let window = &body[field];
+        if let Some(used) = window["utilization"].as_f64() {
+            fig.add(kind, None, used, str_at(window, "/resets_at").map(str::to_owned));
+        }
+    }
+    // `is_active` only marks the limit that binds right now; the others count too.
+    for w in body["limits"].as_array().into_iter().flatten() {
+        let (Some(kind), Some(used)) = (str_at(w, "/kind"), w["percent"].as_f64()) else { continue };
+        let scope = &w["scope"];
+        let key = str_at(scope, "/scope_key").or_else(|| str_at(w, "/scope_key"))
+            .or_else(|| str_at(scope, "/model/scope_key"));
+        let label = str_at(scope, "/model/display_name").or_else(|| str_at(scope, "/display_name"));
+        let kind = match (kind, key) {
+            ("weekly_all", _) => "week".into(),
+            ("weekly_scoped", Some(key)) => format!("week:{key}"),
+            ("five_hour" | "five_hour_all", _) => "5h".into(),
+            _ => kind.to_owned(),
+        };
+        fig.add(&kind, label, used, str_at(w, "/resets_at").map(str::to_owned));
+    }
+    let extra = &body["extra_usage"];
+    let cents = |v: &Value| v.as_f64().filter(|n| *n >= 0.0);
+    fig.extra_usage = extra["is_enabled"].as_bool().map(|enabled| ExtraUsage {
+        enabled,
+        used_cents: cents(&extra["used_credits"]),
+        limit_cents: cents(&extra["monthly_limit"]),
+    });
+    (!fig.limits.is_empty() || fig.extra_usage.is_some()).then_some(fig)
+}
 
 #[derive(Default)]
 struct ClaudeLive {
@@ -728,13 +796,7 @@ impl ClaudeLive {
             if str_at(c, "/accountUuid") != Some(who.id.as_str()) {
                 return None;
             }
-            let week = c.pointer("/utilization/seven_day")?;
-            Some(Figure {
-                used: week.get("utilization")?.as_f64()?,
-                resets_at: week.get("resets_at").and_then(Value::as_str).map(str::to_string),
-                at_ms: c.get("fetchedAtMs")?.as_i64()?,
-                source: "cache",
-            })
+            claude_usage(&c["utilization"], c["fetchedAtMs"].as_i64()?, "cache")
         });
         let fig = match (live, cached) {
             (Some(l), Some(c)) => Some(if c.at_ms > l.at_ms { c } else { l }),
@@ -816,14 +878,7 @@ impl ClaudeLive {
         let fig = match fetch(self, USAGE_URL, token, fingerprint)? {
             Answer::Body(body) => {
                 gate.ensure_enabled()?;
-                body.get("seven_day").filter(|w| !w.is_null()).and_then(|week| {
-                    Some(Figure {
-                        used: week.get("utilization")?.as_f64()?,
-                        resets_at: week.get("resets_at").and_then(Value::as_str).map(str::to_string),
-                        at_ms: now_ms(),
-                        source: "live",
-                    })
-                })
+                claude_usage(&body, now_ms(), "live")
             }
             // Refused: Claude Code is signing in again, so its own record says who is signed in.
             Answer::Refused => {
@@ -951,7 +1006,9 @@ fn codex_with(
         }
         if let Some(candidate) = read_weekly(p) {
             gate.ensure_enabled()?;
-            if fig.as_ref().is_none_or(|(best, _)| candidate.0.at_ms >= best.at_ms) {
+            if fig.as_ref().is_none_or(|(best, _)| {
+                (candidate.0.week().is_some(), candidate.0.at_ms) >= (best.week().is_some(), best.at_ms)
+            }) {
                 fig = Some(candidate);
             }
         }
@@ -1046,7 +1103,30 @@ fn session_meta(path: &Path) -> Option<Session> {
     })
 }
 
-/// The newest record with a weekly window in the tail of a Codex transcript, and its plan.
+/// The app server and transcripts spell the same windows differently.
+fn codex_windows(fig: &mut Figure, limits: &Value, scope: Option<&str>) {
+    for name in ["primary", "secondary"] {
+        let w = &limits[name];
+        let mins = w["window_minutes"].as_u64().or_else(|| w["windowDurationMins"].as_u64());
+        let used = w["used_percent"].as_f64().or_else(|| w["usedPercent"].as_f64());
+        let (Some(mins), Some(used)) = (mins, used) else { continue };
+        let mut kind = match mins {
+            0 => continue,
+            WEEK_MINS => "week".into(),
+            300 => "5h".into(),
+            n => format!("{n}m"),
+        };
+        if let Some(key) = scope {
+            kind.push(':');
+            kind.push_str(key);
+        }
+        let reset = w["resets_at"].as_i64().or_else(|| w["resetsAt"].as_i64())
+            .and_then(|s| s.checked_mul(1000)).map(rfc3339_ms);
+        fig.add(&kind, str_at(limits, "/limitName"), used, reset);
+    }
+}
+
+/// Prefer the newest record with a week. Keep a partial reply only if there is no week.
 fn last_weekly(path: &Path) -> Option<(Figure, Option<String>)> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
@@ -1055,25 +1135,19 @@ fn last_weekly(path: &Path) -> Option<(Figure, Option<String>)> {
     let mut buf = Vec::new();
     f.take(CODEX_TAIL).read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
-    text.lines().rev().filter(|l| l.contains("\"rate_limits\"")).find_map(|l| {
+    let mut records = text.lines().rev().filter(|l| l.contains("\"rate_limits\"")).filter_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
         let limits = v.pointer("/payload/rate_limits").filter(|r| r.is_object())?;
-        let week = ["primary", "secondary"]
-            .iter()
-            .filter_map(|k| limits.get(*k).filter(|w| !w.is_null()))
-            .find(|w| w.get("window_minutes").and_then(Value::as_u64) == Some(WEEK_MINS))?;
-        let fig = Figure {
-            used: week.get("used_percent")?.as_f64()?,
-            resets_at: week
-                .get("resets_at")
-                .and_then(Value::as_i64)
-                .and_then(|s| s.checked_mul(1000))
-                .map(rfc3339_ms),
-            at_ms: crate::outbox::time::rfc3339_to_ms(str_at(&v, "/timestamp")?)?,
-            source: "transcript",
-        };
-        Some((fig, str_at(limits, "/plan_type").map(str::to_string)))
-    })
+        let at = crate::outbox::time::rfc3339_to_ms(str_at(&v, "/timestamp")?)?;
+        let mut fig = Figure::new(at, "transcript");
+        codex_windows(&mut fig, limits, None);
+        (!fig.limits.is_empty()).then(|| (fig, str_at(limits, "/plan_type").map(str::to_string)))
+    });
+    let newest = records.next()?;
+    if newest.0.week().is_some() {
+        return Some(newest);
+    }
+    records.find(|(f, _)| f.week().is_some()).or(Some(newest))
 }
 
 /// The claims of a JWT, unverified (only the email and plan are read from it).
@@ -1390,12 +1464,10 @@ fn agy_figure(bucket: &Value, now: i64) -> Option<Figure> {
         }
     }
     .clamp(0.0, 1.0);
-    Some(Figure {
-        used: (1.0 - remaining) * 100.0,
-        resets_at: resets_ms.filter(|_| remaining < 1.0).map(rfc3339_ms),
-        at_ms: now,
-        source: "live",
-    })
+    let mut fig = Figure::new(now, "live");
+    let reset = resets_ms.filter(|_| remaining < 1.0).map(rfc3339_ms);
+    fig.add("week", None, (1.0 - remaining) * 100.0, reset);
+    Some(fig)
 }
 
 #[cfg(test)]
@@ -1437,6 +1509,53 @@ mod tests {
     }
 
     #[test]
+    fn claude_reads_each_window_once_and_preserves_cents() {
+        let body = serde_json::json!({
+            "seven_day": {"utilization": 42.5, "resets_at":"2026-12-24T12:00:00Z"},
+            "five_hour": {"utilization": 18},
+            "limits": [
+                {"kind":"weekly_all","percent":42.5,"is_active":true},
+                {"kind":"weekly_scoped","scope":{"model":{"display_name":"Opus"},"scope_key":"OPUS"},
+                 "percent":98,"resets_at":"2026-12-25T12:00:00Z","is_active":false},
+                {"kind":"future_window","percent":103,"resets_at":null},
+                null, {"kind":"unknown","percent":null}
+            ],
+            "extra_usage":{"is_enabled":true,"monthly_limit":2500,"used_credits":12.5}
+        });
+        let fig = claude_usage(&body, 123, "live").unwrap();
+        let who = Identity { id: "a".into(), email: None, plan: None };
+        let r = reading(QuotaProvider::ClaudeCode, &who, None, Some(&fig));
+        assert_eq!(r.used_pct, Some(42.5));
+        assert_eq!(r.resets_at.as_deref(), Some("2026-12-24T12:00:00Z"));
+        let limits = r.limits.unwrap();
+        assert_eq!(limits.iter().map(|l| l.kind.as_str()).collect::<Vec<_>>(),
+            ["week", "5h", "week:opus", "future_window"]);
+        assert_eq!(limits[2].label.as_deref(), Some("Opus"));
+        assert_eq!(limits[2].used_pct, 98.0);
+        assert_eq!(limits[3].used_pct, 100.0);
+        assert_eq!(r.extra_usage, Some(ExtraUsage {
+            enabled: true, limit_cents: Some(2500.0), used_cents: Some(12.5),
+        }));
+    }
+
+    #[test]
+    fn claude_accepts_partial_usage_and_a_week_only_in_limits() {
+        let parse = |v| claude_usage(&v, 123, "cache");
+        assert!(parse(Value::Null).is_none());
+        assert!(parse(serde_json::json!({"seven_day":null,"limits":null,"extra_usage":null})).is_none());
+        let fig = parse(serde_json::json!({
+            "seven_day":null, "five_hour":null,
+            "limits":[{"kind":"weekly_all","percent":0,"resets_at":"2026-12-24T12:00:00Z"}],
+            "extra_usage":{"is_enabled":false,"monthly_limit":null}
+        })).unwrap();
+        assert_eq!(fig.week().unwrap().used_pct, 0.0);
+        assert_eq!(fig.extra_usage, Some(ExtraUsage { enabled: false, limit_cents: None, used_cents: None }));
+        let short = parse(serde_json::json!({"five_hour":{"utilization":80}})).unwrap();
+        assert!(short.week().is_none());
+        assert_eq!(short.limits[0].kind, "5h");
+    }
+
+    #[test]
     fn codex_takes_the_newest_record_with_a_weekly_window() {
         let dir = std::env::temp_dir().join(format!("aoc-quota-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1460,8 +1579,15 @@ mod tests {
         assert_eq!(session_meta(&p).and_then(|s| s.creator).as_deref(), Some("acct-1"));
         let (fig, plan) = last_weekly(&p).unwrap();
         assert_eq!(fig.at_ms, crate::outbox::time::rfc3339_to_ms("2026-11-29T11:00:00.000Z").unwrap());
-        assert_eq!(fig.used, 37.0);
+        assert_eq!(fig.week().unwrap().used_pct, 37.0);
+        assert_eq!(fig.limits.len(), 2);
+        assert_eq!(fig.limits[0].kind, "5h");
+        assert_eq!(fig.limits[0].used_pct, 4.0);
         assert_eq!(plan.as_deref(), Some("pro"));
+        std::fs::write(&p, r#"{"timestamp":"2026-11-29T12:00:00Z","payload":{"rate_limits":{"primary":{"used_percent":9,"window_minutes":300},"secondary":null}}}"#).unwrap();
+        let (partial, _) = last_weekly(&p).unwrap();
+        assert!(partial.week().is_none());
+        assert_eq!(partial.limits[0].kind, "5h");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1505,8 +1631,8 @@ mod tests {
         {"bucketId":"3p-5h","displayName":"Five Hour Limit Remaining","window":"5h","remainingFraction":1}]}],
      "description":"Within each group, models share a weekly limit and a 5-hour limit."}}"#;
 
-    fn agy_bucket(json: &str) -> Option<Figure> {
-        agy_figure(&serde_json::from_str(json).unwrap(), 1_000)
+    fn agy_bucket(json: &str) -> Option<QuotaLimit> {
+        agy_figure(&serde_json::from_str(json).unwrap(), 1_000)?.week().cloned()
     }
 
     #[test]
@@ -1515,12 +1641,12 @@ mod tests {
         let keys: Vec<&str> = pools.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(keys, ["gemini", "3p"]);
         let gemini = pools[0].1.as_ref().unwrap();
-        assert_eq!(gemini.used, 100.0);
-        assert_eq!(gemini.resets_at.as_deref(), Some("2026-12-03T07:02:06.000Z"));
+        assert_eq!(gemini.week().unwrap().used_pct, 100.0);
+        assert_eq!(gemini.week().unwrap().resets_at.as_deref(), Some("2026-12-03T07:02:06.000Z"));
         assert_eq!((gemini.at_ms, gemini.source), (1_000, "live"));
         // Unused: its reset time is always a week from now, so it is not reported.
-        let unused = pools[1].1.as_ref().unwrap();
-        assert_eq!(unused.used, 0.0);
+        let unused = pools[1].1.as_ref().unwrap().week().unwrap();
+        assert_eq!(unused.used_pct, 0.0);
         assert_eq!(unused.resets_at, None);
         // Not a summary at all.
         assert!(agy_pools(&serde_json::json!({"code": "unauthenticated"}), 0).is_none());
@@ -1529,14 +1655,14 @@ mod tests {
     #[test]
     fn agy_omitted_fraction_is_used_up_only_when_the_bucket_says_when_it_resets() {
         let used_up = agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly","resetTime":"2026-12-03T07:02:06Z"}"#).unwrap();
-        assert_eq!(used_up.used, 100.0);
+        assert_eq!(used_up.used_pct, 100.0);
         assert_eq!(used_up.resets_at.as_deref(), Some("2026-12-03T07:02:06.000Z"));
         assert!(agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly"}"#).is_none());
         // The zero time is no reset time.
         assert!(agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly","resetTime":"1970-01-01T00:00:00Z"}"#).is_none());
         assert!(agy_bucket(r#"{"bucketId":"gemini-weekly","window":"weekly","resetTime":"soon"}"#).is_none());
         let part = agy_bucket(r#"{"window":"weekly","remainingFraction":0.25,"resetTime":"2026-12-03T07:02:06.123456Z"}"#).unwrap();
-        assert!((part.used - 75.0).abs() < 1e-9);
+        assert!((part.used_pct - 75.0).abs() < 1e-9);
         assert_eq!(part.resets_at.as_deref(), Some("2026-12-03T07:02:06.123Z"));
     }
 
@@ -2111,7 +2237,7 @@ mod tests {
                 weekly_calls += 1;
                 gate.set_enabled(false, || {});
                 Some((
-                    Figure { used: 50.0, resets_at: None, at_ms: 1000, source: "transcript" },
+                    Figure::new(1000, "transcript"),
                     Some("pro".into()),
                 ))
             },

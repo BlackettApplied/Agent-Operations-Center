@@ -23,7 +23,9 @@ Per provider, the fleet uses **the account whose week resets soonest and still h
   under 80%, from two fresh readings, and after at least 30 minutes on the current account.
   Running out overrides the 30 minutes.
 - **Readings:** the collector's win over a machine's. One older than 5 minutes is skipped, and so is
-  one from before a reset that has passed. One bad reading must not freeze the rest.
+  one from before a reset that has passed. One bad reading must not freeze the rest, and a missing one is
+  no reason to leave: stay until the current account has gone unread for 30 minutes.
+- **Unused accounts** can have no reset time yet, because the week starts on first use. They come last.
 - **Nothing has room:** stay put, alert once, move when the first account resets. Staying put does
   not stop paid extra usage. The usage reply says whether it is on, so AOC shows that.
 - Machines move a few at a time, at most two automatic switches an hour each.

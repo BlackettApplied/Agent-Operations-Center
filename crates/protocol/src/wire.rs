@@ -508,6 +508,33 @@ pub struct QuotaReading {
     pub login_expires_at: Option<String>,
     #[serde(default)]
     pub signed_out: bool,
+    // All reported windows, including the headline week.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub limits: Option<Vec<QuotaLimit>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub extra_usage: Option<ExtraUsage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+pub struct QuotaLimit {
+    // Open set of lowercase keys, e.g. week, 5h, week:opus.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub label: Option<String>,
+    pub used_pct: f32,
+    pub resets_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+pub struct ExtraUsage {
+    pub enabled: bool,
+    pub used_cents: Option<f64>,
+    pub limit_cents: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,6 +782,19 @@ mod tests {
         assert_eq!(collector.role, ObserverRole::Collector);
         request["role"] = "other".into();
         assert!(serde_json::from_value::<EnrollmentRequest>(request).is_err());
+    }
+
+    #[test]
+    fn older_quota_readings_round_trip_without_window_details() {
+        let old = serde_json::json!({
+            "provider":"codex", "account":"abcdef", "pool":null, "label":null, "plan":null,
+            "used_pct":42.0, "resets_at":null, "observed_at":"2026-12-22T00:00:00Z",
+            "source":"live", "login_expires_at":null, "signed_out":false
+        });
+        let reading: QuotaReading = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(reading.limits, None);
+        assert_eq!(reading.extra_usage, None);
+        assert_eq!(serde_json::to_value(reading).unwrap(), old);
     }
 
     #[test]
