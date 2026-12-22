@@ -1,7 +1,8 @@
 # Automatic account switching
 
 Status: approved by the owner on 2026-12-22, with sign-ins kept on each machine and only the
-providers' own tools used to sign in. Building steps 1 and 2 below.
+providers' own tools used to sign in. The simulation runs (`bun run quota:simulation` in the server
+container) and `aoc accounts` is built. Next: the pilot by hand, step 2 below.
 
 ## Problem
 
