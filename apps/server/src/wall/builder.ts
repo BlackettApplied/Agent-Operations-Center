@@ -44,6 +44,7 @@ import { quotaEnabled } from "../quota/config";
 import { machineAccounts, recentSwitches } from "../quota/accounts";
 import { quotaAlerts } from "../quota/episodes";
 import { exchangeWallFields } from "../exchange/service";
+import { buildTree, missingParents, nestAgents, workingSince } from "./agents";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
   needs_you: 0,
@@ -195,7 +196,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     pendingEnrollmentCount,
     machineRows,
     collectors,
-    sessionRows,
+    sessionRows, goneParents,
     openConditions,
     quotas, episodes, history,
   } = await db.transaction(
@@ -274,6 +275,19 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
           ),
         );
 
+      // Parents that already left the wall still link their runs to the lead above them.
+      const goneParents: typeof sRows = [];
+      for (let depth = 0; depth < 5; depth += 1) {
+        const ids = missingParents([...sRows, ...goneParents]);
+        const found = ids.length === 0 ? [] : await tx.select().from(agentSessions).where(and(
+          inArray(agentSessions.machineId, machineIds), inArray(agentSessions.providerSessionId, ids),
+        ));
+        const known = new Set([...sRows, ...goneParents].map((s) => s.id));
+        const added = found.filter((s) => !known.has(s.id));
+        if (added.length === 0) break;
+        goneParents.push(...added);
+      }
+
       const cRows = await tx
         .select()
         .from(conditions)
@@ -290,7 +304,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         history: machineRows.some(m => m.latestSnapshot?.account_status) ? await recentSwitches(tx) : [],
         machineRows,
         collectors,
-        sessionRows: sRows,
+        sessionRows: sRows, goneParents,
         openConditions: cRows,
       };
     },
@@ -349,26 +363,15 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
   });
 
   const sessionById = new Map<string, (typeof sessionRows)[number]>();
-  const sessionByProviderKey = new Map<string, (typeof sessionRows)[number]>();
-  for (const s of sessionRows) {
-    sessionByProviderKey.set(`${s.machineId}|${s.provider}|${s.providerSessionId}`, s);
-  }
-  // Agent-spawned runs (a `codex exec` worker under a Claude lead, ...) fold into their lead
-  // while the lead is live: its background label already counts them (M2).
-  const isFoldedChild = (s: (typeof sessionRows)[number]): boolean => {
-    if (!s.parentProvider || !s.parentProviderSessionId) return false;
-    const parent = sessionByProviderKey.get(
-      `${s.machineId}|${s.parentProvider}|${s.parentProviderSessionId}`,
-    );
-    return parent !== undefined && parent.endedAt === null && parent.state !== "finished";
-  };
-  const foldedChildIds = new Set(sessionRows.filter(isFoldedChild).map((s) => s.id));
-  const visibleSessionRows = sessionRows.filter((s) => !foldedChildIds.has(s.id));
+  // Agent-spawned runs (a `codex exec` worker under a Claude lead, ...) are listed inside their
+  // lead's row while the lead is live, and left out of every count: its background label already
+  // counts them (M2).
+  const parents = nestAgents(sessionRows, goneParents);
 
   const sessionCountByMachine = new Map<string, number>();
   for (const s of sessionRows) {
     sessionById.set(s.id, s);
-    if (foldedChildIds.has(s.id)) continue;
+    if (parents.has(s.id)) continue;
     // Finished headless rows are excluded from every count (protocol-v0 §10)
     if (s.endedAt === null && s.state !== "finished") {
       sessionCountByMachine.set(
@@ -407,7 +410,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     };
   });
 
-  const sessionDtos: SessionRow[] = visibleSessionRows.map((s) => {
+  const allSessionDtos: SessionRow[] = sessionRows.map((s) => {
     const m = machineById.get(s.machineId);
     const isFinished = s.state === "finished" && s.endedAt !== null;
     const isLive = m ? m.connectivity === "online" : false;
@@ -473,16 +476,23 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       lastMessageAt: s.lastMessage && s.lastMessageAt ? s.lastMessageAt.getTime() : null,
     };
   });
+  const sessionDtos = buildTree(
+    allSessionDtos, parents, new Map(sessionRows.map((s) => [s.id, s.createdAt.getTime()])),
+  );
 
   // 3. Separate session-scoped conditions (`attention[]`) from machine-scoped signals (`machineAttention[]`)
+  const leadsAtWork = new Set(
+    sessionDtos.filter((s) => s.agents && workingSince(s) !== null).map((s) => s.sessionId),
+  );
   const sessionConditions = openConditions.filter((c) => {
     if (c.sessionId === null) return false;
     const sess = sessionById.get(c.sessionId);
     if (sess === undefined || sess.endedAt !== null || sess.state === "finished") return false;
     // A folded child's Your move is its lead's business; Needs you still shows.
-    if (c.tier === "your_move" && foldedChildIds.has(sess.id)) return false;
+    if (c.tier === "your_move" && parents.has(sess.id)) return false;
     // A lead whose turn ended but whose agents/subagents still run is busy, not waiting (M2).
-    if (c.tier === "your_move" && sess.turnStartedAt === null && isBackgroundBusy(sess.background)) {
+    if (c.tier === "your_move" && sess.turnStartedAt === null &&
+        (isBackgroundBusy(sess.background) || leadsAtWork.has(sess.id))) {
       return false;
     }
     return true;

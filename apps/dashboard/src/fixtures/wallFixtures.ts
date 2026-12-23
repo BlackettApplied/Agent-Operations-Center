@@ -2094,9 +2094,27 @@ function buildBusy(now: number): WallSnapshot {
     },
   ];
 
+  // Headless runs under the long-running lead, one of them with a worker of its own.
+  const run = (e: Pick<Extra, "id" | "topic" | "provider" | "since" | "said"> & Partial<Extra>, ended = false): SessionRow => ({
+    ...row({ project: "game-client", branch: "release/next", machineId: "m-rip", hostApp: "cli", saidAgo: 60, ...e }, "working", 1),
+    attended: false,
+    ...(ended ? { state: "finished" as const, turnStartedAt: null, endedAt: ago(4 * 60), activity: null } : {}),
+  });
+  const agents = [
+    {
+      ...run({ id: "s-b-a1", topic: "Harbor map soak and crash triage", provider: "claude_code", since: 48 * 60,
+        said: "Two crashes in 40 minutes, both in the audio thread. Asked Codex for a fix and I'm soaking the next build." }),
+      agents: [run({ id: "s-b-a1x", topic: "Fix the audio thread shutdown race", provider: "codex", since: 7 * 60,
+        project: "game-client-audio", branch: "fix/audio-shutdown", said: "Reproduced it under the thread sanitizer; writing the fix." })],
+    },
+    run({ id: "s-b-a2", topic: "Desert map soak", provider: "claude_code", since: 46 * 60, said: "Clean so far: 38 minutes, no hitches over 50 ms." }),
+    run({ id: "s-b-a3", topic: "Review the streaming budget change", provider: "codex", since: 12 * 60, said: null }),
+    run({ id: "s-b-a4", topic: "Canyon map soak", provider: "claude_code", since: 50 * 60, said: "Finished with no failures. The log is attached to the PR." }, true),
+  ];
+
   const sessions = [
     ...calm.sessions,
-    ...working.map((e, i) => row(e, "working", i)),
+    ...working.map((e, i) => ({ ...row(e, "working", i), ...(e.id === "s-b-pr4110" ? { agents } : {}) })),
     ...idle.map((e, i) => row(e, "idle", i)),
   ];
   const count = (state: SessionRow["state"]) => sessions.filter((s) => s.state === state).length;

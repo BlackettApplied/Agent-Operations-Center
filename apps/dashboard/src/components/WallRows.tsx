@@ -44,6 +44,7 @@ import {
   WorkingIcon,
 } from "./Icons";
 import { copyOrShow } from "../lib/clipboard";
+import { Agents } from "./Agents";
 import { fmtResets, QuotaBars } from "./Quota";
 
 export type ConfKind = "confirmed" | "inferred" | "last_known";
@@ -422,6 +423,7 @@ export function NeedsYouRow({
         <CopyRustdeskButton machine={machine} />
       </div>
       <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
+      <Agents key={session?.sessionId} lead={session} boardNow={boardNow} />
     </article>
   );
 }
@@ -757,6 +759,7 @@ export function YourMoveRow({
         )}
       </div>
       <div className="cap">{isLastKnown ? "last known" : "waiting"}</div>
+      <Agents key={session?.sessionId} lead={session} boardNow={boardNow} />
     </article>
   );
 }
@@ -946,6 +949,7 @@ export function SessionRowView({
       <div className="ev">{said}</div>
       <div className="act">{saidAge}</div>
       <div className="cap">{cap}</div>
+      <Agents key={session?.sessionId} lead={session} boardNow={boardNow} />
     </article>
   );
 }

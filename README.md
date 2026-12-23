@@ -11,6 +11,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 ## What you get
 
 - **Needs you, at a glance.** Permission prompts and agents asking for you rise to the top. Finished turns wait under *Your move*; everything else is *Working*.
+- **Agents under agents.** Headless Claude and Codex runs that an agent starts sit in its card. The closed line names what they're on; click it to see each one.
 - **Jump straight there.** *Connect* opens the machine in RustDesk.
 - **Alerts on your phone.** Install the wall as an app and get a push when an agent needs you, a machine goes missing, or an account runs out of quota.
 - **Every account's week.** How much of each Claude Code, Codex and Antigravity account's weekly quota is left, its history, and what the week was worth at API prices.

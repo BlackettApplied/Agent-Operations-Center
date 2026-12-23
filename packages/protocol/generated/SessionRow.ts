@@ -40,4 +40,9 @@ lastMessage: string | null,
 /**
  * When the agent wrote `last_message`; null when unknown (older observer).
  */
-lastMessageAt: number | null, };
+lastMessageAt: number | null, 
+/**
+ * Runs this session started (`claude -p`, `codex exec`), each with its own. They are listed
+ * only here, not in `WallSnapshot.sessions`, and not counted.
+ */
+agents?: Array<SessionRow>, };

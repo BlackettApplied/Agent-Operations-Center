@@ -343,6 +343,11 @@ pub struct SessionRow {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub last_message_at: Option<Ts>,
+    /// Runs this session started (`claude -p`, `codex exec`), each with its own. They are listed
+    /// only here, not in `WallSnapshot.sessions`, and not counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agents: Option<Vec<SessionRow>>,
 }
 
 fn default_true() -> bool {

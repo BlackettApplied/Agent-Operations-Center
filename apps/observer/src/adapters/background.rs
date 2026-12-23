@@ -191,6 +191,20 @@ pub fn find_agent_root() -> Option<(u32, u64)> {
     None
 }
 
+/// One variable from the environment a process (pid, start time) was started with. Only the value
+/// asked for is kept.
+pub(super) fn started_with((pid, start): (u32, u64), name: &str) -> Option<String> {
+    let pid = Pid::from_u32(pid);
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
+    );
+    let p = sys.process(pid).filter(|p| p.start_time() == start)?;
+    env_value(p.environ(), name).map(str::to_string)
+}
+
 fn bg_key(provider: &str) -> String {
     format!("{BG_PREFIX}{provider}")
 }
@@ -2694,6 +2708,60 @@ mod tests {
         assert_eq!(env_value(&env, "EMPTY_VAR"), None);
         assert_eq!(env_value(&env, "MALFORMED"), None);
         assert_eq!(env_value(&env, "MISSING"), None);
+    }
+}
+
+#[cfg(test)]
+mod started_with {
+    use super::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    fn start_of(pid: u32) -> u64 {
+        let pid = Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, ProcessRefreshKind::nothing());
+        sys.process(pid).map_or(0, |p| p.start_time())
+    }
+
+    #[test]
+    fn reads_what_a_child_process_was_started_with() {
+        // This test binary again, held open on stdin, so it works the same on every OS.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "adapters::background::started_with::hold", "--nocapture"])
+            .env("AOC_TEST_STARTED_WITH", "lead-1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut got = None;
+        for _ in 0..50 {
+            got = super::started_with((child.id(), start_of(child.id())), "AOC_TEST_STARTED_WITH");
+            if got.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let start = start_of(child.id());
+        let missing = super::started_with((child.id(), start), "AOC_TEST_NOT_SET");
+        let reused = super::started_with((child.id(), start + 1), "AOC_TEST_STARTED_WITH");
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(got.as_deref(), Some("lead-1"));
+        assert_eq!(missing, None);
+        assert_eq!(reused, None);
+    }
+
+    /// `AOC_ENV_PID=<claude pid> cargo test -p aoc-observer --lib live_pid -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a running headless Claude"]
+    fn live_pid() {
+        let pid = std::env::var("AOC_ENV_PID").unwrap().parse().unwrap();
+        println!("started-with {:?}", super::started_with((pid, start_of(pid)), "CLAUDE_CODE_SESSION_ID"));
+    }
+
+    #[test]
+    #[ignore = "helper process for the test above"]
+    fn hold() {
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 }
 

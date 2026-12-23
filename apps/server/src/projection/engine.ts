@@ -4,6 +4,7 @@ import type {
   Evidence,
   MachineConnectivity,
   ObserverRole,
+  SessionStartedPayload,
   SignalKind,
   TelemetrySnapshot,
 } from "@aoc/protocol";
@@ -190,6 +191,27 @@ export function isNewerStreamSeq(
   }
   if (!hwTime) return true;
   return evTime.getTime() >= hwTime.getTime();
+}
+
+type ParentColumns = Pick<typeof agentSessions.$inferSelect, "parentProvider" | "parentProviderSessionId">;
+
+/**
+ * The parent to store for a `session.started`, or null to leave it. A late, older start only fills
+ * a gap. A run started or resumed without a parent is on its own again.
+ */
+export function nextParent(
+  stored: ParentColumns, start: Pick<SessionStartedPayload, "source" | "parent">, newer: boolean,
+): ParentColumns | null {
+  const { parent } = start;
+  if (typeof parent?.id === "string" && parent.id.length > 0) {
+    if (!newer && stored.parentProvider !== null) return null;
+    const next = { parentProvider: parent.provider, parentProviderSessionId: parent.id.slice(0, 200) };
+    return next.parentProvider === stored.parentProvider &&
+      next.parentProviderSessionId === stored.parentProviderSessionId ? null : next;
+  }
+  const alone = newer && (start.source === "startup" || start.source === "resume");
+  return alone && stored.parentProvider !== null
+    ? { parentProvider: null, parentProviderSessionId: null } : null;
 }
 
 export function formatDurationShort(ms: number): string {
@@ -1273,20 +1295,10 @@ export async function applyEventInTx(
   switch (ev.type) {
     case "session.started": {
       // Agent-spawned run: remember who launched it (the wall groups it under that lead).
-      const parent = ev.payload.parent;
-      if (
-        parent &&
-        typeof parent.id === "string" &&
-        parent.id.length > 0 &&
-        (session.parentProvider !== parent.provider ||
-          session.parentProviderSessionId !== parent.id)
-      ) {
-        await tx
-          .update(agentSessions)
-          .set({ parentProvider: parent.provider, parentProviderSessionId: parent.id.slice(0, 200) })
-          .where(eq(agentSessions.id, session.id));
-        session.parentProvider = parent.provider;
-        session.parentProviderSessionId = parent.id;
+      const parent = nextParent(session, ev.payload, isNewerThanSession);
+      if (parent) {
+        await tx.update(agentSessions).set(parent).where(eq(agentSessions.id, session.id));
+        Object.assign(session, parent);
       }
       const nextAttended =
         ev.payload.attended === false

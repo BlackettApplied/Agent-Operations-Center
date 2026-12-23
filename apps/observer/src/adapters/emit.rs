@@ -128,7 +128,10 @@ pub fn parent_ref(
         "codex" => aoc_protocol::Provider::Codex,
         _ => return None,
     };
-    let id = parent_session_id.clone().filter(|s| !s.is_empty())?;
+    // An id and nothing else: this value came from an environment variable.
+    let id = parent_session_id.clone().filter(|s| {
+        (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })?;
     Some(aoc_protocol::wire::SessionRef { provider, id })
 }
 
@@ -344,8 +347,15 @@ pub fn build_inbox_record(
     };
 
     let session_id = get_str(obj, "session_id");
+    let inherited = super::signal::parent_session(&canonical_provider, session_id.as_deref());
+    let launcher = agent_pid.zip(agent_pid_start).filter(|_| is_claude).and_then(|process| {
+        super::signal::claude_launcher(session_id.as_deref(), attended, |name| {
+            super::background::started_with(process, name)
+        })
+    });
+    let parent = super::signal::nearest_parent(inherited, launcher, || super::signal::agent_ancestry().launcher);
     let (parent_provider, parent_session_id) =
-        match super::signal::parent_session(&canonical_provider, session_id.as_deref()) {
+        match parent {
             Some((p, id)) => (Some(p.to_string()), Some(id)),
             None => (None, None),
         };
@@ -922,4 +932,19 @@ fn claude_stop_failure_keeps_the_same_message_preview_as_stop() {
     };
     assert!(preview("Stop").is_string());
     assert_eq!(preview("StopFailure"), preview("Stop"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parent_ref;
+
+    #[test]
+    fn a_parent_is_sent_only_when_it_is_an_id() {
+        let send = |id: &str| parent_ref(&Some("claude_code".into()), &Some(id.into())).map(|p| p.id);
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        assert_eq!(send(id).as_deref(), Some(id));
+        for bad in ["", "/home/someone/secret", "a b", &"x".repeat(65)] {
+            assert_eq!(send(bad), None);
+        }
+    }
 }

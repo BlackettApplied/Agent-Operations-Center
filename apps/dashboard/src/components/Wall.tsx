@@ -16,6 +16,7 @@ import { useConsultationAnswer } from "../hooks/useConsultationAnswer";
 import { exchangeUnreachable, visibleConsultations } from "../lib/consultations";
 import { ConsultationCard, ConsultationNotices } from "./ConsultationCard";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
+import { withAgents } from "./Agents";
 import {
   BeaconIcon,
   EyeOffIcon,
@@ -219,7 +220,7 @@ export function Wall({
 
   const sessionById = useMemo<Record<string, SessionRow>>(() => {
     if (!snapshot) return {};
-    return Object.fromEntries(snapshot.sessions.map((s) => [s.sessionId, s]));
+    return Object.fromEntries(withAgents(snapshot.sessions).map((s) => [s.sessionId, s]));
   }, [snapshot]);
 
   const { ny, ym: ymAll } = snapshot

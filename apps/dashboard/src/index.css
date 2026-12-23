@@ -1502,6 +1502,132 @@
   color: var(--ink-3);
 }
 
+/* Headless runs a session started, inside its card: one line that opens into a list. */
+.agents {
+  grid-column: 2 / -1;
+  min-width: 0;
+  margin-top: 0.5rem;
+}
+
+.agents-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  max-width: 100%;
+  padding: 0.25rem 0.6rem 0.25rem 0;
+  font: inherit;
+  font-size: 1.2rem;
+  line-height: 1.4;
+  text-align: left;
+  color: var(--ink-3);
+  transition: color 0.14s;
+}
+
+.agents-toggle:hover {
+  color: var(--ink-1);
+}
+
+.agents-toggle:focus-visible {
+  outline: 1px solid var(--ink-3);
+  border-radius: 0.4rem;
+}
+
+.agents-toggle svg {
+  flex: none;
+  font-size: 1.3rem;
+  transform: rotate(-90deg);
+  transition: transform 0.14s;
+}
+
+.agents.open > .agents-toggle svg {
+  transform: none;
+}
+
+.agents-n {
+  flex: none;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.agents-names {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents > ul {
+  list-style: none;
+  margin: 0.3rem 0 0.2rem 0.6rem;
+  padding: 0;
+  border-left: 1px solid var(--rule);
+}
+
+.agent {
+  display: grid;
+  grid-template-columns: auto 7.4rem minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 0.9rem;
+  padding: 0.4rem 0 0.4rem calc(1.2rem + var(--depth) * 2.4rem);
+  font-size: 1.3rem;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.agent-ic {
+  display: flex;
+  align-self: center;
+  color: var(--ink-4);
+}
+
+.agent.on .agent-ic {
+  color: #5fbf8a;
+}
+
+.agent-prov,
+.agent-place,
+.agent-age {
+  font-family: var(--mono);
+  font-size: 1.05rem;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+.agent-main {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.agent-name,
+.agent-place,
+.agent-said {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-place {
+  flex: 0 4 auto;
+}
+
+.agent.on .agent-name {
+  color: var(--ink-1);
+}
+
+.agent-said {
+  grid-column: 3 / -1;
+  font-size: 1.2rem;
+  color: var(--ink-3);
+}
+
+.agent.fin,
+.agent.lk {
+  opacity: 0.6;
+}
+
 /* Needs you stays pinned at the top of the board; everything else scrolls under it. */
 @media (min-width: 601px) {
   .board > .t-ny {
@@ -4093,6 +4219,46 @@ button.acct-card:disabled {
 
   .row > .tr {
     display: none;
+  }
+
+  .agents {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+
+  .agents-toggle {
+    width: 100%;
+    min-height: 4rem;
+    font-size: 1.3rem;
+  }
+
+  .agent {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding-left: calc(0.9rem + var(--depth) * 1.4rem);
+  }
+
+  /* The provider moves under the name. */
+  .agent-prov {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .agent-main {
+    flex-wrap: wrap;
+    gap: 0 0.8rem;
+  }
+
+  .agent-name,
+  .agent-said {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .agent-said {
+    grid-column: 2 / -1;
   }
 
   .row > .where {

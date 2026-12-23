@@ -582,6 +582,35 @@ pub(crate) fn parent_session(provider: &str, own_session_id: Option<&str>) -> Op
     parent_session_with_env(provider, own_session_id, &EnvLookup)
 }
 
+type Parent = (&'static str, String);
+
+/// Agents nested through both providers leave both ids in the environment. The process tree says
+/// which one is directly above; without it the first is kept.
+pub(crate) fn nearest_parent(
+    first: Option<Parent>,
+    second: Option<Parent>,
+    launcher: impl FnOnce() -> Option<&'static str>,
+) -> Option<Parent> {
+    match (first, second) {
+        (Some(_), Some(b)) if launcher() == Some(b.0) => Some(b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The session that launched a headless Claude run from another Claude session. Claude gives its
+/// hooks its own session id, so the launcher's is only left in what the run was started with.
+/// Interactive sessions don't count: an editor opened from an agent's shell passes that shell's
+/// environment to every session in it.
+pub(crate) fn claude_launcher(
+    own_session_id: Option<&str>,
+    attended: Option<bool>,
+    started_with: impl FnOnce(&str) -> Option<String>,
+) -> Option<Parent> {
+    let own = own_session_id.filter(|_| attended == Some(false))?;
+    let id = started_with("CLAUDE_CODE_SESSION_ID")?;
+    (id != own).then_some(("claude_code", id))
+}
+
 fn parent_session_with_env(
     provider: &str,
     own_session_id: Option<&str>,
@@ -591,12 +620,11 @@ fn parent_session_with_env(
     let codex_parent_id = env.get("CODEX_THREAD_ID").or_else(|| env.get("CODEX_SESSION_ID"));
     let differs = |inh: &str| own_session_id.is_some_and(|own| own != inh);
     match provider {
-        "codex" => {
-            if let Some(id) = claude_parent_id {
-                return Some(("claude_code", id));
-            }
-            codex_parent_id.filter(|id| differs(id)).map(|id| ("codex", id))
-        }
+        "codex" => nearest_parent(
+            claude_parent_id.map(|id| ("claude_code", id)),
+            codex_parent_id.filter(|id| differs(id)).map(|id| ("codex", id)),
+            || env.launcher_agent(),
+        ),
         "claude_code" => {
             if let Some(id) = codex_parent_id {
                 return Some(("codex", id));
@@ -974,6 +1002,35 @@ mod hook_fallback_tests {
         );
         assert_eq!(parent_session_with_env("codex", Some("x1"), &own), None);
         assert_eq!(parent_session_with_env("claude_code", Some("c1"), &own_claude), None);
+    }
+
+    #[test]
+    fn mixed_chains_use_the_agent_directly_above() {
+        let claude = Some(("claude_code", "c".to_string()));
+        let codex = Some(("codex", "x".to_string()));
+        let pick = |launcher| nearest_parent(claude.clone(), codex.clone(), || launcher);
+        assert_eq!(pick(Some("codex")), codex);
+        assert_eq!(pick(Some("claude_code")), claude);
+        assert_eq!(pick(None), claude);
+        // One candidate needs no look at the process tree.
+        assert_eq!(nearest_parent(None, codex.clone(), || unreachable!()), codex);
+        assert_eq!(nearest_parent(claude.clone(), None, || unreachable!()), claude);
+    }
+
+    #[test]
+    fn headless_claude_finds_the_claude_session_that_started_it() {
+        let with = |id: Option<&str>| {
+            let id = id.map(str::to_string);
+            move |name: &str| id.filter(|_| name == "CLAUDE_CODE_SESSION_ID")
+        };
+        let lead = Some(("claude_code", "lead".to_string()));
+        assert_eq!(claude_launcher(Some("run"), Some(false), with(Some("lead"))), lead);
+        assert_eq!(claude_launcher(Some("run"), Some(false), with(Some("run"))), None);
+        assert_eq!(claude_launcher(Some("run"), Some(false), with(None)), None);
+        assert_eq!(claude_launcher(None, Some(false), with(Some("lead"))), None);
+        for attended in [Some(true), None] {
+            assert_eq!(claude_launcher(Some("run"), attended, with(Some("lead"))), None);
+        }
     }
 
     #[test]
