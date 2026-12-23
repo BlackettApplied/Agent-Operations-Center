@@ -404,7 +404,10 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
 
     let existing = load_state(conn, provider, session_id);
     let mut st = existing.clone().unwrap_or_default();
-    let mut changed = existing.is_none() && fields.agent_pid.is_some();
+    // A Codex run whose first hooks were lost never names its process, but its title and messages
+    // can still be read.
+    let mut changed = existing.is_none() && (fields.agent_pid.is_some()
+            || (provider == "codex" && super::codex::running(conn, session_id)));
 
     let mut new_process = false;
     let process = fields.agent_pid.zip(fields.agent_pid_start);

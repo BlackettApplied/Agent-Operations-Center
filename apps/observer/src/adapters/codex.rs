@@ -78,6 +78,11 @@ impl CodexSessionState {
     }
 }
 
+/// Whether this session has started and not ended, as far as the wall knows.
+pub(super) fn running(conn: &Connection, session_id: &str) -> bool {
+    CodexSessionState::load(conn, session_id).is_ok_and(|s| s.announced)
+}
+
 /// Called inside the transaction that retires the tracked process.
 pub(super) fn end_if_headless(
     conn: &Connection,
@@ -131,7 +136,16 @@ struct ActiveSubagent {
 
 /// Normalize one Codex inbox row and enqueue any resulting wire event(s).
 pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize, String> {
-    let fields: AllowlistedHookFields =
+    normalize_with(conn, row, super::context::codex_thread_attended)
+}
+
+/// `thread_attended`: what Codex's own thread list says about a session.
+fn normalize_with(
+    conn: &Connection,
+    row: &InboxRow,
+    thread_attended: impl FnOnce(&str) -> Option<bool>,
+) -> Result<usize, String> {
+    let mut fields: AllowlistedHookFields =
         serde_json::from_str(&row.record.fields_json).unwrap_or_default();
 
     let Some(session_id) = fields.session_id.clone().filter(|s| !s.is_empty()) else {
@@ -159,6 +173,19 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     {
         return Ok(0);
     }
+    // Only SessionStart and UserPromptSubmit look at the process tree. When both were lost (a
+    // hook that times out on an overloaded machine is dropped), ask Codex's thread list instead.
+    // It says how a thread began, and the owner can resume one that began as `codex exec`, so
+    // it counts only for a run another agent started.
+    if fields.attended.is_none() && state.attended.is_none() && fields.parent_session_id.is_some() {
+        fields.attended = thread_attended(&session_id);
+        if fields.attended == Some(false) {
+            fields.host_app = Some("cli".to_string());
+        }
+    }
+    // The server takes an unknown session for the owner's. Tell it when that turns out wrong.
+    let corrected = state.announced
+        && fields.attended.is_some_and(|now| now != state.attended.unwrap_or(true));
     if (event_name == "SessionStart" || !state.announced || fields.attended.is_some())
         && fields.attended != state.attended
     {
@@ -168,7 +195,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
 
     // First sighting of a Codex session that started before AOC was watching:
     // synthesize `session.started` with `source = "observed"`, project, branch, host_app, and attended.
-    if !state.announced && event_name != "SessionStart" {
+    if (!state.announced || corrected) && event_name != "SessionStart" {
         emitted.push((
             WireEvent::SessionStarted(SessionStartedPayload {
                 project: fields
@@ -685,5 +712,148 @@ fn normalize_codex_tool_label(raw: Option<&str>) -> String {
         "collaborationspawn_agent" | "spawn_agent" => "Agent".to_string(),
         "collaborationwait_agent" | "wait_agent" => "wait".to_string(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::store::InboxRecord;
+    use crate::outbox::schema::open_db;
+
+    const LEAD: &str = "11111111-2222-4333-8444-555555555555";
+
+    struct Db(std::path::PathBuf, Connection);
+
+    impl Db {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("aoc-codex-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let conn = open_db(dir.join("aoc.db")).unwrap();
+            Self(dir, conn)
+        }
+
+        /// A hook that says nothing about who runs the session, as tool hooks do.
+        fn hook(&self, event: &str, listed: Option<bool>) {
+            self.hook_from(event, None, true, listed);
+        }
+
+        fn hook_from(&self, event: &str, attended: Option<bool>, launched: bool, listed: Option<bool>) {
+            let fields = AllowlistedHookFields {
+                attended,
+                session_id: Some("thread-1".into()),
+                turn_id: Some("turn-1".into()),
+                tool_use_id: Some("tool-1".into()),
+                tool_name: Some("Bash".into()),
+                project: Some("p".into()),
+                host_app: Some("vscode".into()),
+                parent_provider: launched.then(|| "claude_code".into()),
+                parent_session_id: launched.then(|| LEAD.into()),
+                ..Default::default()
+            };
+            let row = InboxRow {
+                id: 1,
+                record: InboxRecord {
+                    provider: "codex".into(),
+                    event: event.into(),
+                    fields_json: serde_json::to_string(&fields).unwrap(),
+                    corr_hash: None,
+                    received_at_ms: 1_795_900_000_000,
+                },
+            };
+            crate::adapters::background::observe_row(&self.1, &row).unwrap();
+            normalize_with(&self.1, &row, |_| listed).unwrap();
+        }
+
+        fn sent(&self) -> Vec<(String, String)> {
+            let mut stmt = self.1.prepare("SELECT type, body FROM outbox ORDER BY seq").unwrap();
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        }
+
+        fn tracked(&self) -> bool {
+            store::adapter_state_get(&self.1, "bg:codex", "thread-1").unwrap().is_some()
+        }
+
+        fn types(&self) -> Vec<String> {
+            self.sent().into_iter().map(|r| r.0).collect()
+        }
+    }
+
+    impl Drop for Db {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_run_whose_first_hooks_were_lost_is_still_headless() {
+        let db = Db::new("lost-start");
+        db.hook("PreToolUse", Some(false));
+        db.hook("PostToolUse", None);
+        db.hook("Stop", None);
+        assert_eq!(
+            db.types(),
+            ["session.started", "tool.started", "tool.completed", "turn.completed", "session.ended"]
+        );
+        let start = &db.sent()[0].1;
+        assert!(start.contains("\"attended\":false"), "{start}");
+        assert!(start.contains("\"host_app\":\"cli\""), "{start}");
+        assert!(start.contains(LEAD), "{start}");
+    }
+
+    #[test]
+    fn a_run_listed_late_is_corrected_once() {
+        let db = Db::new("listed-late");
+        db.hook("PreToolUse", None);
+        db.hook("PostToolUse", Some(false));
+        db.hook("PreToolUse", Some(false));
+        assert_eq!(
+            db.types(),
+            ["session.started", "tool.started", "session.started", "tool.completed", "tool.started"]
+        );
+        let sent = db.sent();
+        assert!(sent[0].1.contains("\"attended\":null"), "{}", sent[0].1);
+        assert!(sent[2].1.contains("\"attended\":false"), "{}", sent[2].1);
+    }
+
+    #[test]
+    fn the_owners_threads_stay_attended() {
+        let db = Db::new("owner");
+        db.hook("PreToolUse", None);
+        db.hook("PostToolUse", Some(true));
+        db.hook("Stop", None);
+        assert_eq!(db.types(), ["session.started", "tool.started", "tool.completed", "turn.completed"]);
+    }
+
+    #[test]
+    fn an_exec_thread_the_owner_resumed_is_theirs() {
+        let db = Db::new("resumed");
+        db.hook_from("PreToolUse", None, false, Some(false));
+        db.hook_from("Stop", None, false, Some(false));
+        assert_eq!(db.types(), ["session.started", "tool.started", "turn.completed"]);
+        assert!(!db.sent()[0].1.contains("\"attended\":false"));
+    }
+
+    #[test]
+    fn a_wrong_guess_is_corrected_by_the_process_tree() {
+        let db = Db::new("corrected");
+        db.hook("PreToolUse", Some(false));
+        db.hook_from("UserPromptSubmit", Some(true), true, None);
+        assert_eq!(db.types(), ["session.started", "tool.started", "session.started", "turn.started"]);
+        assert!(db.sent()[2].1.contains("\"attended\":true"));
+    }
+
+    #[test]
+    fn a_run_without_a_process_is_tracked_until_it_ends() {
+        let db = Db::new("tracked");
+        db.hook("PreToolUse", Some(false));
+        db.hook("PostToolUse", None);
+        assert!(db.tracked());
+        db.hook("Stop", None);
+        db.1.execute("DELETE FROM adapter_state WHERE provider = 'bg:codex'", []).unwrap();
+        db.hook("PostToolUse", None);
+        assert!(!db.tracked());
     }
 }

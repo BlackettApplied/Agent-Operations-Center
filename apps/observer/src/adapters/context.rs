@@ -694,6 +694,23 @@ pub fn codex_thread(thread_id: &str) -> Option<(Option<String>, Option<PathBuf>)
     ))
 }
 
+/// Whether Codex started this thread for the owner (`Some(true)`) or for a `codex exec` run
+/// (`Some(false)`), from its thread list. `None` when it isn't listed (yet) or says neither.
+pub fn codex_thread_attended(thread_id: &str) -> Option<bool> {
+    let source: String = codex_state_db()?
+        .query_row("SELECT source FROM threads WHERE id = ?1", [thread_id], |r| r.get(0))
+        .ok()?;
+    attended_source(&source)
+}
+
+fn attended_source(source: &str) -> Option<bool> {
+    match source {
+        "exec" => Some(false),
+        "cli" | "vscode" => Some(true),
+        _ => None,
+    }
+}
+
 /// Whether Codex keeps this thread in its thread list: `None` when that cannot be told.
 pub fn codex_thread_saved(thread_id: &str) -> Option<bool> {
     match codex_state_db()?.query_row("SELECT 1 FROM threads WHERE id = ?1", [thread_id], |_| Ok(())) {
@@ -1257,6 +1274,14 @@ mod tests {
         }
         assert_eq!(custom.as_deref(), Some("Owner"));
         assert!(c.discovered && !c.behind);
+    }
+
+    #[test]
+    fn only_exec_threads_are_headless() {
+        assert_eq!(attended_source("exec"), Some(false));
+        assert_eq!(attended_source("cli"), Some(true));
+        assert_eq!(attended_source("vscode"), Some(true));
+        assert_eq!(attended_source("{\"subagent\":{\"thread_spawn\":{}}}"), None);
     }
 
     #[test]
