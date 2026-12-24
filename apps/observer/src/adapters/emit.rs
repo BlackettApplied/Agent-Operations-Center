@@ -137,6 +137,8 @@ pub fn parent_ref(
 
 /// Entry point for `aoc emit`. Always succeeds (fail-open) and never writes to stdout.
 pub fn run_emit(args: EmitArgs) {
+    // Hooks time out, and one lost on a busy machine is gone for good.
+    crate::core::platform::raise_process_priority();
     let data_dir = store::resolve_data_dir(args.data_dir);
     let db_path = data_dir.join("aoc.db");
 

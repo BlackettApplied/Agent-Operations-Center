@@ -17,6 +17,7 @@ use aoc_protocol::wire::{EventEnvelope, WireEvent};
 use rusqlite::Connection;
 
 pub use crate::outbox::api::{EnqueueMeta, InboxRecord, InboxRow};
+pub(crate) use crate::outbox::store::begin_write;
 
 /// Resolve the data dir from an explicit CLI flag, `AOC_DATA_DIR` env var, or `default_data_dir()`.
 pub fn resolve_data_dir(cli_override: Option<PathBuf>) -> PathBuf {

@@ -28,6 +28,34 @@ pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
 }
 
+/// Run this process ahead of ordinary programs, so a machine at full load still reports.
+/// Windows only: raising priority needs root elsewhere (macOS uses the LaunchAgent's
+/// `ProcessType`). Child processes start at normal priority.
+pub fn raise_process_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
+        };
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+/// Put the calling thread behind the rest of AOC, for bulk work that can wait.
+pub fn lower_thread_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 /// Wait for a graceful shutdown signal (`Ctrl-C` / `SIGINT` everywhere, plus `SIGTERM` on Unix
 /// so `launchctl bootout` stops the macOS LaunchAgent cleanly).
 pub async fn shutdown_signal() {

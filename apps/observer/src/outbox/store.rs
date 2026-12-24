@@ -4,7 +4,7 @@ use std::env;
 
 use aoc_protocol::wire::{ObserverGapReason, WireEvent};
 use aoc_protocol::Provider;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::outbox::schema::{
     META_ENROLLMENT_CODE, META_ENROLLMENT_EXPIRES_AT, META_ENROLLMENT_FINGERPRINT,
@@ -168,6 +168,12 @@ pub fn allocate_next_seq(conn: &Connection) -> Result<u64, String> {
     let next = meta_get_u64(conn, META_NEXT_SEQ)?.max(1);
     meta_set_u64(conn, META_NEXT_SEQ, next.saturating_add(1))?;
     Ok(next)
+}
+
+/// Begin a transaction that takes the write lock up front, so it waits out the busy timeout.
+/// A deferred one that reads first fails at once if another connection writes before it does.
+pub(crate) fn begin_write(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
 }
 
 /// Run `f` inside an atomic SQLite write transaction.

@@ -21,7 +21,7 @@ use crate::outbox::schema::{
 };
 use crate::outbox::store::{
     allocate_next_seq, enforce_outbox_bounds, ensure_stream_id, meta_increment, meta_set_if_absent,
-    outbox_max_bytes, record_provider_last_event_at, wire_event_is_durable, wire_event_type_name,
+    outbox_max_bytes, record_provider_last_event_at, wire_event_is_durable, wire_event_type_name, with_write_tx,
 };
 use crate::outbox::time::{ms_to_rfc3339_utc, new_uuid_v7, now_ms, now_rfc3339_utc};
 
@@ -178,11 +178,7 @@ pub fn outbox_enqueue(
     let event_type = wire_event_type_name(&event);
     let durable = wire_event_is_durable(&event);
 
-    // Use a SAVEPOINT so this is atomic both standalone and inside a caller-managed transaction.
-    conn.execute_batch("SAVEPOINT aoc_outbox_enqueue")
-        .map_err(|e| format!("outbox_enqueue savepoint failed: {e}"))?;
-
-    let result = (|| -> Result<EventEnvelope, String> {
+    let result = with_write_tx(conn, "aoc_outbox_enqueue", || {
         let stream_id = ensure_stream_id(conn)?;
         let seq = allocate_next_seq(conn)?;
         let event_id = new_uuid_v7();
@@ -239,25 +235,13 @@ pub fn outbox_enqueue(
         }
 
         Ok(envelope)
-    })();
+    });
 
-    match result {
-        Ok(env) => {
-            conn.execute_batch("RELEASE SAVEPOINT aoc_outbox_enqueue")
-                .map_err(|e| format!("outbox_enqueue release savepoint failed: {e}"))?;
-            Ok(env)
-        }
-        Err(err) => {
-            let _ = conn.execute_batch(
-                "ROLLBACK TO SAVEPOINT aoc_outbox_enqueue; RELEASE SAVEPOINT aoc_outbox_enqueue;",
-            );
-            if err.starts_with("OVERSIZED:") {
-                let _ = meta_increment(conn, META_OUTBOX_DROPPED, 1);
-                let _ = meta_set_if_absent(conn, META_OUTBOX_DROPPED_SINCE, &now_rfc3339_utc());
-            }
-            Err(err)
-        }
+    if result.as_ref().is_err_and(|err| err.starts_with("OVERSIZED:")) {
+        let _ = meta_increment(conn, META_OUTBOX_DROPPED, 1);
+        let _ = meta_set_if_absent(conn, META_OUTBOX_DROPPED_SINCE, &now_rfc3339_utc());
     }
+    result
 }
 
 /// Envelope fields the adapter knows; the outbox fills ids, stream, seq.

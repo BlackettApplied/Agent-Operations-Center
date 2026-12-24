@@ -125,6 +125,7 @@ fn run_background_pass(
 }
 
 fn run_background_loop(data_dir: PathBuf, server_url: String, stop: Arc<AtomicBool>) {
+    crate::core::platform::lower_thread_priority();
     if sleep_interruptible(INITIAL_DELAY, &stop) {
         return;
     }

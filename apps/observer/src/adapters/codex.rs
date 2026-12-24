@@ -462,7 +462,7 @@ fn normalize_with(
     if !state_dirty && emitted.is_empty() {
         return Ok(0);
     }
-    let tx = conn.unchecked_transaction().map_err(|e| format!("begin Codex hook: {e}"))?;
+    let tx = store::begin_write(conn).map_err(|e| format!("begin Codex hook: {e}"))?;
     if state_dirty {
         state.save(&tx, &session_id)?;
     }

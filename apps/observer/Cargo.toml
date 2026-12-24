@@ -39,7 +39,7 @@ nvml-wrapper = "0.13"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [features]
 # Minimal SQLite test-double for outbox::api so Lane D can verify end-to-end before merge.

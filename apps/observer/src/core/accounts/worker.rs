@@ -243,6 +243,8 @@ impl Worker {
     pub fn cancel(&self) {
         for m in self.shared.lock().unwrap().iter_mut() {
             m.plan = None;
+            // A heartbeat already on its way must not bring the plan back.
+            m.epoch += 1;
         }
         let _ = self.wake.try_send(());
     }
@@ -346,6 +348,11 @@ mod tests {
         let boxes = worker.shared.lock().unwrap();
         assert!(boxes[0].plan.is_some());
         assert!(boxes[1].plan.is_none());
+        drop(boxes);
+        let (sent, _) = worker.status();
+        worker.cancel();
+        worker.reply(sent, Some(&reply));
+        assert!(worker.shared.lock().unwrap()[0].plan.is_none(), "a late reply undid the cancel");
     }
 
     #[test]

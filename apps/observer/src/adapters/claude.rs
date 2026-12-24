@@ -456,7 +456,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     if !state_dirty && emitted.is_empty() {
         return Ok(0);
     }
-    let tx = conn.unchecked_transaction().map_err(|e| format!("begin Claude hook: {e}"))?;
+    let tx = store::begin_write(conn).map_err(|e| format!("begin Claude hook: {e}"))?;
     if state_dirty {
         state.save(&tx, &session_id)?;
     }

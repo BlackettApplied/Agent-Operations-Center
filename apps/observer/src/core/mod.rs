@@ -105,6 +105,7 @@ pub fn run(args: RunArgs) -> Result<(), String> {
 }
 
 fn run_as(args: RunArgs, role: ObserverRole) -> Result<(), String> {
+    platform::raise_process_priority();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -152,7 +153,7 @@ async fn run_async(args: RunArgs, role: ObserverRole) -> Result<(), String> {
     meta_set(&conn, "observer_role", expected)?;
 
     // Start priming host metrics immediately so CPU deltas are ready by the first snapshot.
-    let mut metrics = (role == ObserverRole::Machine).then(|| MetricsCollector::new(&data_dir));
+    let metrics = (role == ObserverRole::Machine).then(|| MetricsCollector::new(&data_dir));
 
     let mut cfg = load_config(&data_dir)?;
     if role == ObserverRole::Collector {
@@ -256,7 +257,7 @@ async fn run_async(args: RunArgs, role: ObserverRole) -> Result<(), String> {
                 &installation_id,
                 &reg.registration_id,
                 &signing_key,
-                metrics.as_mut(),
+                metrics,
                 shutdown,
             )
             .await

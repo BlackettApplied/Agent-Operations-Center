@@ -3,11 +3,14 @@
 //! - Every ~250 ms: invokes `adapters::process_inbox(&conn)` and drains outbox in seq-ordered
 //!   signed batches (<= 100) with exponential backoff + jitter
 //! - Handles per-event `accepted` / `duplicate` / `rejected` (quarantines rejected)
-//! - Every 10 s: posts signed `TelemetrySnapshot` (heartbeat, coverage placeholder, outbox depth/dropped)
+//! - Every 10 s, on its own thread: posts signed `TelemetrySnapshot` (heartbeat, coverage
+//!   placeholder, outbox depth/dropped). On an overloaded machine a process scan can take
+//!   minutes, and must not make the machine look offline
 //! - Stops sending and persists state if the registration is revoked or rejected
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aoc_protocol::signing::{sign_telemetry, SigningKey};
@@ -19,18 +22,21 @@ use aoc_protocol::wire::{
 #[cfg(feature = "adapter-test-double")]
 use aoc_protocol::Provider;
 use rusqlite::Connection;
+use tokio::sync::oneshot;
 use tokio::time::MissedTickBehavior;
 
 use crate::core::accounts::Worker;
 use crate::core::config::split_server_url;
 use crate::core::enroll::{check_enrollment_status_once, jittered_backoff};
+use crate::core::identity::db_path;
 use crate::core::metrics::MetricsCollector;
 #[cfg(feature = "adapter-test-double")]
 use crate::core::platform::detect_claude_hooks_installed;
 use crate::core::platform::{current_arch, current_os, OBSERVER_VERSION};
 use crate::outbox::api::{outbox_enqueue, EnqueueMeta};
 use crate::outbox::schema::{
-    META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_LAST_SEND_AT, META_LAST_SNAPSHOT_AT,
+    open_db, META_ENROLLMENT_REQUEST_ID, META_ENROLLMENT_STATE, META_LAST_SEND_AT,
+    META_LAST_SNAPSHOT_AT,
 };
 #[cfg(feature = "adapter-test-double")]
 use crate::outbox::store::provider_last_event_at;
@@ -65,7 +71,7 @@ pub async fn run_telemetry_loop(
     installation_id: &str,
     registration_id: &str,
     signing_key: &SigningKey,
-    metrics: Option<&mut MetricsCollector>,
+    metrics: Option<MetricsCollector>,
     mut shutdown: impl std::future::Future<Output = ()> + Unpin,
 ) -> Result<(), String> {
     let (origin, base_path) = split_server_url(server_url);
@@ -73,7 +79,7 @@ pub async fn run_telemetry_loop(
 
     // A collector shares registration, signing and revocation with a machine. It sends
     // only heartbeats and quota, and never initializes any of the machine workers.
-    let Some(metrics) = metrics else {
+    let Some(mut metrics) = metrics else {
         let mut failures = 0;
         let mut ticks = tokio::time::interval(Duration::from_secs(SNAPSHOT_INTERVAL_SECS));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -153,7 +159,7 @@ pub async fn run_telemetry_loop(
         }
     }
 
-    let accounts = Worker::start(data_dir, installation_id);
+    let accounts = Arc::new(Worker::start(data_dir, installation_id));
 
     // Initial snapshot + immediate first drain so the machine appears online right away.
     match send_snapshot(
@@ -166,7 +172,7 @@ pub async fn run_telemetry_loop(
         registration_id,
         signing_key,
         started_at,
-        Some(metrics),
+        Some(&mut metrics),
         Some(&accounts),
     )
     .await
@@ -202,10 +208,19 @@ pub async fn run_telemetry_loop(
     let mut fast_interval = tokio::time::interval(Duration::from_millis(FAST_TICK_MS));
     fast_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-    let mut snapshot_interval = tokio::time::interval(Duration::from_secs(SNAPSHOT_INTERVAL_SECS));
-    snapshot_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // Consume the immediate tick since we already sent the initial snapshot above.
-    snapshot_interval.tick().await;
+    let mut heartbeat = Heartbeat::start(HeartbeatArgs {
+        http: http.clone(),
+        data_dir: data_dir.to_path_buf(),
+        server_url: server_url.to_string(),
+        audience: audience.to_string(),
+        installation_id: installation_id.to_string(),
+        registration_id: registration_id.to_string(),
+        signing_key: signing_key.clone(),
+        started_at,
+        every: Duration::from_secs(SNAPSHOT_INTERVAL_SECS),
+        metrics,
+        accounts: accounts.clone(),
+    })?;
 
     loop {
         tokio::select! {
@@ -304,44 +319,113 @@ pub async fn run_telemetry_loop(
                     }
                 }
             }
-            _ = snapshot_interval.tick() => {
-                match send_snapshot(
-                    conn,
-                    http,
-                    data_dir,
-                    &origin,
-                    &base_path,
-                    audience,
-                    registration_id,
-                    signing_key,
-                    started_at,
-                    Some(metrics),
-                    Some(&accounts),
-                )
-                .await
-                {
-                    SendOutcome::Delivered => {
-                        consecutive_auth_unknown = 0;
-                    }
-                    SendOutcome::TransientFailure(reason) => {
-                        tracing::warn!(error = %reason, "snapshot send failed");
-                    }
-                    SendOutcome::Revoked(reason) => {
-                        if confirm_or_mark_revoked(
-                            conn,
-                            http,
-                            server_url,
-                            audience,
-                            installation_id,
-                            signing_key,
-                            &reason,
-                            &mut consecutive_auth_unknown,
-                        )
-                        .await?
-                        {
-                            return Ok(());
+            result = &mut heartbeat.ended => {
+                return result.unwrap_or_else(|_| Err("the heartbeat thread stopped".to_string()));
+            }
+        }
+    }
+}
+
+/// The thread that sends heartbeats. Dropping this stops it, even in the middle of a request.
+struct Heartbeat {
+    /// Why it stopped by itself: the server turned this machine away. Closed if it panicked.
+    ended: oneshot::Receiver<Result<(), String>>,
+    accounts: Arc<Worker>,
+    _stop: oneshot::Sender<()>,
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        // The thread may hold the worker a moment longer; a late reply must not start a switch.
+        self.accounts.cancel();
+    }
+}
+
+/// Everything the heartbeat thread needs, owned: it shares no database connection.
+struct HeartbeatArgs {
+    http: reqwest::Client,
+    data_dir: PathBuf,
+    server_url: String,
+    audience: String,
+    installation_id: String,
+    registration_id: String,
+    signing_key: SigningKey,
+    started_at: Instant,
+    every: Duration,
+    metrics: MetricsCollector,
+    accounts: Arc<Worker>,
+}
+
+impl Heartbeat {
+    /// Call from inside the runtime: its worker threads drive the requests.
+    fn start(args: HeartbeatArgs) -> Result<Self, String> {
+        let conn = open_db(db_path(&args.data_dir))
+            .map_err(|e| format!("failed to open the database for heartbeats: {e}"))?;
+        let accounts = args.accounts.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (end, ended) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("heartbeat".into())
+            .spawn(move || {
+                runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = stopped => {}
+                        result = send_heartbeats(&conn, args) => {
+                            let _ = end.send(result);
                         }
                     }
+                })
+            })
+            .map_err(|e| format!("failed to start the heartbeat thread: {e}"))?;
+        Ok(Self { ended, accounts, _stop: stop })
+    }
+}
+
+/// Returns only once the server has turned this registration away.
+async fn send_heartbeats(conn: &Connection, mut args: HeartbeatArgs) -> Result<(), String> {
+    let (origin, base_path) = split_server_url(&args.server_url);
+    // The first snapshot has just been sent.
+    let first = tokio::time::Instant::now() + args.every;
+    let mut interval = tokio::time::interval_at(first, args.every);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut consecutive_auth_unknown = 0;
+    loop {
+        interval.tick().await;
+        match send_snapshot(
+            conn,
+            &args.http,
+            &args.data_dir,
+            &origin,
+            &base_path,
+            &args.audience,
+            &args.registration_id,
+            &args.signing_key,
+            args.started_at,
+            Some(&mut args.metrics),
+            Some(&args.accounts),
+        )
+        .await
+        {
+            SendOutcome::Delivered => consecutive_auth_unknown = 0,
+            SendOutcome::TransientFailure(reason) => {
+                tracing::warn!(error = %reason, "snapshot send failed");
+            }
+            SendOutcome::Revoked(reason) => {
+                if confirm_or_mark_revoked(
+                    conn,
+                    &args.http,
+                    &args.server_url,
+                    &args.audience,
+                    &args.installation_id,
+                    &args.signing_key,
+                    &reason,
+                    &mut consecutive_auth_unknown,
+                )
+                .await?
+                {
+                    return Ok(());
                 }
             }
         }
@@ -790,5 +874,145 @@ fn compact_snippet(s: &str) -> String {
         "<empty>".to_string()
     } else {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+            open_db(db_path(&dir)).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Answers every request with `reply` and counts them.
+    fn server(reply: &'static str) -> (String, Arc<AtomicU32>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicU32::new(0));
+        let count = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 4096];
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    request.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                    let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head.split("content-length: ").nth(1).unwrap_or("0");
+                        body.len() >= length.lines().next().unwrap().parse().unwrap()
+                    });
+                    if done || n == 0 {
+                        break;
+                    }
+                }
+                count.fetch_add(1, Ordering::Relaxed);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {reply}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+            }
+        });
+        (url, hits)
+    }
+
+    fn heartbeat(dir: &TempDir, url: &str) -> Heartbeat {
+        Heartbeat::start(HeartbeatArgs {
+            http: reqwest::Client::new(),
+            data_dir: dir.0.clone(),
+            server_url: url.to_string(),
+            audience: "test".into(),
+            installation_id: "test".into(),
+            registration_id: "test".into(),
+            signing_key: SigningKey::from_bytes(&[7; 32]),
+            started_at: Instant::now(),
+            every: Duration::from_millis(50),
+            metrics: MetricsCollector::new(&dir.0),
+            accounts: Arc::new(Worker::start(&dir.0, "test")),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn heartbeats_go_out_while_the_main_loop_is_stuck() {
+        let dir = TempDir::new();
+        let (url, hits) = server("200 OK");
+        let heartbeat = heartbeat(&dir, &url);
+        // A slow scan blocks this very thread.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while hits.load(Ordering::Relaxed) < 3 {
+            assert!(Instant::now() < deadline, "no heartbeats");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(heartbeat);
+        std::thread::sleep(Duration::from_millis(500));
+        let after = hits.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(hits.load(Ordering::Relaxed), after, "still sending after the stop");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_revoked_heartbeat_ends_the_observer() {
+        let dir = TempDir::new();
+        let (url, _) = server("403 Forbidden");
+        let mut heartbeat = heartbeat(&dir, &url);
+        let ended = tokio::time::timeout(Duration::from_secs(20), &mut heartbeat.ended).await;
+        assert_eq!(ended.unwrap().unwrap(), Ok(()));
+        let conn = open_db(db_path(&dir.0)).unwrap();
+        assert_eq!(meta_get(&conn, META_ENROLLMENT_STATE).unwrap().as_deref(), Some("revoked"));
+    }
+
+    /// Heartbeats and the token scanner write from their own connections.
+    #[test]
+    fn enqueuing_waits_for_another_writer() {
+        let dir = TempDir::new();
+        let path = db_path(&dir.0);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let conn = open_db(&path).unwrap();
+                while !done.load(Ordering::Relaxed) {
+                    let _ = meta_set(&conn, META_LAST_SEND_AT, &now_rfc3339_utc());
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
+            let conn = open_db(&path).unwrap();
+            let seqs: Vec<_> = (0..300)
+                .map(|_| {
+                    let event = WireEvent::ObserverStarted(ObserverStartedPayload {
+                        observer_version: OBSERVER_VERSION.to_string(),
+                        os: current_os(),
+                        arch: current_arch(),
+                    });
+                    let meta = EnqueueMeta {
+                        source_kind: "observer".to_string(),
+                        provider: None,
+                        provider_version: None,
+                        session_id: None,
+                        turn_id: None,
+                        occurred_at_ms: now_ms(),
+                    };
+                    outbox_enqueue(&conn, event, meta).map(|e| e.seq)
+                })
+                .collect();
+            done.store(true, Ordering::Relaxed);
+            assert_eq!(seqs, (1..=300).map(Ok).collect::<Vec<_>>());
+        });
     }
 }
