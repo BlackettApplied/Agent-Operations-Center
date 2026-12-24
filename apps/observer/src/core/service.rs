@@ -1,7 +1,7 @@
 //! `aoc service install|remove|status`: manage the background logon service for `aoc run`.
 //!
 //! - macOS: per-user LaunchAgent in `~/Library/LaunchAgents/<label>.plist` with KeepAlive.
-//! - Windows: per-user Scheduled Task at logon with restart-on-failure, launching the windowless
+//! - Windows: per-user Scheduled Task at logon, checked every minute, launching the windowless
 //!   `aocw.exe` binary (`windows_subsystem = "windows"`) so no console window ever appears.
 //! - Logs go to `<data_dir>/logs/observer.log` (default `~/.aoc/logs/observer.log`).
 
@@ -637,6 +637,9 @@ fn windows_current_user() -> Result<String, String> {
         .ok_or_else(|| "failed to determine current Windows user via whoami/USERNAME".to_string())
 }
 
+/// The time trigger brings the observer back if it dies: Task Scheduler's own
+/// `RestartOnFailure` ignores a process that was killed. `IgnoreNew` makes it a no-op while
+/// the observer runs.
 #[cfg(windows)]
 fn render_windows_task_xml(user_id: &str, bin: &Path, data_dir: &Path, log_path: &Path) -> String {
     let bin_str = display_clean_path(bin);
@@ -655,6 +658,13 @@ fn render_windows_task_xml(user_id: &str, bin: &Path, data_dir: &Path, log_path:
       <Enabled>true</Enabled>
       <UserId>{user_id}</UserId>
     </LogonTrigger>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1M</Interval>
+      </Repetition>
+      <StartBoundary>2020-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -681,10 +691,6 @@ fn render_windows_task_xml(user_id: &str, bin: &Path, data_dir: &Path, log_path:
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Priority>4</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>999</Count>
-    </RestartOnFailure>
   </Settings>
   <Actions Context="Author">
     <Exec>
@@ -762,7 +768,7 @@ fn install_windows_scheduled_task(
     std::thread::sleep(Duration::from_millis(600));
     let status = query_windows_scheduled_task(task_name, data_dir, log_path.clone());
 
-    println!("Installed Windows Scheduled Task '{task_name}' (LogonTrigger, restart-on-failure, windowless)");
+    println!("Installed Windows Scheduled Task '{task_name}' (at logon, restarted within a minute if it stops, windowless)");
     println!("Launcher:           {}", display_clean_path(bin));
     println!("Data dir:           {}", display_clean_path(data_dir));
     println!("Log file:           {}", display_clean_path(&log_path));
@@ -811,6 +817,10 @@ fn remove_windows_scheduled_task(task_name: &str, data_dir: &Path) -> Result<(),
         return Ok(());
     }
 
+    // Or the time trigger could start it again before the task is gone.
+    let _ = hidden_command("schtasks")
+        .args(["/Change", "/TN", task_name, "/DISABLE"])
+        .output();
     let stopped = stop_windows_task_and_wait(task_name, data_dir);
 
     let del_out = hidden_command("schtasks")
