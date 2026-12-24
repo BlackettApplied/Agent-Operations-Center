@@ -12,8 +12,9 @@ import type { ChimeControls } from "../hooks/useNeedsYouChime";
 import { useSaidFit } from "../hooks/useSaidFit";
 import type { PatchMachine, StreamStatus } from "../hooks/useWallStream";
 import { useYourMoveDismiss } from "../hooks/useYourMoveDismiss";
+import { TIERS, type Tier, useCollapsedTiers } from "../hooks/useCollapsedTiers";
 import { useConsultationAnswer } from "../hooks/useConsultationAnswer";
-import { exchangeUnreachable, visibleConsultations } from "../lib/consultations";
+import { consultationKey, exchangeUnreachable, visibleConsultations } from "../lib/consultations";
 import { ConsultationCard, ConsultationNotices } from "./ConsultationCard";
 import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import { withAgents } from "./Agents";
@@ -51,39 +52,6 @@ import {
 } from "./WallRows";
 
 type VisualState = "calm" | "attention" | "missing" | "dropped";
-
-/** Tiers whose header row shows or hides their rows. Needs you and Your move never collapse. */
-type CollapsibleTier = "idle" | "finished";
-
-const TIER_COLLAPSE_KEY = "aoc.wall.collapsed";
-
-/** Idle starts collapsed: its header keeps the count, and a click brings the rows back. */
-const DEFAULT_COLLAPSED: Record<CollapsibleTier, boolean> = { idle: true, finished: false };
-
-function readStoredCollapsed(): Record<CollapsibleTier, boolean> {
-  const out = { ...DEFAULT_COLLAPSED };
-  try {
-    const raw = window.localStorage.getItem(TIER_COLLAPSE_KEY);
-    const stored: unknown = raw ? JSON.parse(raw) : null;
-    if (stored && typeof stored === "object") {
-      for (const tier of Object.keys(out) as CollapsibleTier[]) {
-        const v = (stored as Record<string, unknown>)[tier];
-        if (typeof v === "boolean") out[tier] = v;
-      }
-    }
-  } catch {
-    // Unreadable or blocked storage: fall back to the defaults.
-  }
-  return out;
-}
-
-function writeStoredCollapsed(state: Record<CollapsibleTier, boolean>): void {
-  try {
-    window.localStorage.setItem(TIER_COLLAPSE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage errors (private browsing, etc.)
-  }
-}
 
 const FALLBACK_MACHINE = (machineId: string, now: number): Machine => ({
   machineId,
@@ -211,13 +179,6 @@ export function Wall({
     }
   }, [activeFixture, firstMachineId]);
 
-  const [collapsed, setCollapsed] = useState(readStoredCollapsed);
-  const toggleTier = (tier: CollapsibleTier) => {
-    const next = { ...collapsed, [tier]: !collapsed[tier] };
-    setCollapsed(next);
-    writeStoredCollapsed(next);
-  };
-
   const sessionById = useMemo<Record<string, SessionRow>>(() => {
     if (!snapshot) return {};
     return Object.fromEntries(withAgents(snapshot.sessions).map((s) => [s.sessionId, s]));
@@ -299,6 +260,37 @@ export function Wall({
       )
     : [];
 
+  const hasNeedsYouRows =
+    ny.length > 0 ||
+    liveMachineAttention.length > 0 ||
+    shownConsultations.length > 0 ||
+    consultAnswers.notices.length > 0;
+  const hasLastKnownRows = lastKnown.length > 0 || lastKnownMachineAttention.length > 0;
+
+  // Every open request counts, not one per session: a second one on a card is news too.
+  const needsYouItems = [
+    ...(snapshot?.attention ?? [])
+      .filter((a) => a.tier === "needs_you" && a.freshness === "live")
+      .map((a) => ({ id: a.id, name: a.project })),
+    ...liveMachineAttention.map((a) => ({
+      id: a.id,
+      name: machineById[a.machineId]?.name ?? a.machineId,
+    })),
+    ...consultations.map((c) => ({ id: consultationKey(c), name: c.origin ?? "Exchange" })),
+  ];
+  const { collapsed, isNew, toggle } = useCollapsedTiers({
+    quota: quotaAlerts.map((a) => `${a.provider}:${a.since}`),
+    missing: missing.map((m) => `${m.machineId}:${m.lastHeartbeatAt}`),
+    needsYou: needsYouItems.map((n) => n.id),
+  });
+  // An answer that failed says so on its card for a few seconds: show the card meanwhile.
+  if ([...consultAnswers.state.values()].some((p) => p.phase === "error")) collapsed.needsYou = false;
+  const tierProps = (tier: Tier) => ({ collapsed: collapsed[tier], onToggle: () => toggle(tier) });
+
+  // What the collapsed Needs you bar names, newest arrivals first.
+  const newNeedsYou = needsYouItems.filter((n) => isNew("needsYou", n.id));
+  const needsYouNames = [...new Set([...newNeedsYou, ...needsYouItems].map((n) => n.name))];
+
   const visualState = deriveVisualState(
     snapshot,
     status,
@@ -309,7 +301,7 @@ export function Wall({
   // board would overflow, then it scrolls. Nothing is ever hidden or folded to make room; only
   // the owner collapses a tier. On phone (<=600px) the whole page scrolls in a single column.
   const layoutKey = snapshot
-    ? `${visualState}:${shownConsultations.length}:${consultAnswers.notices.length}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${quotaAlerts.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${collapsed.idle}:${collapsed.finished}`
+    ? `${visualState}:${shownConsultations.length}:${consultAnswers.notices.length}:${ny.length}:${liveMachineAttention.length}:${ym.length}:${working.length}:${idle.length}:${finished.length}:${lastKnown.length}:${lastKnownMachineAttention.length}:${unknown.length}:${missing.length}:${quotaAlerts.length}:${snapshot.coverage.length}:${snapshot.machines.length}:${TIERS.filter((t) => collapsed[t]).join()}`
     : `empty:${status}`;
 
   useLayoutEffect(() => {
@@ -445,12 +437,6 @@ export function Wall({
 
   const h = snapshot?.header;
   const pendingCount = h?.pendingEnrollmentCount ?? 0;
-  const hasNeedsYouRows =
-    ny.length > 0 ||
-    liveMachineAttention.length > 0 ||
-    shownConsultations.length > 0 ||
-    consultAnswers.notices.length > 0;
-  const hasLastKnownRows = lastKnown.length > 0 || lastKnownMachineAttention.length > 0;
 
   return (
     <QuotaContext.Provider value={{ quotas: snapshot?.quotas ?? [], now: boardNow }}>
@@ -583,7 +569,7 @@ export function Wall({
 
         <main className="board" ref={boardRef}>
           {quotaAlerts.length > 0 && (
-            <TierSection className="t-mm" icon={<WarnIcon />} label="Account quota" count={quotaAlerts.length}>
+            <TierSection className="t-mm" icon={<WarnIcon />} label="Account quota" count={quotaAlerts.length} {...tierProps("quota")}>
               {quotaAlerts.map(a => <QuotaAlertRow key={a.provider} alert={a} now={boardNow} />)}
             </TierSection>
           )}
@@ -600,6 +586,7 @@ export function Wall({
                   onSelectMachine={openMachinePanel}
                 />
               }
+              {...tierProps("missing")}
             >
               {missing.map((m) => (
                 <MachineMissingRow
@@ -620,6 +607,10 @@ export function Wall({
               label="Needs you"
               count={ny.length + liveMachineAttention.length + liveConsultationCount}
               hint="blocked mid-turn"
+              summary={needsYouNames.join(" · ")}
+              newCount={newNeedsYou.length}
+              keepMounted
+              {...tierProps("needsYou")}
             >
               <ConsultationNotices notices={consultAnswers.notices} onDismiss={consultAnswers.dismissNotice} />
               {shownConsultations.map((card) => (
@@ -660,6 +651,7 @@ export function Wall({
               label="Your move"
               count={Math.max(0, h.yourMoveCount - ymHiddenCount)}
               hint="turn done, waiting for your prompt"
+              {...tierProps("yourMove")}
             >
               {ym.map((item) => (
                 <YourMoveRow
@@ -684,6 +676,7 @@ export function Wall({
               label="Working"
               count={h.workingCount}
               hint="turn in progress"
+              {...tierProps("working")}
             >
               {working.map((s) => (
                 <SessionRowView
@@ -705,8 +698,7 @@ export function Wall({
               label="Idle"
               count={h.idleCount}
               hint="observed, no active turn"
-              collapsed={collapsed.idle}
-              onToggle={() => toggleTier("idle")}
+              {...tierProps("idle")}
             >
               {idle.map((s) => (
                 <SessionRowView
@@ -728,8 +720,7 @@ export function Wall({
               label="Finished"
               count={finished.length}
               hint="headless runs, shown for 10 min"
-              collapsed={collapsed.finished}
-              onToggle={() => toggleTier("finished")}
+              {...tierProps("finished")}
             >
               {finished.map((s) => (
                 <SessionRowView
@@ -751,6 +742,7 @@ export function Wall({
               label="Last known"
               count={lastKnown.length + lastKnownMachineAttention.length}
               hint="machine not reporting; state may be out of date"
+              {...tierProps("lastKnown")}
             >
               {lastKnownMachineAttention.map((item) => (
                 <MachineNeedsYouRow
@@ -781,6 +773,7 @@ export function Wall({
               label="Not observed"
               count={h.unobservedCount}
               hint="adapter coverage gap; state unknown, not idle"
+              {...tierProps("unobserved")}
             >
               {unknown.map((s) => (
                 <SessionRowView

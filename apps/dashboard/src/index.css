@@ -612,17 +612,41 @@
   grid-column: 1 / -1;
 }
 
+/* The whole header row is a button that shows or hides the tier's rows. */
 .tier > h2 {
   display: flex;
   align-items: center;
-  gap: 0.8rem;
-  padding: 0 1.6rem 0.7rem;
   border-bottom: 1px solid var(--rule);
   font-size: 1.05rem;
   font-weight: 600;
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: var(--ink-3);
+}
+
+.tier-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.8rem;
+  min-width: 0;
+  padding: 0 1.6rem var(--head-pad, 0.7rem);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  white-space: nowrap;
+  transition: filter 0.14s;
+}
+
+.tier-toggle:hover {
+  filter: brightness(1.25);
+}
+
+.tier-toggle:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+  border-radius: 0.4rem;
 }
 
 .tier > h2 svg {
@@ -645,35 +669,6 @@
   color: var(--ink-4);
 }
 
-/* Collapsible tier (Idle, Finished): the whole header row is the button. */
-.tier > h2.tog {
-  display: block;
-  padding: 0;
-}
-
-.tier-toggle {
-  display: flex;
-  align-items: center;
-  gap: 0.8rem;
-  width: 100%;
-  padding: 0 1.6rem 0.7rem;
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
-  text-align: left;
-  transition: color 0.14s;
-}
-
-.tier-toggle:hover {
-  color: var(--ink-2);
-}
-
-.tier-toggle:focus-visible {
-  outline: 1px solid var(--ink-3);
-  outline-offset: -1px;
-  border-radius: 0.4rem;
-}
-
 .tier > h2 .chev {
   color: var(--ink-4);
   transition: transform 0.14s;
@@ -687,20 +682,106 @@
   transform: rotate(-90deg);
 }
 
+.tier > h2 > .rail {
+  padding: 0 1.6rem var(--head-pad, 0.7rem) 0;
+}
+
+/* Rows a tier keeps loaded while collapsed. A failed answer still shows. */
+.tier.collapsed > :not(h2):not(.consult-notices) {
+  display: none;
+}
+
+.t-ny,
+.t-mm {
+  --head-pad: 0.2rem;
+}
+
 .t-ny > h2 {
+  --tier-rgb: 255, 182, 46;
   color: var(--amber);
   border-color: transparent;
-  padding-bottom: 0.2rem;
 }
 
 .t-ym > h2 {
+  --tier-rgb: 140, 200, 255;
   color: var(--blue);
 }
 
+.t-wk > h2 {
+  --tier-rgb: 95, 191, 138;
+}
+
+/* The heartbeats drop below the label when they don't fit beside it. */
+.t-mm > h2,
+.t-mm > h2 > .rail {
+  flex-wrap: wrap;
+}
+
+.t-mm > h2 > .tier-toggle {
+  min-width: max-content;
+}
+
 .t-mm > h2 {
+  --tier-rgb: 255, 117, 102;
   color: var(--coral);
   border-color: transparent;
-  padding-bottom: 0.2rem;
+}
+
+/* Collapsed, the coloured tiers stay a bar in their colour. The quiet ones (Idle, Finished,
+   Last known, Not observed) are just their header line. */
+.tier:is(.t-ny, .t-ym, .t-wk, .t-mm).collapsed {
+  --head-pad: 0.75rem;
+}
+
+.tier:is(.t-ny, .t-ym, .t-wk, .t-mm).collapsed > h2 {
+  border: 1px solid rgba(var(--tier-rgb), 0.22);
+  border-left: 0.3rem solid rgba(var(--tier-rgb), 0.75);
+  border-radius: 0.8rem;
+  background: linear-gradient(90deg, rgba(var(--tier-rgb), 0.13), rgba(var(--tier-rgb), 0.04));
+  color: rgb(var(--tier-rgb));
+}
+
+.tier:is(.t-ny, .t-ym, .t-wk, .t-mm).collapsed .tier-toggle {
+  padding: var(--head-pad) 1.6rem var(--head-pad) 1.3rem;
+}
+
+.tier:is(.t-ny, .t-ym, .t-wk, .t-mm).collapsed > h2 :is(.n, .chev) {
+  color: inherit;
+}
+
+.tier:is(.t-ny, .t-ym, .t-wk, .t-mm).collapsed > h2 > .rail {
+  padding-top: var(--head-pad);
+}
+
+/* Needs you is the one that must still catch the eye: a taller box with an amber outline. */
+.tier.t-ny.collapsed {
+  --head-pad: 1.25rem;
+}
+
+.tier.t-ny.collapsed > h2 {
+  border-color: rgba(var(--tier-rgb), 0.6);
+  font-size: 1.45rem;
+}
+
+.tier.t-ny.collapsed > h2 svg {
+  font-size: 1.9rem;
+}
+
+.t-ny .fresh {
+  padding: 0.25rem 0.8rem;
+  border-radius: 1rem;
+  background: var(--amber);
+  color: var(--amber-ink);
+  font-size: 1.15rem;
+  letter-spacing: 0.03em;
+  text-transform: none;
+}
+
+.tier > h2 .hint.names {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
 }
 
 .row {
@@ -1639,6 +1720,14 @@
     background: var(--bg);
     box-shadow: 0 1.4rem 1.6rem -1.4rem rgba(0, 0, 0, 0.95);
   }
+
+  /* When its cards need scrolling, the header that collapses them stays in reach. */
+  .board > .t-ny:not(.collapsed) > h2 {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bg);
+  }
 }
 
 /* Desktop: the tiers below Needs you share one set of columns, so machine names, buttons and
@@ -1692,6 +1781,15 @@
     overflow-wrap: anywhere;
   }
 
+  .t-ym,
+  .t-wk,
+  .t-idle,
+  .t-fin,
+  .t-lk,
+  .t-unk {
+    --head-pad: 0.3rem;
+  }
+
   .t-ym > h2,
   .t-wk > h2,
   .t-idle > h2,
@@ -1699,7 +1797,6 @@
   .t-lk > h2,
   .t-unk > h2 {
     border-bottom-color: transparent;
-    padding-bottom: 0.15rem;
   }
 
   .t-wk > h2 {
@@ -4152,26 +4249,34 @@ button.acct-card:disabled {
     order: -1;
   }
 
+  /* The header is a tap target; the taller row borrows from the gap above it. */
   .tier > h2 {
-    padding: 0 0.2rem 0.65rem;
+    margin-top: -0.9rem;
     font-size: 1.1rem;
     flex-wrap: wrap;
-    gap: 0.6rem;
   }
 
-  .tier > h2 .hint {
+  .tier.collapsed > h2 {
+    margin-top: 0;
+  }
+
+  .tier > h2 .hint:not(.names) {
     display: none;
-  }
-
-  /* A collapsible header is a tap target; the taller row borrows from the gap above it. */
-  .tier > h2.tog {
-    margin-top: -0.9rem;
   }
 
   .tier-toggle {
     min-height: 3.6rem;
     padding: 0 0.2rem;
     gap: 0.6rem;
+  }
+
+  .tier > h2 > .rail {
+    padding: 0 0.2rem 0.65rem;
+  }
+
+  .tier.t-mm.collapsed > h2 > .rail {
+    margin-top: 0;
+    padding: 0 1.3rem 1rem;
   }
 
   .tier > h2 .chev svg {
@@ -4532,10 +4637,6 @@ button.acct-card:disabled {
 
   .t-wk > .row {
     border-color: rgba(140, 200, 255, 0.2);
-  }
-
-  .tier > h2 {
-    padding-bottom: 0.3rem;
   }
 
   /* The machine name sizes its column instead of being squeezed to an ellipsis. */

@@ -1068,7 +1068,10 @@ export function TierSection({
   count,
   hint,
   extra,
-  collapsed = false,
+  summary,
+  newCount = 0,
+  keepMounted = false,
+  collapsed,
   onToggle,
   children,
 }: {
@@ -1077,45 +1080,42 @@ export function TierSection({
   label: string;
   count?: string | number | null;
   hint?: string;
+  /** Beside the header, outside its button, so it may hold buttons of its own. */
   extra?: ReactNode;
-  /** Only meaningful with `onToggle`: the rows are hidden, the header (and count) stays. */
-  collapsed?: boolean;
-  /** Makes the header row a button that shows or hides the tier's rows. */
-  onToggle?: () => void;
+  /** Takes the hint's place while collapsed: what the hidden rows are about. */
+  summary?: string;
+  /** While collapsed: how many of the hidden rows came up since. */
+  newCount?: number;
+  /** Hide the rows (index.css) instead of removing them, so a half-typed answer survives. */
+  keepMounted?: boolean;
+  /** The rows are hidden; the header (and count) stays. */
+  collapsed: boolean;
+  onToggle: () => void;
   children: ReactNode;
 }) {
-  const isCollapsed = onToggle !== undefined && collapsed;
-  const head = (
-    <>
-      {icon}
-      {label}
-      {count !== undefined && count !== null && <span className="n">{count}</span>}
-      {onToggle && (
-        <span className="chev">
-          <ChevronIcon />
-        </span>
-      )}
-      {extra ?? (hint ? <span className="hint">{hint}</span> : null)}
-    </>
-  );
+  const note = collapsed && summary ? summary : hint;
   return (
-    <section className={`tier ${className}${isCollapsed ? " collapsed" : ""}`}>
-      {onToggle ? (
-        <h2 className="tog">
-          <button
-            type="button"
-            className="tier-toggle"
-            aria-expanded={!isCollapsed}
-            title={isCollapsed ? `Show ${label}` : `Hide ${label}`}
-            onClick={onToggle}
-          >
-            {head}
-          </button>
-        </h2>
-      ) : (
-        <h2>{head}</h2>
-      )}
-      {!isCollapsed && children}
+    <section className={`tier ${className}${collapsed ? " collapsed" : ""}`}>
+      <h2>
+        <button
+          type="button"
+          className="tier-toggle"
+          aria-expanded={!collapsed}
+          title={collapsed ? `Show ${label}` : `Hide ${label}`}
+          onClick={onToggle}
+        >
+          {icon}
+          <span>{label}</span>
+          {count !== undefined && count !== null && <span className="n">{count}</span>}
+          <span className="chev">
+            <ChevronIcon />
+          </span>
+          {collapsed && newCount > 0 && <span className="fresh">{`${newCount} new`}</span>}
+          {!extra && note && <span className={note === hint ? "hint" : "hint names"}>{note}</span>}
+        </button>
+        {extra}
+      </h2>
+      {(!collapsed || keepMounted) && children}
     </section>
   );
 }
