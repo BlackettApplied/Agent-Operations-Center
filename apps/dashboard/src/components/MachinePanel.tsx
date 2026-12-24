@@ -247,13 +247,13 @@ export function MachineStrip({
                   {mtr ? (
                     <>
                       <span className={`ms-stat ${metricSeverity(mtr.cpuPct)}`}>
-                        CPU <b>{mtr.cpuPct}%</b>
+                        C <b>{mtr.cpuPct}%</b>
                       </span>
                       <span className={`ms-stat ${memPct !== null ? metricSeverity(memPct) : "ok"}`}>
-                        RAM <b>{fmtMemoryCompactPair(mtr.memUsedMb, mtr.memTotalMb)}</b>
+                        R <b>{fmtMemoryCompactPair(mtr.memUsedMb, mtr.memTotalMb)}</b>
                       </span>
                       <span className="ms-stat">
-                        Disk <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b>
+                        D <b>{fmtDiskCompactMb(mtr.diskFreeMb)}</b>
                       </span>
                     </>
                   ) : (

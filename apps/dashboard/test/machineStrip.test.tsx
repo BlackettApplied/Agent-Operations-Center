@@ -113,7 +113,7 @@ describe("machine quota bars and warnings", () => {
     expect(html).toContain("observer v0.2.0");
     expect(html).toContain(quotaTitle(unread, now));
     expect(quotaTitle(unread, now)).toContain("no weekly quota reading yet");
-    expect(html).not.toContain("CPU");
+    expect(html).not.toContain("C <b>");
   });
 
   test("an offline machine retains last metrics, heartbeat age and account", () => {
@@ -123,7 +123,7 @@ describe("machine quota bars and warnings", () => {
     );
     expect(html).toContain("ms-card bad");
     expect(html).toContain("offline · last heartbeat 3m ago");
-    expect(html).toContain("CPU");
+    expect(html).toContain("C <b>");
     expect(html).toContain(quotaTitle(codex, now));
     expect(html).not.toContain("ms-work");
   });

@@ -3299,7 +3299,7 @@
 
 .ms-machine {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(6.9rem, max-content);
+  grid-template-columns: minmax(0, 1fr) minmax(5.7rem, max-content);
   column-gap: 0.8rem;
   line-height: 1.55rem;
   min-height: 3lh;
@@ -4594,7 +4594,7 @@ button.acct-card:disabled {
   }
 
   .ms-machine {
-    grid-template-columns: minmax(0, 1fr) minmax(7.3rem, max-content);
+    grid-template-columns: minmax(0, 1fr) minmax(6.1rem, max-content);
     column-gap: 0.6rem;
     line-height: 2.2rem;
   }
@@ -4619,7 +4619,7 @@ button.acct-card:disabled {
     }
 
     .ms-machine {
-      grid-template-columns: minmax(0, 1fr) minmax(6.9rem, max-content);
+      grid-template-columns: minmax(0, 1fr) minmax(5.6rem, max-content);
       column-gap: 0.45rem;
     }
 
