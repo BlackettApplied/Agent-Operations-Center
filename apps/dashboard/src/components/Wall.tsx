@@ -532,7 +532,15 @@ export function Wall({
               </div>
             )}
 
-            <div className="stream" role="status">
+            <div
+              className="stream"
+              role="status"
+              title={
+                status === "live" && lastMessageAt !== null
+                  ? `Updated ${fmtAge((clientNow - lastMessageAt) / 1000)} ago`
+                  : undefined
+              }
+            >
               {status === "reconnecting" ? (
                 <>
                   <StreamOffIcon />
@@ -542,13 +550,7 @@ export function Wall({
               ) : status === "live" ? (
                 <>
                   <i className="dot live" />
-                  <span>
-                    Live · updated{" "}
-                    <span>
-                      {fmtAge(lastMessageAt !== null ? (clientNow - lastMessageAt) / 1000 : 1)}
-                    </span>{" "}
-                    ago
-                  </span>
+                  <span>Live</span>
                 </>
               ) : (
                 <>
