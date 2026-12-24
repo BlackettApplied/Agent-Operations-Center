@@ -35,8 +35,13 @@ use crate::outbox::time::ms_to_rfc3339_utc;
 
 /// `adapter_state.provider` prefix for background bookkeeping rows.
 const BG_PREFIX: &str = "bg:";
-/// Regular scan cadence.
+/// Regular scan cadence, start to start.
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
+/// A scan is followed by a rest this many times as long as it took, so a machine that is too
+/// busy to scan quickly is scanned less often instead of back to back.
+const REST_FACTOR: u32 = 10;
+/// The longest such rest.
+const MAX_REST: Duration = Duration::from_secs(60);
 /// Subagents without a stop event are dropped after this long.
 const SUBAGENT_EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
 /// Entries with no agent process and nothing open are dropped after this long.
@@ -48,8 +53,12 @@ const ORPHAN_ENV_NODES: usize = 8;
 /// Upper bound on processes inspected per session per scan.
 const MAX_NODES: usize = 4000;
 
-/// Set when a hook arrives that likely changes background state (turn end, subagent stop),
-/// so the next daemon tick scans without waiting for the interval.
+/// Set when a turn ends, so the next daemon tick scans at once, even during a rest: that scan
+/// is what tells "Your move" from "waiting on a build".
+static TURN_ENDED: AtomicBool = AtomicBool::new(false);
+/// Set when another hook arrives that likely changes background state (subagent stop, new
+/// prompt), so the next daemon tick scans without waiting for the interval, unless it is resting
+/// after a slow scan: agents send these often enough to keep a busy machine scanning nonstop.
 static SCAN_SOON: AtomicBool = AtomicBool::new(false);
 
 /// Agent CLIs we count when a lead starts them. Matched against the process name and argv[0]
@@ -493,8 +502,10 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
         }
     }
 
-    if matches!(event, "Stop" | "StopFailure" | "SubagentStop" | "SessionStart" | "UserPromptSubmit") {
-        SCAN_SOON.store(true, Ordering::Release);
+    match event {
+        "Stop" | "StopFailure" => TURN_ENDED.store(true, Ordering::Release),
+        "SubagentStop" | "SessionStart" | "UserPromptSubmit" => SCAN_SOON.store(true, Ordering::Release),
+        _ => {}
     }
 
     // Only touch the DB when something changed, or once a minute for the activity stamp.
@@ -702,7 +713,10 @@ fn agent_kind_argv(name: &str, argv: &[String]) -> Option<String> {
 pub struct BackgroundScanner {
     sys: System,
     running_shells: RunningShells,
-    last_scan: Option<Instant>,
+    /// When the next regular scan is due (`None` before the first).
+    next_scan: Option<Instant>,
+    /// The last scan was slow, so the wait for the next one is longer than the usual interval.
+    resting: bool,
     last_adopt: Option<Instant>,
     /// When each session's title was last looked up.
     title_checked: HashMap<(String, String), Instant>,
@@ -1003,29 +1017,46 @@ struct Entry {
     state: BgState,
 }
 
+/// Time from the start of a scan that took `took` to the start of the next regular one. A failed
+/// scan is retried after the usual interval: what it was meant to report is still missing.
+fn until_next_scan(took: Duration, succeeded: bool) -> Duration {
+    let longest = if succeeded { MAX_REST } else { SCAN_INTERVAL };
+    let rest = took.saturating_mul(REST_FACTOR).min(longest);
+    took.saturating_add(rest).max(SCAN_INTERVAL)
+}
+
 impl BackgroundScanner {
     pub fn new() -> Self {
         Self {
             sys: System::new(),
             running_shells: RunningShells::default(),
-            last_scan: None,
+            next_scan: None,
+            resting: false,
             last_adopt: None,
             title_checked: HashMap::new(),
             missing_roots: HashMap::new(),
         }
     }
 
-    /// Called every daemon fast tick; scans when due or when a turn just ended.
+    /// Called every daemon fast tick; scans when due or when a hook asked for it.
     pub fn tick(&mut self, conn: &Connection) {
+        let turn_ended = TURN_ENDED.swap(false, Ordering::AcqRel);
         let soon = SCAN_SOON.swap(false, Ordering::AcqRel);
-        let due = self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_INTERVAL);
-        if !soon && !due {
+        let started = Instant::now();
+        if !self.should_scan(started, turn_ended, soon) {
             return;
         }
-        self.last_scan = Some(Instant::now());
-        if let Err(err) = self.scan(conn) {
+        let result = self.scan(conn);
+        let wait = until_next_scan(started.elapsed(), result.is_ok());
+        self.next_scan = Some(started + wait);
+        self.resting = wait > SCAN_INTERVAL;
+        if let Err(err) = result {
             tracing::debug!(error = %err, "background scan failed");
         }
+    }
+
+    fn should_scan(&self, now: Instant, turn_ended: bool, soon: bool) -> bool {
+        turn_ended || (soon && !self.resting) || self.next_scan.is_none_or(|t| now >= t)
     }
 
     fn load_entries(conn: &Connection) -> Result<Vec<Entry>, String> {
@@ -1970,6 +2001,48 @@ mod tests {
     fn scanner() -> BackgroundScanner {
         // Keep these tests independent of the user's Claude registry.
         BackgroundScanner { last_adopt: Some(Instant::now()), ..BackgroundScanner::new() }
+    }
+
+    #[test]
+    fn slow_scans_are_spread_out() {
+        let secs = Duration::from_secs;
+        let ms = Duration::from_millis;
+        // Quick scans keep the regular cadence.
+        assert_eq!(until_next_scan(ms(20), true), SCAN_INTERVAL);
+        assert_eq!(until_next_scan(ms(400), true), SCAN_INTERVAL);
+        // Slow ones rest ten times as long as they took, a minute at most.
+        assert_eq!(until_next_scan(secs(2), true), secs(22));
+        assert_eq!(until_next_scan(secs(10), true), secs(70));
+        assert_eq!(until_next_scan(secs(380), true), secs(440));
+        assert_eq!(until_next_scan(Duration::MAX, true), Duration::MAX);
+        // A failed one is retried soon, but never back to back.
+        assert_eq!(until_next_scan(ms(20), false), SCAN_INTERVAL);
+        assert_eq!(until_next_scan(secs(10), false), secs(15));
+    }
+
+    #[test]
+    fn only_a_turn_end_interrupts_a_rest() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(30);
+        let waiting = BackgroundScanner { next_scan: Some(later), ..scanner() };
+        assert!(!waiting.should_scan(now, false, false));
+        assert!(waiting.should_scan(now, false, true));
+        assert!(waiting.should_scan(now, true, false));
+
+        let resting = BackgroundScanner { resting: true, ..waiting };
+        assert!(!resting.should_scan(now, false, true));
+        assert!(resting.should_scan(now, true, false));
+        assert!(resting.should_scan(later, false, false));
+    }
+
+    #[test]
+    fn a_turn_end_hook_starts_a_scan_during_a_rest() {
+        let conn = crate::outbox::schema::open_db(":memory:").unwrap();
+        let far = Instant::now() + Duration::from_secs(3600);
+        let mut scanner = BackgroundScanner { next_scan: Some(far), resting: true, ..scanner() };
+        TURN_ENDED.store(true, Ordering::Release);
+        scanner.tick(&conn);
+        assert!(scanner.next_scan.unwrap() < far);
     }
 
     fn queue_hook(conn: &Connection, provider: &str, event: &str, fields: &AllowlistedHookFields) {
