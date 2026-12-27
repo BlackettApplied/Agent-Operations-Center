@@ -555,6 +555,10 @@ pub struct ProviderStatus {
 pub struct AccountStatus {
     pub providers: Vec<ProviderStatus>,
     pub held: Vec<HeldAccount>,
+    /// This observer follows `ProviderPlan::paced` and `leave_at`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub paced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,7 +571,7 @@ pub struct RankedAccount {
     pub observed_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ProviderPlan {
@@ -575,9 +579,18 @@ pub struct ProviderPlan {
     /// The account reported in use is exhausted. Missing readings do not imply this.
     pub current_out: bool,
     pub ranked: Vec<RankedAccount>,
+    /// The server times each machine's moves, so the first ranked account applies at once and
+    /// the rest are this machine's own fallbacks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub paced: bool,
+    /// Used percentage at which this machine leaves its current account by itself. 97 if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub leave_at: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct AccountPlan {
@@ -604,6 +617,11 @@ pub struct QuotaReading {
     pub label: Option<String>,
     /// Plan name as the provider reports it ("Max", "promax", ...).
     pub plan: Option<String>,
+    /// RFC3339 UTC time the provider itself named the plan. Absent when it comes from a saved
+    /// login, which can be out of date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plan_at: Option<String>,
     /// Share of the weekly quota used, 0-100.
     pub used_pct: Option<f32>,
     /// RFC3339 UTC time the weekly window resets.
@@ -741,7 +759,7 @@ pub struct SnapshotOutbox {
     pub dropped_total: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct SnapshotResponse {

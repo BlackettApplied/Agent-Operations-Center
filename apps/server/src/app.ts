@@ -70,6 +70,7 @@ import {
 import { buildWallSnapshot } from "./wall/builder";
 import { accountPlan, cleanStatus, recordSwitch, switchLine, warnings, type StoredSnapshot } from "./quota/accounts";
 import { quotaEnabled } from "./quota/config";
+import { noteReadings } from "./quota/planning";
 import { cleanReadings, quotaHistory, recordQuotas, retireMissingLogins } from "./quota/store";
 import {
   getAccountsUsage,
@@ -1134,14 +1135,15 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
             await recordQuotas(sp, reg.machineId, quotas, serverNow, reg.role);
             if (complete) await retireMissingLogins(sp, reg.machineId, quotas);
           });
+          if (collector) noteReadings(quotas, serverNow.getTime());
         } catch (err) {
           healthy = false;
           console.error("[aoc-server] Recording quota readings failed:", err);
         }
       }
     }
-    plan = await accountPlan(tx, serverNow, reg.role, healthy, status);
-    snapshot.account_warnings = warnings(status, plan, serverNow);
+    plan = accountPlan(reg.machineId, serverNow, reg.role, healthy, status);
+    snapshot.account_warnings = warnings(status, serverNow);
     await applySnapshotInTx(tx, reg.machineId, reg.registrationId, snapshot, serverNow, reg.role);
     return true;
   });

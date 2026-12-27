@@ -1,8 +1,8 @@
 # Automatic account switching
 
 Status: approved by the owner on 2026-12-22, with sign-ins kept on each machine and only the
-providers' own tools used to sign in. The simulation runs (`bun run quota:simulation` in the server
-container). Automatic Claude switching passed the Windows pilot. Step 4 adds opt-in Codex switching.
+providers' own tools used to sign in. Running on the fleet for Claude and Codex. Since 2026-12-27 the
+server plans each machine separately (`bun run quota:plan` in the server container shows the plan).
 
 ## Problem
 
@@ -12,25 +12,51 @@ priority work the owner pauses other machines by hand; AOC does not ration.
 
 ## Rule
 
-Per provider, the fleet uses **the account whose week resets soonest and still has room**.
+Per provider, the server gives **each machine its own account** and spaces the moves out, so the
+fleet never lands on one account at once. That matters most for small plans, which nine machines can empty
+in a few hours.
 
+- **Soonest reset first**, as long as the account can carry the machine: it should last an hour for
+  each machine on it, and at least 2. A small account takes a few light machines, never the whole
+  fleet. If none can, the one that lasts longest.
+- **Dollars, not percent.** 1% of a small plan is a small fraction of 1% of a large one. The server learns
+  what 1% of each account is worth (API-equivalent dollars) from two weeks of the fleet's usage,
+  and each machine's pace from its last 30 minutes and last day. A new or changed plan starts from others on
+  the same plan, or a cautious guess. Unknown plans count as the smallest. It learns
+  only between readings at most 5 minutes apart, with room in every window and known prices: past a
+  limit, paid extra usage would make the account look bigger than it is. Learning never raises the point where
+  machines leave.
+- **Leaving.** When an account has less than 10 minutes left per machine on it, the busiest
+  machine moves, then the next at least 4 minutes later. The lightest stay and use up the rest. With
+  under 10 minutes left, as many leave at once as it takes. An account whose week resets first is
+  never left early.
+- **A move counts at once** against the new account, before any reading shows it. Readings then
+  correct the estimate, including use by machines that are not on the dashboard.
+- **Out** is 99%, or 98% where paid extra usage is on, and lower for small accounts (one busy machine
+  must not run past the end between two readings) and their 5-hour windows, or earlier when the recent pace would pass 100%
+  before the next reading. Then all its machines move, spread over what is left. A limit stop from a
+  session counts as out at once; a brief throttle does not. A model's own limit is out at 97% and
+  moves only machines working with that model.
+- **Moving to a sooner reset** without need: one machine at a time, only if the reset is at least 12 hours
+  sooner, the account is under 80% in two fresh readings and would last twice as long as a new
+  machine needs, and the machine has not switched in the past hour or left that account in the past 6 hours.
 - **Every limit counts**, not only the week: the per-model and 5-hour windows where a plan has
   them. Claude's Ultra plans report a week for all models and a second week for one model, and no
   5-hour window. AOC reads both weeks.
-- **Leave** at 97% of any window, or earlier when the fleet's recent pace would pass 100% before
-  the next reading. A limit stop from a session counts as out at once; a brief throttle does not.
-  A stop on one model moves only machines working with that model.
-- **Go back** to a sooner-resetting account only after a real reset or when its fullest window is
-  under 80%, from two fresh readings, and after at least 30 minutes on the current account.
-  Running out overrides the 30 minutes.
 - **Readings:** the collector's win over a machine's. One older than 5 minutes is skipped, and so is
   one from before a reset that has passed. One bad reading must not freeze the rest, and a missing one is
   no reason to leave: stay until the current account has gone unread for 30 minutes.
-- **Unused accounts** can have no reset time yet, because the week starts on first use. They come last.
+- **Unused accounts** come last, because the week starts on first use. Codex gives them a reset
+  time seven days ahead that slides until then; AOC ignores it.
 - **Nothing has room:** stay put, alert once, move when the first account resets. Staying put can
   spend paid extra usage where it is on. The owner keeps that for emergencies only, so the alert
   says when an account that would bill is the one in use, and AOC never counts it as room.
-- Machines move a few at a time, at most two automatic switches an hour each.
+- At most two automatic switches an hour for each machine. One at that cap is not asked to move, and
+  still counts where it is.
+- **Server down:** after 5 minutes of silence a machine stays where it is until its own reading
+  reaches 97% or a session is stopped, then goes down the list of fallbacks the server last gave it,
+  up to 12 hours old, never back to one it has left. The lists spread the fleet the same way moves do. Being
+  turned away by the server is not an outage and drops the list at once.
 
 ## What was tested (2026-12-22)
 
@@ -85,24 +111,28 @@ Code keeps them in the Keychain under that folder's own entry). This reuses the 
 staged sign-in, locks and recovery. AOC moves logins between the parked and live places. It
 does not send, print or renew them, and proxies nothing.
 
-**The server ranks, the machine acts.** An approved machine reporting automation on gets an
-optional `account_plan` in `SnapshotResponse` for enabled providers only. Its version is the server receipt time in
-milliseconds and it expires after five minutes. The simulation's last choice comes first while
-it has room, then the simulation's current choice takes priority. A return that fails the
-go-back rule is a last resort for an exhausted machine. The plan includes fresh candidates,
-blocked models, observation times and whether the reported live account is out. The machine
-uses the server receipt time to put the plan on its own clock and discards replies for a
-previous login. It waits for 30 continuous minutes of valid plans without a reading before
-leaving an unread account. Paid extra usage supplies no room.
+**The server plans, the machine acts.** Once a minute the server plans each provider
+(`quota/planner.ts`, a pure function) and records the moves it asks for and what came of each, so a restart neither repeats nor
+forgets one. Every pass checks an unfinished move again and takes it back if its reason has gone
+(a limit reset, say) or its account can no longer take the machine. Once a machine has switched, by request
+or not, the request is done. The server times all this by its own clock, from when it heard of a switch. An approved machine reporting automation on gets its part as an optional `account_plan` in
+`SnapshotResponse`, for enabled providers only: the account it should be on, then its fallbacks, with
+blocked models, observation times, whether its live account is out and where to leave it. `paced`
+says the server has timed the move, so the machine acts at once, but unless its account is out it goes
+only to the first one. If that one has no fresh reading, the machine's own account takes its place, so
+a gap never sends it somewhere the planner did not choose. An instruction to leave expires with the readings
+or the limit behind it, and any switch since the plan was made voids it. A plan without it (from an older server) waits out the older 30-minute stay and stable delay. An older
+observer can't follow a planned move, so it gets no plan and stays put until it is updated. The plan's version is the server receipt time in milliseconds and it expires
+after five minutes. A move that has not happened in 10 minutes is given up, and that account goes to the end of the
+machine's list for an hour. The machine uses
+the server receipt time to put the plan on its own clock and discards replies for a previous login.
 
 The machine worker takes the first usable login for each enabled provider. It considers
-models used with that provider in the past five minutes. Stale or missing plans, an
-outage, revocation or `AOC_QUOTA=off` cancel pending work, including during verification.
+models used with that provider in the past five minutes. Stale or missing plans,
+revocation or `AOC_QUOTA=off` cancel pending work, including during verification.
 The worker uses the manual lock and recovers each provider's journal at startup. It checks the login
-inventory every three minutes, on changes and before switching. For ordinary moves the
-stable delay of up to five minutes per installation starts after the 30-minute stay. Running
-out skips both. The cap is two automatic switches per provider per rolling hour. The machine persists
-the times, highest plan version and local stops. Failed checks back off per slot from one
+inventory every three minutes, on changes and before switching. The machine persists
+the switch times, highest plan version and local stops. Failed checks back off per slot from one
 minute to 16 minutes. Confirming a refusal requires a second refusal for that login between
 one and 30 minutes later. A cancelled move adds no backoff.
 
@@ -195,16 +225,14 @@ account, has no Codex, and does not know about the fleet. Its lock handling is a
 
 ## Order of work
 
-1. Read every window. Simulate the rule on the server and log what it would do, through at least
-   one weekly reset. This touches no login.
+1. Read every window. Simulate the rule on the server and log what it would do. This touches no login.
 2. Pilot by hand (`aoc accounts add/list/use`) on one Windows machine, then one Mac.
 3. Automatic switching on the pilot machines.
 4. Codex.
 5. The fleet, one machine at a time.
-6. Use up what is left. When every account of a provider is past 97%, go round them again, soonest
-   reset first, and work through the last few percent. Accounts without paid extra usage can run
-   until the provider stops them. Those with it must be left before 100%, by projected pace, because
-   going over bills the owner. One pass only, so machines do not bounce between nearly empty accounts.
+6. Plan each machine on the server. Replayed against two weeks of the fleet's usage first: the same
+   accounts were used up without the fleet moving together. With two small accounts in the mix there
+   were about a quarter of the switches, and at most 2 machines joined an account within 5 minutes instead of all.
 
 **The pilot passes when**, in the real VS Code extension with subagents, several windows and a
 session over 4 hours old:

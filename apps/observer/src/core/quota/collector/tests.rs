@@ -23,6 +23,7 @@ fn sample(id: &str) -> QuotaReading {
         id: id.into(),
         email: None,
         plan: None,
+        plan_at: None,
     };
     reading(QuotaProvider::Codex, &who, None, None)
 }

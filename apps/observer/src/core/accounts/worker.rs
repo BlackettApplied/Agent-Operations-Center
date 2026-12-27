@@ -4,7 +4,7 @@ use super::{
     *,
 };
 use aoc_protocol::{
-    wire::{AccountPlan, AccountStatus, SnapshotResponse},
+    wire::{AccountPlan, AccountStatus, RankedAccount, SnapshotResponse},
     ObserverRole, QuotaProvider,
 };
 use std::sync::{
@@ -20,10 +20,26 @@ pub(crate) enum Limit {
     Session,
 }
 
+/// How long the server must be silent before a machine relies on the last plan it was given.
+const SILENT: i64 = 5 * MIN;
+/// After this the other accounts have probably changed too much.
+const KEEP: i64 = 12 * 60 * MIN;
+
+/// The last plan, kept for an outage.
+#[derive(Clone)]
+struct Kept {
+    plan: AccountPlan,
+    at: i64,
+    /// Accounts this machine has left since.
+    left: Vec<String>,
+}
+
 #[derive(Default)]
 struct Mailbox {
     status: Option<Report>,
     plan: Option<AccountPlan>,
+    kept: Option<Kept>,
+    silent: Option<i64>,
     version: i64,
     epoch: u64,
     stop: Option<(String, i64, Limit)>,
@@ -40,7 +56,23 @@ impl Mailbox {
             self.epoch += 1;
             self.plan = None;
         }
+        let before = self.live().cloned();
         self.status = Some(status);
+        if let (Some(kept), Some(before)) = (&mut self.kept, before) {
+            if self.status.as_ref().and_then(live) != Some(&before) {
+                kept.left.push(before);
+            }
+        }
+    }
+
+    /// Stop whatever is under way. A heartbeat already on its way must not bring the plan back.
+    fn cancel(&mut self) {
+        self.plan = None;
+        self.epoch += 1;
+    }
+
+    fn live(&self) -> Option<&String> {
+        self.status.as_ref().and_then(live)
     }
 
     fn reply(
@@ -50,6 +82,12 @@ impl Mailbox {
         response: Option<&SnapshotResponse>,
         now: i64,
     ) {
+        if response.is_some() {
+            self.silent = None;
+            self.kept = None;
+        } else {
+            self.silent.get_or_insert(now);
+        }
         if self.epoch != epoch {
             return;
         }
@@ -59,8 +97,51 @@ impl Mailbox {
             .filter(|p| p.version >= self.version);
         if let Some(p) = &self.plan {
             self.version = p.version;
+            // Only a server that plans each machine separately gives each its own fallbacks.
+            self.kept = p
+                .providers
+                .first()
+                .is_some_and(|offer| offer.paced)
+                .then(|| Kept { plan: p.clone(), at: now, left: vec![] });
         }
     }
+
+    /// The plan to follow now, and whether it is only the one kept for an outage.
+    fn offer(&self, now: i64) -> Option<(AccountPlan, bool)> {
+        match &self.plan {
+            Some(plan) => Some((plan.clone(), false)),
+            None => self.offline(now).map(|plan| (plan, true)),
+        }
+    }
+
+    /// The server is down, so stay on this account until it runs out, then try this machine's own
+    /// fallbacks in order. Each machine has a different list, and never returns to one it has left.
+    fn offline(&self, now: i64) -> Option<AccountPlan> {
+        use crate::outbox::time::ms_to_rfc3339_utc;
+        let Kept { mut plan, at, left } = self.kept.clone()?;
+        if now - self.silent? < SILENT || now - at > KEEP {
+            return None;
+        }
+        let live = self.live()?;
+        let offer = plan.providers.first_mut()?;
+        // Old limits say nothing about the account in use. This machine's own readings and stops do.
+        let here = RankedAccount {
+            account: live.clone(),
+            blocked_models: vec![],
+            observed_at: ms_to_rfc3339_utc(at),
+        };
+        offer.ranked.retain(|r| &r.account != live && !left.contains(&r.account));
+        offer.ranked.insert(0, here);
+        offer.current_out = false;
+        offer.paced = true;
+        offer.leave_at = None;
+        plan.expires_at = ms_to_rfc3339_utc(now + 5 * MIN);
+        Some(plan)
+    }
+}
+
+fn live(status: &Report) -> Option<&String> {
+    status.held.iter().find(|h| h.in_use).map(|h| &h.account)
 }
 
 pub(super) fn local_plan(
@@ -101,10 +182,11 @@ fn recent_models(data: &Path, now: i64, provider: Provider) -> rusqlite::Result<
     db.busy_timeout(std::time::Duration::from_millis(50))?;
     let mut stmt = db.prepare(
         "SELECT DISTINCT model FROM token_usage_buckets
-        WHERE bucket_at_ms >= ?1 AND provider = ?2 LIMIT 32",
+        WHERE bucket_at_ms BETWEEN ?1 AND ?2 AND provider = ?3 LIMIT 32",
     )?;
+    let provider = QuotaProvider::from(provider.wire());
     let rows = stmt.query_map(
-        rusqlite::params![now - 5 * MIN, QuotaProvider::from(provider.wire()).as_str()],
+        rusqlite::params![now - 5 * MIN, now + MIN, provider.as_str()],
         |row| row.get(0),
     )?;
     rows.collect()
@@ -140,21 +222,17 @@ impl Worker {
                         if now < *retry || cache.idle(&root, provider, now) {
                             continue;
                         }
-                        let (plan, reported, stop) = {
+                        let (offer, reported, stop) = {
                             let m = &shared.lock().unwrap()[i];
-                            let live = m
-                                .status
-                                .as_ref()
-                                .and_then(|s| s.held.iter().find(|h| h.in_use));
-                            (
-                                m.plan.clone(),
-                                live.map(|h| h.account.clone()),
-                                m.stop.clone(),
-                            )
+                            (m.offer(now), m.live().cloned(), m.stop.clone())
                         };
+                        let (plan, offline) = offer.unzip();
+                        let offline = offline == Some(true);
                         let latest = || {
-                            let plan = shared.lock().unwrap()[i].plan.clone()?;
-                            Some((now_ms(), plan, local_reading(provider)))
+                            let now = now_ms();
+                            let (plan, down) = shared.lock().unwrap()[i].offer(now)?;
+                            // The server came back or went away meanwhile: decide again.
+                            (down == offline).then(|| (now, plan, local_reading(provider)))
                         };
                         let models = if plan.is_some() {
                             recent_models(&data, now, provider).unwrap_or_default()
@@ -172,6 +250,7 @@ impl Worker {
                                 plan: plan
                                     .as_ref()
                                     .filter(|_| live.map(|s| &s.id) == reported.as_ref()),
+                                offline,
                                 now,
                                 models: &models,
                                 delay,
@@ -223,6 +302,7 @@ impl Worker {
         let mut status = AccountStatus {
             providers: vec![],
             held: vec![],
+            paced: true,
         };
         for report in boxes.iter().filter_map(|m| m.status.as_ref()) {
             status.providers.push(report.state.clone());
@@ -242,9 +322,16 @@ impl Worker {
 
     pub fn cancel(&self) {
         for m in self.shared.lock().unwrap().iter_mut() {
-            m.plan = None;
-            // A heartbeat already on its way must not bring the plan back.
-            m.epoch += 1;
+            m.cancel();
+        }
+        let _ = self.wake.try_send(());
+    }
+
+    /// The server turned this machine away, or the daemon is stopping: no plan applies any more.
+    pub fn forget(&self) {
+        for m in self.shared.lock().unwrap().iter_mut() {
+            m.kept = None;
+            m.cancel();
         }
         let _ = self.wake.try_send(());
     }
@@ -280,6 +367,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         for m in self.shared.lock().unwrap().iter_mut() {
             m.plan = None;
+            m.kept = None;
         }
     }
 }
@@ -320,6 +408,113 @@ mod tests {
     }
 
     #[test]
+    fn an_outage_leaves_this_machine_its_own_fallbacks() {
+        let live = |account: &str| Report {
+            state: aoc_protocol::wire::ProviderStatus {
+                provider: Provider::Claude.wire(),
+                automation: AccountAutomation::On,
+                last_switch: None,
+                deferred: None,
+            },
+            held: vec![HeldAccount {
+                provider: Provider::Claude.wire(),
+                account: account.into(),
+                usable: true,
+                in_use: true,
+                login_expires_at: None,
+            }],
+        };
+        let order = |m: &Mailbox, now: i64| -> Option<Vec<String>> {
+            let (p, _) = m.offer(now)?;
+            assert!(rfc3339_to_ms(&p.expires_at).unwrap() > now);
+            Some(p.providers[0].ranked.iter().map(|r| r.account.clone()).collect())
+        };
+        let mut reply = response();
+        let now = rfc3339_to_ms(&reply.received_at).unwrap();
+        let ranked = &mut reply.account_plan.as_mut().unwrap().providers[0].ranked;
+        *ranked = ["alpha", "beta", "gamma"]
+            .map(|id| RankedAccount {
+                account: id.into(),
+                blocked_models: vec!["opus".into()],
+                ..ranked[0].clone()
+            })
+            .into();
+        let mut m = Mailbox::default();
+        m.publish(live("alpha"));
+        m.reply(Provider::Claude, m.epoch, Some(&reply), now);
+        assert_eq!(order(&m, now).unwrap().len(), 3);
+
+        // A short gap means nothing. A failed event batch cancels the plan too.
+        m.reply(Provider::Claude, m.epoch, None, now);
+        assert!(m.offer(now + SILENT - 1).is_none());
+        m.epoch += 1;
+        m.reply(Provider::Claude, 0, None, now + MIN);
+        let (p, offline) = m.offer(now + SILENT).unwrap();
+        assert!(offline && p.providers[0].paced && !p.providers[0].current_out);
+        assert_eq!(p.providers[0].leave_at, None);
+        // An old model limit still rules out other accounts, but not the one in use.
+        let blocked = p.providers[0].ranked.iter().map(|r| r.blocked_models.len());
+        assert_eq!(blocked.collect::<Vec<_>>(), [0, 1, 1]);
+        // The figures keep their real age, so they can never outdate a limit stop.
+        assert_eq!(p.providers[0].ranked[0].observed_at, iso(now));
+        assert_eq!(order(&m, now + SILENT).unwrap(), ["alpha", "beta", "gamma"]);
+
+        // It never returns to an account it left, and an unlisted one still has the whole list.
+        m.publish(live("beta"));
+        assert_eq!(order(&m, now + SILENT).unwrap(), ["beta", "gamma"]);
+        m.publish(live("full"));
+        assert_eq!(order(&m, now + SILENT).unwrap(), ["full", "gamma"]);
+        assert!(m.offer(now + KEEP).is_some());
+        assert!(m.offer(now + KEEP + 1).is_none());
+
+        // The server had asked for beta when it went down, and this machine is still on alpha.
+        let ranked = &mut reply.account_plan.as_mut().unwrap().providers[0].ranked;
+        ranked.rotate_left(1);
+        m.publish(live("alpha"));
+        m.reply(Provider::Claude, m.epoch, Some(&reply), now);
+        m.reply(Provider::Claude, m.epoch, None, now);
+        assert_eq!(order(&m, now + SILENT).unwrap(), ["alpha", "beta", "gamma"]);
+
+        // An older server gives every machine the same list, which is no use in an outage.
+        reply.account_plan.as_mut().unwrap().providers[0].paced = false;
+        m.reply(Provider::Claude, m.epoch, Some(&reply), now);
+        assert!(m.plan.is_some() && m.kept.is_none());
+        reply.account_plan.as_mut().unwrap().providers[0].paced = true;
+        m.reply(Provider::Claude, m.epoch, Some(&reply), now);
+        assert!(m.kept.is_some());
+
+        // Any answer ends the outage, even one without a plan.
+        reply.account_plan = None;
+        m.reply(Provider::Claude, m.epoch, Some(&reply), now + MIN);
+        m.reply(Provider::Claude, m.epoch, None, now + 2 * MIN);
+        assert!(m.offer(now + 2 * SILENT).is_none());
+    }
+
+    #[test]
+    fn only_models_used_in_the_last_few_minutes_count() {
+        let dir = std::env::temp_dir().join(format!("aoc-models-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = 1_800_000_000_000;
+        let db = rusqlite::Connection::open(dir.join("aoc.db")).unwrap();
+        db.execute_batch(
+            "DROP TABLE IF EXISTS token_usage_buckets;
+            CREATE TABLE token_usage_buckets (bucket_at_ms INTEGER, provider TEXT, model TEXT);",
+        )
+        .unwrap();
+        // A clock that ran ahead can leave a bucket dated tomorrow.
+        for (age, model) in [(6, "old"), (1, "current"), (-24 * 60, "tomorrow")] {
+            db.execute(
+                "INSERT INTO token_usage_buckets VALUES (?1, 'claude_code', ?2)",
+                rusqlite::params![now - age * MIN, model],
+            )
+            .unwrap();
+        }
+        drop(db);
+        assert_eq!(recent_models(&dir, now, Provider::Claude).unwrap(), ["current"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_change_on_one_provider_keeps_the_other_snapshot_valid() {
         let (wake, _rx) = sync_channel(1);
         let worker = Worker {
@@ -353,6 +548,12 @@ mod tests {
         worker.cancel();
         worker.reply(sent, Some(&reply));
         assert!(worker.shared.lock().unwrap()[0].plan.is_none(), "a late reply undid the cancel");
+        worker.shared.lock().unwrap()[0].kept =
+            reply.account_plan.clone().map(|plan| Kept { plan, at: 0, left: vec![] });
+        worker.cancel();
+        assert!(worker.shared.lock().unwrap()[0].kept.is_some());
+        worker.forget();
+        assert!(worker.shared.lock().unwrap()[0].kept.is_none());
     }
 
     #[test]

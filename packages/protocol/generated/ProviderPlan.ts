@@ -6,4 +6,13 @@ export type ProviderPlan = { provider: Provider,
 /**
  * The account reported in use is exhausted. Missing readings do not imply this.
  */
-current_out: boolean, ranked: Array<RankedAccount>, };
+current_out: boolean, ranked: Array<RankedAccount>, 
+/**
+ * The server times each machine's moves, so the first ranked account applies at once and
+ * the rest are this machine's own fallbacks.
+ */
+paced?: boolean, 
+/**
+ * Used percentage at which this machine leaves its current account by itself. 97 if absent.
+ */
+leave_at?: number, };

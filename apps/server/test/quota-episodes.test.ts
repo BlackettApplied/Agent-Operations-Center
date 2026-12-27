@@ -22,16 +22,14 @@ const sample = (used_pct: number, account = a, at: number | null = reset): Sampl
   provider, account, observedAt: now, role: "machine",
   figure: { used_pct, resets_at: at === null ? null : new Date(at).toISOString() },
 });
-const ranked = (...samples: Sample[]) => rankAccounts(provider, now, samples, null).ranking;
+const ranked = (...samples: Sample[]) => rankAccounts(provider, now, samples);
 
-test("every fresh account must be out, including pace and stops but excluding model limits", () => {
+test("every fresh account must be out, including pace but excluding model limits", () => {
   const scoped = sample(12);
   scoped.figure.limits = [{ kind: "week:opus", used_pct: 100, resets_at: null }];
   expect(nextEpisode(undefined, ranked(scoped, sample(97, b)), known, now)).toBeUndefined();
   const pace = ranked(sample(94), { ...sample(85), observedAt: now - MINUTE });
   expect(nextEpisode(undefined, pace, known, now)?.since).toBe(now);
-  const stopped = rankAccounts(provider, now, [scoped], null, [{ account: a, kind: "stop" }]);
-  expect(nextEpisode(undefined, stopped.ranking, known, now)?.since).toBe(now);
   const short = sample(30);
   short.figure.limits = [{ kind: "5h", used_pct: 97, resets_at: null }];
   expect(nextEpisode(undefined, ranked(short), known, now)?.since).toBe(now);

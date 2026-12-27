@@ -4,8 +4,8 @@ import type {
 } from "@aoc/protocol";
 import { sql } from "drizzle-orm";
 import type { DbTx } from "../projection/engine";
-import { FRESH_MS, MINUTE, PROVIDERS } from "./ranking";
-import { currentRanking } from "./simulation";
+import { FRESH_MS, MINUTE, PROVIDERS, type Assessment } from "./ranking";
+import { currentPlan, hasFilled, type CurrentPlan } from "./planning";
 
 const key = (s: unknown) => typeof s === "string" && /^[0-9a-f]{16}$/.test(s);
 const date = (s: unknown) => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(s)
@@ -39,47 +39,55 @@ export function cleanStatus(raw?: AccountStatus): AccountStatus | undefined {
     const { provider, account, usable, in_use, login_expires_at } = h;
     held.push({ provider, account, usable, in_use, login_expires_at });
   }
-  return { providers, held };
+  return { providers, held, ...(raw.paced === true && { paced: true }) };
 }
 
-export async function accountPlan(
-  tx: Pick<DbTx, "select" | "transaction">, now: Date, role: ObserverRole, enabled: boolean,
-  status?: AccountStatus, rank?: typeof currentRanking,
-): Promise<AccountPlan | undefined> {
-  if (role !== "machine" || !enabled || !status) return;
-  const providers: ProviderPlan[] = [];
-  for (const { provider, automation } of status.providers) {
-    if (automation !== "on") continue;
-    // Keep each query in its own savepoint so a failure cannot abort the other plan.
-    let result;
-    try {
-      result = rank ? await rank(tx, provider, now) : await tx.transaction(sp => currentRanking(sp, provider, now));
-    } catch {
-      console.error(`[accounts] ${provider} ranking unavailable`);
-      continue;
-    }
-    const { from, choice, ranking } = result;
-    const live = status.held.find(h => h.provider === provider && h.in_use);
-    const current_out = ranking.some(r => r.account === live?.account && !!r.out);
-    const previous = ranking.find(r => r.account === from);
-    const room = ranking.filter(r => !r.out);
-    const first = room.find(r => r.account === from) ?? room.find(r => r.account === choice);
-    if (!room.length || (!first && !current_out)) continue;
+/** A plan older than this means the planning loop has stopped. */
+const PLAN_MS = 3 * MINUTE;
 
-    // Keep rejected returns behind every eligible fallback, and only for a machine that's out.
-    const priority = (r: typeof room[number]) => {
-      if (r === first) return 0;
-      if (previous && r.resetsAt < previous.resetsAt && !r.reset && !r.twiceLow) return 2;
-      return 1;
-    };
-    const ranked = room.filter(r => current_out || r.account === live?.account || priority(r) < 2)
-      .sort((a, b) => priority(a) - priority(b)).map(r => ({
-        account: r.account, blocked_models: r.blockedModels, observed_at: new Date(r.observedAt).toISOString(),
-      }));
-    providers.push({ provider, current_out, ranked });
+/** When a reading stops being true: at 5 minutes old, or when one of its limits resets. */
+const ends = (r: Assessment) =>
+  Math.min(r.observedAt + FRESH_MS, ...r.limits.flatMap(w => w.resets_at ? Date.parse(w.resets_at) : []));
+
+/** This machine's part of the fleet's plan: where to be now, then its own fallbacks. */
+export function accountPlan(
+  machine: string, now: Date, role: ObserverRole, enabled: boolean,
+  status?: AccountStatus, planOf: (provider: Provider) => CurrentPlan | undefined = currentPlan,
+): AccountPlan | undefined {
+  // An older observer can't hold to one planned move, so it gets none until it is updated.
+  if (role !== "machine" || !enabled || !status?.paced) return;
+  const providers: ProviderPlan[] = [];
+  let expires = now.getTime() + FRESH_MS;
+  for (const { provider, automation, last_switch } of status.providers) {
+    if (automation !== "on") continue;
+    const plan = planOf(provider);
+    const live = status.held.find(h => h.provider === provider && h.in_use)?.account;
+    const order = plan?.order.get(machine);
+    if (!plan || !order || !live || now.getTime() - plan.at > PLAN_MS) continue;
+    // It has switched since, so this part of the plan is over. The next one will know.
+    const from = plan.from.get(machine);
+    if (live !== from?.account || (last_switch?.at ?? null) !== from.switched) continue;
+    // Something here has reset since. Wait for a reading of the new window instead of leaving.
+    if (plan.ranking.some(r => r.account === live && ends(r) <= now.getTime() && r.observedAt + FRESH_MS > now.getTime())) continue;
+    const fresh = plan.ranking.filter(r => ends(r) > now.getTime());
+    const here = fresh.find(r => r.account === live);
+    const ranked = order.flatMap(account => {
+      const r = fresh.find(r => r.account === account && !r.out && !(account !== live && hasFilled(provider, account, now.getTime())));
+      return r ? [{ account, blocked_models: r.blockedModels, observed_at: new Date(r.observedAt).toISOString() }] : [];
+    });
+    if (!ranked.length) continue;
+    const current_out = !!here?.out;
+    // Only the account the planner chose may draw a machine away from one with room.
+    const stay = ranked.findIndex(r => r.account === live);
+    if (ranked[0]!.account !== order[0] && stay > 0) ranked.unshift(...ranked.splice(stay, 1));
+    // An instruction to leave ends with the readings behind it.
+    if (current_out || here?.blockedModels.length || ranked[0]!.account !== live) {
+      for (const r of fresh) if (r === here || r.account === ranked[0]!.account) expires = Math.min(expires, ends(r));
+    }
+    providers.push({ provider, current_out, ranked, paced: true, leave_at: plan.leaveAt(live, "week") });
   }
   if (providers.length) return {
-    version: now.getTime(), expires_at: new Date(now.getTime() + FRESH_MS).toISOString(), providers,
+    version: now.getTime(), expires_at: new Date(expires).toISOString(), providers,
   };
 }
 
@@ -88,12 +96,15 @@ export type StoredSnapshot = TelemetrySnapshot & {
   account_warnings?: Partial<Record<Provider, { missing: string[]; expiring: string[] }>>;
 };
 
-export function warnings(status: AccountStatus | undefined, plan: AccountPlan | undefined, now: Date) {
+export function warnings(
+  status: AccountStatus | undefined, now: Date, planOf: (provider: Provider) => CurrentPlan | undefined = currentPlan,
+) {
   if (!status) return;
   const result: NonNullable<StoredSnapshot["account_warnings"]> = {};
   for (const { provider, automation } of status.providers) {
     if (automation !== "on") continue;
-    const next = plan?.providers.find(p => p.provider === provider)?.ranked[0]?.account;
+    // The planner skips accounts this machine can't sign in to, so name the one it would miss first.
+    const next = planOf(provider)?.ranking.find(r => !r.out)?.account;
     const held = status.held.filter(h => h.provider === provider);
     const missing = next && !held.some(h => h.account === next && h.usable) ? [next] : [];
     const expiring = held.filter(h => h.login_expires_at &&

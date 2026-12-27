@@ -397,11 +397,15 @@ impl Claude {
     }
 }
 
+fn codex_main(reply: &Value) -> &Value {
+    let by_id = &reply["rateLimitsByLimitId"];
+    by_id.get("codex").filter(|v| v.is_object()).unwrap_or(&reply["rateLimits"])
+}
+
 fn codex_usage(reply: &Value) -> Option<Figure> {
     let mut fig = Figure::new(now_ms(), "live");
     let by_id = &reply["rateLimitsByLimitId"];
-    let main = by_id.get("codex").filter(|v| v.is_object()).unwrap_or(&reply["rateLimits"]);
-    codex_windows(&mut fig, main, None);
+    codex_windows(&mut fig, codex_main(reply), None);
     for (id, limits) in by_id.as_object().into_iter().flatten() {
         if id != "codex" {
             codex_windows(&mut fig, limits, Some(id));
@@ -432,6 +436,7 @@ pub(in crate::core) fn codex_rpc(
     input.flush().ok()?;
     let mut account = None;
     let mut limits = None;
+    let mut plan = None;
     for line in BufReader::new(output.take(MAX_SMALL)).lines() {
         let frame: Value = serde_json::from_str(&line.ok()?).ok()?;
         if frame.get("method").is_some() {
@@ -494,13 +499,22 @@ pub(in crate::core) fn codex_rpc(
                         id: str_at(result, "/workspaceRouting/chatgptAccountId")?.into(),
                         email: str_at(result, "/account/email").map(str::to_owned),
                         plan: str_at(result, "/account/planType").map(str::to_owned),
+                        plan_at: None,
                     });
                 }
-                3 => limits = Some(codex_usage(result)),
+                3 => {
+                    // The account names the plan its login was made with. The limits are current.
+                    plan = str_at(codex_main(result), "/planType").map(str::to_owned);
+                    limits = Some(codex_usage(result));
+                }
                 _ => unreachable!(),
             }
         }
-        if let (Some(who), Some(figure)) = (&account, &limits) {
+        if let (Some(who), Some(figure)) = (&mut account, &limits) {
+            if let Some(plan) = plan {
+                who.plan = Some(plan);
+                who.plan_at = Some(now_ms());
+            }
             return Some(Reply::Reading(reading(
                 QuotaProvider::Codex,
                 who,
@@ -554,7 +568,7 @@ mod tests {
                 json!({"method":"request","id":3,"error":{"code":429}}),
                 json!({"id":1,"result":{}}),
                 json!({"method":"account/updated"}),
-                json!({"id":3,"result":{"rateLimitsByLimitId":{"codex":{"primary":primary, "secondary":secondary}}}}),
+                json!({"id":3,"result":{"rateLimitsByLimitId":{"codex":{"planType":"plus","primary":primary, "secondary":secondary}}}}),
                 json!({"method":"remoteControl/status/changed"}),
                 json!({"id":2,"result":{"account":{"planType":"pro","email":"a@example.test"},
                     "workspaceRouting":{"chatgptAccountId":"id"}}}),
@@ -575,7 +589,8 @@ mod tests {
             assert_eq!(limits.len(), 2);
             assert_eq!(limits.iter().find(|w| w.kind == "5h").unwrap().used_pct, 99.0);
             assert_eq!(r.account, account_key("codex", "id"));
-            assert_eq!(r.plan.as_deref(), Some("pro"));
+            assert_eq!(r.plan.as_deref(), Some("plus"));
+            assert!(r.plan_at.is_some());
             let methods: Vec<_> = String::from_utf8(requests)
                 .unwrap()
                 .lines()
@@ -717,6 +732,7 @@ mod tests {
                 id: "local".into(),
                 email: None,
                 plan: None,
+                plan_at: None,
             },
         ));
         claude.live.quiet_until = Some(Instant::now() + Duration::from_secs(60));

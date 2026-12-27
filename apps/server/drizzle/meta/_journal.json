@@ -134,6 +134,13 @@
       "when": 1797973006265,
       "tag": "0018_account_switches",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798389114600,
+      "tag": "0019_giant_roland_deschain",
+      "breakpoints": true
     }
   ]
 }

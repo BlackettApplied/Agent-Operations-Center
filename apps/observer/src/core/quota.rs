@@ -606,6 +606,8 @@ struct Identity {
     id: String,
     email: Option<String>,
     plan: Option<String>,
+    /// When the provider named the plan. None for one read from a saved login.
+    plan_at: Option<i64>,
 }
 
 /// Keep the windows of one reply together, including when cached.
@@ -660,6 +662,7 @@ fn reading(provider: QuotaProvider, who: &Identity, pool: Option<&str>, fig: Opt
         pool: pool.map(str::to_string),
         label: who.email.clone(),
         plan: who.plan.clone(),
+        plan_at: who.plan.as_ref().and(who.plan_at).map(rfc3339_ms),
         used_pct: week.map(|w| w.used_pct),
         resets_at: week.and_then(|w| w.resets_at.clone()),
         limits: fig.map(|f| f.limits.clone()),
@@ -798,6 +801,7 @@ impl ClaudeLive {
                 plan: str_at(c, "/oauthAccount/planDisplayName")
                     .or_else(|| str_at(c, "/oauthAccount/organizationRateLimitTier"))
                     .map(str::to_string),
+                plan_at: None,
             })
         });
 
@@ -910,6 +914,7 @@ impl ClaudeLive {
                     plan: str_at(&body, "/organization/plan_display_name")
                         .map(str::to_string)
                         .or_else(|| str_at(&body, "/organization/rate_limit_tier").map(tier_plan)),
+                    plan_at: Some(now_ms()),
                 };
                 new_profile = Some((fingerprint, who.clone()));
                 who
@@ -999,6 +1004,7 @@ fn codex_identity_from_auth(auth_path: &Path) -> Option<Identity> {
             .or_else(|| claim("/https:~1~1api.openai.com~1auth/chatgpt_account_id"))?,
         email: claim("/email"),
         plan: claim("/https:~1~1api.openai.com~1auth/chatgpt_plan_type"),
+        plan_at: None,
     })
 }
 
@@ -1066,8 +1072,9 @@ fn codex_with(
     }
     gate.ensure_enabled()?;
     let mut who = who;
-    if let Some((_, Some(plan))) = &fig {
+    if let Some((fig, Some(plan))) = &fig {
         who.plan = Some(plan.clone());
+        who.plan_at = Some(fig.at_ms);
     }
     Ok(Some(reading(QuotaProvider::Codex, &who, None, fig.as_ref().map(|(f, _)| f))))
 }
@@ -1474,6 +1481,7 @@ fn agy_identity(status: &Value) -> Option<Identity> {
         id: email.to_lowercase(),
         email: Some(email.to_string()),
         plan: str_at(status, "/userStatus/planStatus/planInfo/planName").map(str::to_string),
+        plan_at: None,
     })
 }
 
@@ -1574,7 +1582,7 @@ mod tests {
             "extra_usage":{"is_enabled":true,"monthly_limit":2500,"used_credits":12.5}
         });
         let fig = claude_usage(&body, 123, "live").unwrap();
-        let who = Identity { id: "a".into(), email: None, plan: None };
+        let who = Identity { id: "a".into(), email: None, plan: None, plan_at: None };
         let r = reading(QuotaProvider::ClaudeCode, &who, None, Some(&fig));
         assert_eq!(r.used_pct, Some(42.5));
         assert_eq!(r.resets_at.as_deref(), Some("2026-12-24T12:00:00Z"));
@@ -1720,7 +1728,7 @@ mod tests {
 
     #[test]
     fn a_signed_in_account_without_a_figure_is_still_reported() {
-        let who = Identity { id: "a".into(), email: Some("x@y".into()), plan: None };
+        let who = Identity { id: "a".into(), email: Some("x@y".into()), plan: None, plan_at: None };
         let r = reading(QuotaProvider::Codex, &who, None, None);
         assert_eq!(r.used_pct, None);
         assert_eq!(r.observed_at, None);
@@ -1779,6 +1787,7 @@ mod tests {
             "planStatus": {"planInfo": {"planName": "Pro"}}}});
         let who = agy_identity(&status).unwrap();
         assert_eq!(who.plan.as_deref(), Some("Pro"));
+        assert_eq!(who.plan_at, None);
         let pools = agy_pools(&serde_json::from_str(AGY_SUMMARY).unwrap(), 1_000).unwrap();
         let r = reading(QuotaProvider::Antigravity, &who, Some(&pools[0].0), pools[0].1.as_ref());
         assert_eq!(r.account, account_key("antigravity", "someone@example.test"));
@@ -1999,7 +2008,7 @@ mod tests {
         let mut spawns = 0usize;
         let calls = Cell::new(0usize);
         let sample = || {
-            let who = Identity { id: "u1".into(), email: Some("a@b.test".into()), plan: None };
+            let who = Identity { id: "u1".into(), email: Some("a@b.test".into()), plan: None, plan_at: None };
             vec![reading(QuotaProvider::Codex, &who, None, None)]
         };
         let mut collect = || {
@@ -2063,7 +2072,7 @@ mod tests {
         let handle = std::thread::spawn(move || {
             g.run_loop(Duration::from_secs(60), &s, move || {
                 c.fetch_add(1, Ordering::SeqCst);
-                let who = Identity { id: "u1".into(), email: None, plan: None };
+                let who = Identity { id: "u1".into(), email: None, plan: None, plan_at: None };
                 Ok(vec![reading(QuotaProvider::Codex, &who, None, None)])
             });
         });
@@ -2123,7 +2132,7 @@ mod tests {
             handle = Some(std::thread::spawn(move || {
                 g.run_loop(Duration::from_secs(60), &s, move || {
                     c.fetch_add(1, Ordering::SeqCst);
-                    let who = Identity { id: "u1".into(), email: None, plan: None };
+                    let who = Identity { id: "u1".into(), email: None, plan: None, plan_at: None };
                     Ok(vec![reading(QuotaProvider::Codex, &who, None, None)])
                 });
             }));
@@ -2406,7 +2415,7 @@ mod tests {
         let ok = gate.poll_once(&mut || {
             let mut partial = Vec::new();
             gate.ensure_enabled()?;
-            let who = Identity { id: "u1".into(), email: None, plan: None };
+            let who = Identity { id: "u1".into(), email: None, plan: None, plan_at: None };
             partial.push(reading(QuotaProvider::ClaudeCode, &who, None, None));
             gate.set_enabled(false, || {});
             gate.ensure_enabled()?;

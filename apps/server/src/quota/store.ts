@@ -156,6 +156,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
     if (pool !== null && IGNORED_POOLS.has(`${provider}:${pool}`)) continue;
     const expires = timestamp(q.login_expires_at);
     const observed = timestamp(q.observed_at);
+    const planAt = timestamp(q.plan_at);
     const used = percent(q.used_pct);
     const resets = timestamp(q.resets_at);
     const reset = used !== null && Number.isFinite(resets) ? new Date(resets).toISOString() : null;
@@ -171,6 +172,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
       login_expires_at: Number.isFinite(expires) ? new Date(expires).toISOString() : null,
       signed_out: q.signed_out === true,
       plan: text(q.plan, 64),
+      ...(Number.isFinite(planAt) && { plan_at: new Date(Math.min(planAt, serverNow.getTime())).toISOString() }),
       used_pct: figure ? used : null,
       resets_at: figure ? reset : null,
       ...(figure && limits && { limits }),
@@ -245,12 +247,11 @@ export async function recordQuotas(
       tx,
       sql`
       INSERT INTO account_quotas AS q
-        (provider, account, pool, label, plan, used_pct, resets_at, observed_at, source, last_seen_at, limits, extra_usage)
-      VALUES (${r.provider}, ${r.account}, ${pool}, ${r.label}, ${r.plan}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at},
+        (provider, account, pool, label, used_pct, resets_at, observed_at, source, last_seen_at, limits, extra_usage)
+      VALUES (${r.provider}, ${r.account}, ${pool}, ${r.label}, ${r.used_pct}, ${r.resets_at}, ${r.observed_at},
         ${r.source}, ${now}, ${JSON.stringify(r.limits) ?? null}::jsonb, ${JSON.stringify(r.extra_usage) ?? null}::jsonb)
       ON CONFLICT (provider, account, pool) DO UPDATE SET
         label = COALESCE(EXCLUDED.label, q.label),
-        plan = COALESCE(EXCLUDED.plan, q.plan),
         last_seen_at = EXCLUDED.last_seen_at,
         used_pct = EXCLUDED.used_pct,
         limits = EXCLUDED.limits,
@@ -262,9 +263,22 @@ export async function recordQuotas(
       RETURNING q.used_pct
     `,
     );
-    // A later machine figure can win the wall while the collector still wins the simulation.
-    if (!pool && r.provider !== "antigravity" && !r.clamped && !r.signed_out && r.observed_at
-        && r.used_pct !== null && Date.parse(r.observed_at) >= serverNow.getTime() - FRESH_MS) {
+    if (r.plan) {
+      // The provider's latest word wins. A saved login can name an old plan, even beside a live
+      // figure, so it only counts until the provider has named one.
+      const at = r.plan_at ?? null;
+      await tx.execute(sql`
+        UPDATE account_quotas AS q
+        SET plan = ${r.plan}, plan_at = ${at}, plan_since = CASE WHEN q.plan <> ${r.plan} THEN now() ELSE q.plan_since END
+        WHERE q.provider = ${r.provider} AND q.account = ${r.account} AND q.pool = ${pool}
+          AND CASE WHEN q.plan_at IS NULL THEN q.plan IS DISTINCT FROM ${r.plan} OR ${at}::timestamptz IS NOT NULL
+            ELSE ${at}::timestamptz > q.plan_at END
+      `);
+    }
+    // A later machine figure can win the wall while the collector still wins the planner.
+    const fresh = !pool && r.provider !== "antigravity" && !r.clamped && !r.signed_out && !!r.observed_at
+      && Date.parse(r.observed_at) >= serverNow.getTime() - FRESH_MS;
+    if (fresh && r.used_pct !== null) {
       const { used_pct, resets_at, limits, extra_usage } = r;
       await tx.execute(sql`
         INSERT INTO quota_samples (provider, account, role, observed_at, figure)
@@ -288,27 +302,36 @@ export async function recordQuotas(
           signed_out = EXCLUDED.signed_out
       `);
     }
+    const used = quotaMinuteValueToRecord(held, r, serverNow);
+    if (used !== null) {
+      // History: the account's figure as of this minute (the highest accepted during it).
+      await tx.execute(sql`
+        INSERT INTO account_quota_minutes AS m (provider, account, pool, bucket_at, used_pct_max, "full")
+        VALUES (${r.provider}, ${r.account}, ${pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${used},
+          ${r.limits?.some((w) => w.used_pct >= 99) ?? null})
+        ON CONFLICT (provider, account, pool, bucket_at) DO UPDATE
+          SET used_pct_max = GREATEST(m.used_pct_max, EXCLUDED.used_pct_max), "full" = m."full" OR EXCLUDED."full"
+        WHERE EXCLUDED.used_pct_max > m.used_pct_max OR EXCLUDED."full" IS DISTINCT FROM m."full"
+      `);
+    }
+    // Any reading can show a limit was reached, not only the one that won or one with a weekly figure.
+    if (fresh && r.limits?.some((w) => w.used_pct >= 99)) {
+      await tx.execute(sql`
+        UPDATE account_quota_minutes SET "full" = true
+        WHERE provider = ${r.provider} AND account = ${r.account} AND pool = ${pool} AND "full" IS NOT TRUE
+          AND bucket_at > ${now}::timestamptz - make_interval(secs => ${FRESH_MS / 1000})
+      `);
+    }
     if (held.length === 0) {
       // Presence can advance independently. The figure and its timestamp stay together.
       await tx.execute(sql`
         UPDATE account_quotas AS q
         SET
           label = COALESCE(${r.label}, q.label),
-          plan = COALESCE(${r.plan}, q.plan),
           last_seen_at = ${now}
         WHERE q.provider = ${r.provider} AND q.account = ${r.account} AND q.pool = ${pool}
       `);
-      continue;
     }
-    const used = quotaMinuteValueToRecord(held, r, serverNow);
-    if (used === null) continue;
-    // History: the account's figure as of this minute (the highest accepted during it).
-    await tx.execute(sql`
-      INSERT INTO account_quota_minutes AS m (provider, account, pool, bucket_at, used_pct_max)
-      VALUES (${r.provider}, ${r.account}, ${pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${used})
-      ON CONFLICT (provider, account, pool, bucket_at) DO UPDATE SET used_pct_max = EXCLUDED.used_pct_max
-      WHERE EXCLUDED.used_pct_max > m.used_pct_max
-    `);
   }
 }
 
@@ -407,10 +430,11 @@ export async function pruneQuotas(ex: Pick<DbTx, "execute"> = db): Promise<void>
   );
   await ex.execute(sql`DELETE FROM quota_samples WHERE observed_at < now() - interval '1 hour'`);
   await ex.execute(sql`DELETE FROM account_switches WHERE at < now() - interval '30 days'`);
-  // The latest decision is also the restart position for a quiet provider.
+  // A machine's latest decision still says where it belongs.
   await ex.execute(sql`
     DELETE FROM quota_decisions d WHERE changed_at < now() - make_interval(days => ${RETENTION_DAYS})
       AND EXISTS (SELECT 1 FROM quota_decisions newer
-        WHERE newer.provider = d.provider AND newer.changed_at > d.changed_at)
+        WHERE newer.provider = d.provider AND newer.machine_id IS NOT DISTINCT FROM d.machine_id
+          AND newer.changed_at > d.changed_at)
   `);
 }

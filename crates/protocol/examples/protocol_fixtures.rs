@@ -58,6 +58,8 @@ fn main() {
                     blocked_models: vec!["opus".into()],
                     observed_at: snapshot.taken_at.clone(),
                 }],
+                paced: true,
+                leave_at: Some(98.5),
             }],
         }),
     };
@@ -345,6 +347,7 @@ fn build_snapshot() -> TelemetrySnapshot {
                 in_use: true,
                 login_expires_at: None,
             }],
+            paced: true,
         }),
         quotas: vec![
             QuotaReading {
@@ -355,6 +358,7 @@ fn build_snapshot() -> TelemetrySnapshot {
                 pool: None,
                 label: Some("dev@example.com".to_string()),
                 plan: Some("Max".to_string()),
+                plan_at: Some("2026-11-27T12:00:00.000Z".to_string()),
                 used_pct: Some(37.0),
                 resets_at: Some("2026-12-02T09:00:00.000Z".to_string()),
                 limits: Some(vec![
@@ -390,6 +394,7 @@ fn build_snapshot() -> TelemetrySnapshot {
                 extra_usage: None,
                 label: Some("dev@example.com".to_string()),
                 plan: Some("Pro".to_string()),
+                plan_at: None,
                 used_pct: Some(100.0),
                 resets_at: Some("2026-11-30T07:02:06.000Z".to_string()),
                 observed_at: Some("2026-11-27T18:07:00.000Z".to_string()),
@@ -405,6 +410,7 @@ fn build_snapshot() -> TelemetrySnapshot {
                 extra_usage: None,
                 label: Some("dev@example.com".to_string()),
                 plan: Some("Pro".to_string()),
+                plan_at: None,
                 used_pct: Some(0.0),
                 resets_at: None,
                 observed_at: Some("2026-11-27T18:07:00.000Z".to_string()),

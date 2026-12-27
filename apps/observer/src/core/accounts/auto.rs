@@ -4,6 +4,7 @@ use AccountAutomation::{Off, On, PausedByHand};
 use SwitchDeferred as Wait;
 
 pub(super) const MIN: i64 = 60_000;
+const LEAVE_PCT: f64 = 97.0;
 const STATE: &str = "auto.json";
 const CANCELLED: &str = "The account plan changed.";
 
@@ -246,7 +247,7 @@ impl Control {
         let live = p
             .ranked
             .iter()
-            .find(|r| r.account == current && recent(&r.observed_at));
+            .find(|r| r.account == current && ctx.offered(&r.observed_at));
         let open =
             |reset: Option<&str>| reset.is_none_or(|s| rfc3339_to_ms(s).is_some_and(|t| t > now));
         let local = reading.filter(|q| {
@@ -255,14 +256,18 @@ impl Control {
         let local_at = local
             .and_then(|q| q.observed_at.as_deref())
             .and_then(rfc3339_to_ms);
+        let leave_at = p.leave_at.unwrap_or(LEAVE_PCT);
         let local_out = local.is_some_and(|q| {
-            q.used_pct.is_some_and(|pct| pct >= 97.0)
+            q.used_pct.is_some_and(|pct| f64::from(pct) >= leave_at)
                 || q.limits.iter().flatten().any(|w| {
-                    w.used_pct >= 97.0
-                        && open(w.resets_at.as_deref())
-                        && w.kind
-                            .split_once(':')
-                            .is_none_or(|(_, model)| ctx.models.iter().any(|m| m.contains(model)))
+                    let used = f64::from(w.used_pct);
+                    open(w.resets_at.as_deref())
+                        && match w.kind.split_once(':') {
+                            None => used >= leave_at,
+                            Some((_, model)) => {
+                                used >= LEAVE_PCT && ctx.models.iter().any(|m| m.contains(model))
+                            }
+                        }
                 })
         });
         self.stopped.retain(|s| {
@@ -347,8 +352,12 @@ impl Control {
         let now = ctx.now;
         let (p, out) = self.assess(ctx, current)?;
         let mut missing = Wait::NoLogin;
-        let target = p.ranked.iter().find_map(|r| {
-            if !ctx.recent(&r.observed_at)
+        // Without need, only the account the server chose. The rest are for when this one is out,
+        // or has gone unread for so long that it might be.
+        let needed = out || self.waiting.unread.is_some();
+        let options = if p.paced && !needed { 1 } else { p.ranked.len() };
+        let target = p.ranked.iter().take(options).find_map(|r| {
+            if !ctx.offered(&r.observed_at)
                 || ctx.blocked(&r.blocked_models)
                 || (out && &r.account == current)
                 || self.stopped.iter().any(|s| s.account == r.account)
@@ -389,6 +398,10 @@ impl Control {
         if out {
             return Ok(Some((index, SwitchReason::Limit)));
         }
+        // The server already spaced this move out from the other machines'.
+        if p.paced {
+            return Ok(Some((index, SwitchReason::Fleet)));
+        }
         if now - self.since < 30 * MIN {
             self.waiting.pending = None;
             return Err(Wait::Dwell);
@@ -413,6 +426,8 @@ pub(super) struct Tick<'a> {
     pub provider: Provider,
     pub now: i64,
     pub plan: Option<&'a AccountPlan>,
+    /// The server is down and `plan` is the last one it gave.
+    pub offline: bool,
     pub reading: Option<&'a QuotaReading>,
     pub stop: Option<(i64, Limit)>,
     pub models: &'a [String],
@@ -436,6 +451,11 @@ impl Tick<'_> {
 
     fn recent(&self, s: &str) -> bool {
         rfc3339_to_ms(s).is_some_and(|t| t >= self.now - 5 * MIN && t <= self.now + MIN)
+    }
+
+    /// An outage excuses an old figure. It never makes one new enough to clear a limit stop.
+    fn offered(&self, s: &str) -> bool {
+        self.offline || self.recent(s)
     }
 
     fn blocked(&self, models: &[String]) -> bool {

@@ -451,6 +451,10 @@ export const accountQuotas = pgTable(
     pool: text("pool").notNull().default(""),
     label: text("label"),
     plan: text("plan"),
+    /** When the plan last changed. Older usage says nothing about the size of the new one. */
+    planSince: timestamp("plan_since", { withTimezone: true }),
+    /** When the provider itself last named the plan. Null if only a saved login has. */
+    planAt: timestamp("plan_at", { withTimezone: true }),
     /** Null until a machine signed in to the account reports a figure. */
     usedPct: real("used_pct"),
     resetsAt: timestamp("resets_at", { withTimezone: true }),
@@ -479,15 +483,20 @@ export const quotaSamples = pgTable(
   (table) => [primaryKey({ columns: [table.provider, table.observedAt, table.account, table.role] })],
 );
 
+/** Moves the planner asked for, and what came of them. */
 export const quotaDecisions = pgTable(
   "quota_decisions",
   {
     provider: text("provider").notNull(),
+    /** Null for decisions made before machines were planned one by one. */
+    machineId: uuid("machine_id").references(() => machines.id, { onDelete: "cascade" }),
     changedAt: timestamp("changed_at", { withTimezone: true }).notNull(),
     fromAccount: text("from_account"),
     toAccount: text("to_account").notNull(),
     reason: text("reason").notNull(),
     figures: jsonb("figures").notNull(),
+    /** Null while the machine has yet to move. */
+    outcome: text("outcome").$type<"landed" | "changed" | "failed" | "withdrawn">(),
   },
   (table) => [primaryKey({ columns: [table.provider, table.changedAt] })],
 );
@@ -501,6 +510,8 @@ export const accountSwitches = pgTable(
     fromAccount: text("from_account"),
     toAccount: text("to_account").notNull(),
     reason: text("reason").$type<SwitchReason>().notNull(),
+    /** When this server heard of it. `at` is the machine's own clock. */
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.machineId, table.provider, table.at] })],
 );
@@ -552,6 +563,8 @@ export const accountQuotaMinutes = pgTable(
     pool: text("pool").notNull().default(""),
     bucketAt: timestamp("bucket_at", { withTimezone: true }).notNull(),
     usedPctMax: real("used_pct_max").notNull(),
+    /** Some window had reached its limit. Null if the reading didn't say. */
+    full: boolean("full"),
   },
   (table) => [
     primaryKey({ columns: [table.provider, table.account, table.pool, table.bucketAt] }),

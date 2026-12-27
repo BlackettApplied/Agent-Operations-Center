@@ -2,4 +2,8 @@
 import type { HeldAccount } from "./HeldAccount";
 import type { ProviderStatus } from "./ProviderStatus";
 
-export type AccountStatus = { providers: Array<ProviderStatus>, held: Array<HeldAccount>, };
+export type AccountStatus = { providers: Array<ProviderStatus>, held: Array<HeldAccount>, 
+/**
+ * This observer follows `ProviderPlan::paced` and `leave_at`.
+ */
+paced?: boolean, };

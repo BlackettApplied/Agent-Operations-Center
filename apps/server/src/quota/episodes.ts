@@ -4,11 +4,10 @@ import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { accountQuotas, quotaEpisodes } from "../db/schema";
 import type { DbTx } from "../projection/engine";
 import { quotaEnabled } from "./config";
-import { FRESH_MS, model, PROVIDERS, UNREAD_MS } from "./ranking";
-import { currentRanking } from "./simulation";
+import { FRESH_MS, LEAVE_PCT, model, PROVIDERS, UNREAD_MS, type Assessment, type LeaveAt } from "./ranking";
+import { currentRanking } from "./planning";
 import { FORGET_DAYS } from "./store";
 
-type Ranking = Awaited<ReturnType<typeof currentRanking>>["ranking"];
 type Row = typeof quotaEpisodes.$inferSelect;
 type Known = Pick<typeof accountQuotas.$inferSelect,
   "account" | "extraUsage" | "usedPct" | "resetsAt" | "limits" | "observedAt">;
@@ -27,15 +26,16 @@ export interface Episode {
 }
 
 /** A missed reading or two doesn't use up an account that had room a moment ago. */
-function hadRoom(q: Known, now: number) {
+function hadRoom(q: Known, now: number, leaveAt: LeaveAt) {
   if (q.usedPct === null || !q.observedAt || q.observedAt.getTime() < now - UNREAD_MS) return false;
   const limits = [{ kind: "week", used_pct: q.usedPct, resets_at: q.resetsAt?.toISOString() ?? null },
     ...(q.limits ?? []).filter(w => w.kind !== "week" && !model(w.kind))];
-  return limits.every(w => w.used_pct < 97 || (w.resets_at !== null && Date.parse(w.resets_at) <= now));
+  return limits.every(w => w.used_pct < leaveAt(q.account, w.kind) || (w.resets_at !== null && Date.parse(w.resets_at) <= now));
 }
 
 export function nextEpisode(
-  last: Episode | undefined, ranking: Ranking, known: Known[], now: number,
+  last: Episode | undefined, ranking: Assessment[], known: Known[], now: number,
+  leaveAt: LeaveAt = () => LEAVE_PCT,
 ): Episode | undefined {
   const reset = last?.rearmAt != null && last.rearmAt <= now;
   const paid = known.filter(q => {
@@ -54,18 +54,18 @@ export function nextEpisode(
 
   const room = ranking.filter(r => !r.out);
   if (room.length) {
-    if (!last || reset || room.some(r => r.limits.every(w => model(w.kind) || w.used_pct < 95))) return;
+    if (!last || reset || room.some(r => r.limits.every(w => model(w.kind) || w.used_pct < Math.min(95, leaveAt(r.account, w.kind) - 2)))) return;
     return { ...last, since: null };
   }
   if (last?.since === null && !reset) return last;
   const unread = known.filter(q => !ranking.some(r => r.account === q.account));
-  if (last?.since == null && unread.some(q => hadRoom(q, now))) return last;
+  if (last?.since == null && unread.some(q => hadRoom(q, now, leaveAt))) return last;
 
   // With every account out, currentRanking already orders by weekly reset, unknown last.
   const first = ranking[0];
   // An account is back when the last limit holding it up resets. Pace and stops wait for the week.
   const back = ranking.map(r => {
-    const full = r.limits.filter(w => !model(w.kind) && w.used_pct >= 97);
+    const full = r.limits.filter(w => !model(w.kind) && w.used_pct >= leaveAt(r.account, w.kind));
     return Math.max(...(full.length ? full : r.limits.filter(w => w.kind === "week"))
       .map(w => w.resets_at ? Date.parse(w.resets_at) : Infinity));
   }).filter(Number.isFinite);
@@ -95,9 +95,9 @@ export async function refreshEpisodes(tx: DbTx, now: Date, subscribers: string[]
     const prior = previous.find(p => p.provider === provider);
     const known = accounts.filter(q => q.provider === provider);
     if (!prior && !known.length) continue;
-    const { ranking } = await currentRanking(tx, provider, now);
+    const { ranking, leaveAt } = await currentRanking(tx, provider, now);
     const fresh = ranking.filter(r => known.some(q => q.account === r.account));
-    const state = nextEpisode(prior?.state, fresh, known, now.getTime());
+    const state = nextEpisode(prior?.state, fresh, known, now.getTime(), leaveAt);
     if (!isDeepStrictEqual(state, prior?.state)) changed = true;
     if (!state) {
       if (prior) await tx.delete(quotaEpisodes).where(eq(quotaEpisodes.provider, provider));

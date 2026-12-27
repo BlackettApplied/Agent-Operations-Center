@@ -288,7 +288,7 @@ pub async fn run_telemetry_loop(
                             break;
                         }
                         SendOutcome::Revoked(reason) => {
-                            accounts.cancel();
+                            accounts.forget();
                             if confirm_or_mark_revoked(
                                 conn,
                                 http,
@@ -337,7 +337,7 @@ struct Heartbeat {
 impl Drop for Heartbeat {
     fn drop(&mut self) {
         // The thread may hold the worker a moment longer; a late reply must not start a switch.
-        self.accounts.cancel();
+        self.accounts.forget();
     }
 }
 
@@ -759,8 +759,13 @@ async fn send_snapshot(
         return SendOutcome::Delivered;
     }
 
+    let outcome = classify_http_failure(status.as_u16(), &resp_text);
+    // Turned away is not an outage: the kept plan must not apply while that is confirmed.
+    if let (SendOutcome::Revoked(_), Some(worker)) = (&outcome, accounts) {
+        worker.forget();
+    }
     reply(None);
-    classify_http_failure(status.as_u16(), &resp_text)
+    outcome
 }
 
 fn classify_http_failure(status_code: u16, body: &str) -> SendOutcome {

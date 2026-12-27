@@ -1238,6 +1238,8 @@ fn plan(now: i64, ids: &[&str], out: bool) -> AccountPlan {
                     blocked_models: vec![],
                 })
                 .collect(),
+            paced: false,
+            leave_at: None,
         }],
     }
 }
@@ -1247,6 +1249,7 @@ fn tick(db: &mut AccountsDb<'_>, now: i64, plan: Option<&AccountPlan>, delay: i6
         provider: Provider::Claude,
         now,
         plan,
+        offline: false,
         delay,
         models: &[],
         reading: None,
@@ -1287,6 +1290,7 @@ fn automatic_switching_is_opt_in_requires_two_and_pauses_on_manual_use() {
     let sent = serde_json::to_string(&aoc_protocol::wire::AccountStatus {
         providers: vec![status.state],
         held: status.held,
+        paced: true,
     })
     .unwrap();
     assert!(!sent.contains('@') && !sent.contains("rotate-") && !sent.contains("private-"));
@@ -1395,6 +1399,126 @@ fn two_machines_follow_one_plan_after_dwell_and_stable_delay() {
 }
 
 #[test]
+fn a_paced_move_applies_at_once_but_still_counts_toward_the_cap() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, None, START).unwrap();
+    for (minute, id, active) in [(0, "beta", 1), (1, "alpha", 0), (2, "beta", 0), (60, "beta", 1)] {
+        let now = START + minute * MIN;
+        let mut p = plan(now, &[id, "alpha", "beta"], false);
+        p.providers[0].paced = true;
+        let status = tick(&mut db, now, Some(&p), 5 * MIN);
+        assert_eq!(status.state.deferred, (minute == 2).then_some(Wait::HourlyCap));
+        assert_eq!(status.state.last_switch.unwrap().reason, SwitchReason::Fleet);
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn an_unusable_choice_is_no_reason_to_go_somewhere_else() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, None, START).unwrap();
+    for (out, active) in [(false, 0), (true, 1)] {
+        let mut p = plan(START, &["not-held", "beta"], out);
+        p.providers[0].paced = true;
+        let mut live = p.providers[0].ranked[1].clone();
+        live.account = db.slots[0].id.clone();
+        if !out {
+            p.providers[0].ranked.push(live);
+        }
+        tick(&mut db, START, Some(&p), 0);
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn an_account_unread_for_long_can_be_left_for_any_fallback_that_works() {
+    let fake = Fake::new();
+    let mut db = three(&fake);
+    db.auto(Auto::On, None, START).unwrap();
+    fake.errors.borrow_mut().insert(db.parked(&db.slots[1]).dir, TRY_LATER);
+    // Beta is tried at minutes 30 and 31, then has to wait.
+    for minute in 0..=32 {
+        let now = START + minute * MIN;
+        let mut p = plan(now, &["beta", "gamma"], false);
+        p.providers[0].paced = true;
+        tick(&mut db, now, Some(&p), 0);
+        assert_eq!(db.slots[0].checked_out, minute < 32, "minute {minute}");
+    }
+    assert!(db.slots[2].checked_out);
+}
+
+#[test]
+fn an_outage_keeps_a_limit_stop_and_uses_old_figures() {
+    let fake = Fake::new();
+    let mut db = fake.pair(Provider::Claude);
+    db.auto(Auto::On, None, START).unwrap();
+    let mut p = plan(START, &["alpha", "beta"], false);
+    p.providers[0].paced = true;
+    p.expires_at = iso(START + 60 * MIN);
+    // The stop comes at minute 4. The kept plan only applies from minute 10.
+    for (minute, offline, active) in [(4, false, 0), (10, false, 0), (10, true, 1)] {
+        let now = START + minute * MIN;
+        db.tick(&Tick {
+            provider: Provider::Claude,
+            now,
+            plan: (offline || minute > 4).then_some(&p),
+            offline,
+            reading: None,
+            stop: (minute == 4).then_some((now, Limit::Usage)),
+            delay: 0,
+            models: &[],
+            latest: &|| Some((now, p.clone(), None)),
+        })
+        .unwrap();
+        assert_pair(&db, active);
+    }
+}
+
+#[test]
+fn the_server_sets_where_a_machine_leaves_by_itself_except_for_one_model() {
+    let model = json!([{"kind":"week:opus", "used_pct":98}]);
+    let week = json!([{"kind":"week", "used_pct":98}]);
+    for (leave_at, used, limits, moves) in [
+        (None, 96, json!([]), false),
+        (None, 97, json!([]), true),
+        (Some(99.0), 98, json!([]), false),
+        (Some(99.0), 99, json!([]), true),
+        (Some(97.3), 97, json!([]), false),
+        (Some(97.3), 98, json!([]), true),
+        (Some(99.0), 20, week.clone(), false),
+        (Some(98.0), 20, week, true),
+        (Some(99.0), 20, model, true),
+    ] {
+        let fake = Fake::new();
+        let mut db = fake.pair(Provider::Claude);
+        db.auto(Auto::On, None, START).unwrap();
+        let mut p = plan(START, &["alpha", "beta"], false);
+        p.providers[0].paced = true;
+        p.providers[0].leave_at = leave_at;
+        let q = serde_json::from_value(json!({
+            "provider":"claude_code", "account":db.slots[0].id, "used_pct":used, "limits":limits,
+            "source":"live", "observed_at":iso(START),
+        }))
+        .unwrap();
+        db.tick(&Tick {
+            provider: Provider::Claude,
+            now: START,
+            plan: Some(&p),
+            reading: Some(&q),
+            stop: None,
+            offline: false,
+            delay: 0,
+            models: &["claude-opus-5".into()],
+            latest: &|| Some((START, p.clone(), Some(q.clone()))),
+        })
+        .unwrap();
+        assert_pair(&db, usize::from(moves));
+    }
+}
+
+#[test]
 fn exhausted_account_skips_dwell_and_delay_but_cap_survives_restart() {
     let fake = Fake::new();
     let db = fake.pair(Provider::Claude);
@@ -1434,6 +1558,7 @@ fn hand_change_or_withdrawn_plan_during_verification_leaves_live_untouched() {
         plan: Some(&p),
         reading: None,
         stop: None,
+        offline: false,
         delay: 0,
         models: &[],
         latest: &|| {
@@ -1497,6 +1622,7 @@ fn local_stop_ignores_old_room_until_reset_or_new_reading() {
             plan: Some(&p),
             reading: Some(&q),
             stop: Some((START, Limit::Refresh)),
+            offline: false,
             delay: 5 * MIN,
             models: &[],
             latest: &|| Some((START, p.clone(), None)),
@@ -1538,6 +1664,7 @@ fn scoped_limit_affects_only_the_model_in_use() {
             plan: Some(&p),
             reading: None,
             stop: None,
+            offline: false,
             delay: 5 * MIN,
             models: &[model.into()],
             latest: &|| Some((START, p.clone(), None)),
@@ -1567,6 +1694,7 @@ fn automation_respects_command_lock_and_locked_store() {
             reading: None,
             stop: None,
             models: &[],
+            offline: false,
             delay: 0,
             latest: &|| Some((START, p.clone(), None)),
         })
@@ -1628,6 +1756,7 @@ fn fresh_full_week_with_paid_extra_is_out_and_a_past_reset_is_not() {
             plan: Some(&p),
             reading: Some(&q),
             stop: None,
+            offline: false,
             delay: 5 * MIN,
             models: &[],
             latest: &|| Some((START, p.clone(), Some(q.clone()))),
@@ -1660,6 +1789,7 @@ fn cached_room_and_extra_credit_cannot_clear_a_stop_but_a_new_local_figure_can()
                 plan: Some(&p),
                 reading: Some(&q),
                 stop: (at == START).then_some((START, Limit::Usage)),
+                offline: false,
                 delay: 0,
                 models: &[],
                 latest: &|| Some((at, p.clone(), Some(q.clone()))),
@@ -1720,6 +1850,7 @@ fn recheck_in_flight_only_cancels_when_the_move_is_no_longer_valid() {
                 plan: Some(&p),
                 reading: None,
                 models: &[],
+                offline: false,
                 delay: 0,
                 stop: None,
                 latest: &|| {
@@ -1814,6 +1945,7 @@ fn server_clock_skew_preserves_plan_lifetime_reading_order_and_post_stop_room() 
             reading: None,
             stop: Some((START - 2, Limit::Usage)),
             models: &[],
+            offline: false,
             delay: 0,
             latest: &|| Some((START, p.clone(), None)),
         };
@@ -1964,6 +2096,7 @@ fn off_and_paused_skip_the_worker_lock_until_a_change_or_refresh() {
                 plan: None,
                 stop: None,
                 reading: None,
+                offline: false,
                 delay: 0,
                 models: &[],
                 latest: &|| unreachable!(),
@@ -2005,6 +2138,7 @@ fn unchanged_heartbeats_cache_logins_but_switches_always_inspect_again() {
                 plan: Some(&p),
                 stop: None,
                 reading: None,
+                offline: false,
                 delay: 0,
                 models: &[],
                 latest: &|| unreachable!(),
@@ -2026,6 +2160,7 @@ fn unchanged_heartbeats_cache_logins_but_switches_always_inspect_again() {
                 plan: Some(&p),
                 stop: None,
                 reading: None,
+                offline: false,
                 delay: 0,
                 models: &[],
                 latest: &|| Some((now, p.clone(), None)),
@@ -2058,6 +2193,7 @@ fn a_new_usable_fleet_choice_matters_only_for_ordinary_moves() {
             plan: Some(&p),
             stop: None,
             reading: None,
+            offline: false,
             delay: 0,
             models: &[],
             latest: &|| {
@@ -2128,6 +2264,7 @@ fn codex_tick(db: &mut AccountsDb<'_>, now: i64, plan: &AccountPlan) -> Result<a
         provider: Provider::Codex,
         now,
         plan: Some(plan),
+        offline: false,
         delay: 0,
         models: &[],
         reading: None,
@@ -2330,6 +2467,7 @@ fn one_unreadable_login_does_not_block_the_other_provider() {
                     provider: bad,
                     now: START,
                     plan: Some(&claude),
+                    offline: false,
                     delay: 0,
                     stop: None,
                     models: &[],
@@ -2406,6 +2544,7 @@ fn codex_ignores_claude_stops_and_uses_a_fresh_local_limit() {
             provider: Provider::Codex,
             now: START,
             plan: Some(&p),
+            offline: false,
             delay: 5 * MIN,
             models: &[],
             reading: Some(&q),
@@ -2563,6 +2702,7 @@ fn a_quota_pass_during_a_switch_does_not_undo_a_local_limit() {
         provider: Provider::Codex,
         now: START,
         plan: Some(&p),
+        offline: false,
         delay: 5 * MIN,
         models: &[],
         reading: Some(&q),

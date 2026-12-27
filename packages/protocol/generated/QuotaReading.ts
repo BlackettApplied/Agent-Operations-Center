@@ -26,6 +26,11 @@ label: string | null,
  */
 plan: string | null, 
 /**
+ * RFC3339 UTC time the provider itself named the plan. Absent when it comes from a saved
+ * login, which can be out of date.
+ */
+plan_at?: string, 
+/**
  * Share of the weekly quota used, 0-100.
  */
 used_pct: number | null, 

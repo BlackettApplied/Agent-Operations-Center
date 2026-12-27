@@ -14,7 +14,8 @@ import { db } from "../src/db";
 import { quotaSamples } from "../src/db/schema";
 import type { StoredSnapshot } from "../src/quota/accounts";
 import { quotaEnabled } from "../src/quota/config";
-import { simulate } from "../src/quota/simulation";
+import { currentPlan, plans, startPlanning } from "../src/quota/planning";
+import { rankAccounts } from "../src/quota/ranking";
 import { cleanReadings, pruneQuotas, recordQuotas, wallQuotas } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
 import { loadApp, OWNER_COOKIE } from "./helpers";
@@ -109,7 +110,8 @@ describe("AOC_QUOTA=off server read and prune gating", () => {
 
     expect(await wallQuotas()).toEqual([]);
     await pruneQuotas();
-    expect(await simulate({} as Parameters<typeof simulate>[0], "codex", new Date())).toBeNull();
+    startPlanning();
+    expect(currentPlan("codex")).toBeUndefined();
 
     const resp = await app.request("/api/v1/metrics/quotas?range=24h", {
       headers: { cookie: OWNER_COOKIE },
@@ -204,19 +206,11 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
     });
 
     let saved: StoredSnapshot | undefined;
-    let rankingError = false;
     let historyError = false;
     const makeFakeTx = () => {
       let locked = false;
       const fakeTx = {
-        select: () => ({ from: (table: unknown) => ({ where: () => table === quotaSamples ? [{
-          provider: "claude_code", account: "aaaa1111bbbb2222", role: "machine", observedAt: new Date(Date.now() - 1000),
-          figure: { used_pct: 42, resets_at: null },
-        }] : ({
-          orderBy: () => ({ limit: () => {
-            if (rankingError) throw new Error("ranking failed");
-            return [];
-          } }),
+        select: () => ({ from: () => ({ where: () => ({
           for: async (mode: string) => {
             expect(mode).toBe("update");
             locked = true;
@@ -297,7 +291,8 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       const requestPlan = async (legacy = false) => {
         const account_status = legacy
           ? { automation: "on", held: [], deferred: null, last_switch: entry("claude_code").last_switch }
-          : { providers: [entry("claude_code"), entry("codex")], held: [] };
+          : { paced: true, providers: [entry("claude_code"), entry("codex")], held: [{
+              provider: "claude_code", account: "cccc1111dddd2222", in_use: true, usable: true, login_expires_at: null }] };
         const automatic = JSON.stringify({ ...JSON.parse(body), account_status });
         const response = await app.request(path, {
           method: "POST",
@@ -312,6 +307,13 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       expect(await requestPlan(true)).toBeUndefined();
       expect(saved?.account_status).toBeUndefined();
       expect(saved?.last_account_switch_at).toEqual({ codex: nowIso });
+      const at = Date.now();
+      plans.set("claude_code", {
+        at, moves: [], pending: new Set(), over: [], order: new Map([[machineId, ["aaaa1111bbbb2222"]]]), lasts: new Map(),
+        from: new Map([[machineId, { account: "cccc1111dddd2222", switched: nowIso }]]), leaveAt: () => 97, sizes: new Map(), rates: new Map(),
+        ranking: rankAccounts("claude_code", at, [{ provider: "claude_code", account: "aaaa1111bbbb2222",
+          observedAt: at, role: "machine", figure: { used_pct: 42, resets_at: null } }]),
+      });
       historyError = true;
       expect((await requestPlan())?.providers[0].provider).toBe("claude_code");
       expect(saved?.last_account_switch_at).toEqual({ codex: nowIso });
@@ -328,9 +330,6 @@ describe("POST /api/v1/telemetry/snapshot quota_enabled and ingest gating", () =
       expect(startup.status).toBe(200);
       expect(saved?.account_status).toBeUndefined();
       expect(saved?.last_account_switch_at).toEqual({ claude_code: nowIso, codex: nowIso });
-      rankingError = true;
-      expect(await requestPlan()).toBeUndefined();
-      rankingError = false;
       process.env.AOC_QUOTA = "off";
       expect(await requestPlan()).toBeUndefined();
       delete process.env.AOC_QUOTA;

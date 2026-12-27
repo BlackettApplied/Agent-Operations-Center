@@ -1022,7 +1022,6 @@ describe("recordQuotas atomic WINS upsert and history guard", () => {
             account,
             pool,
             _label,
-            _plan,
             rawUsed,
             rawResets,
             rawObserved,
@@ -1030,7 +1029,6 @@ describe("recordQuotas atomic WINS upsert and history guard", () => {
             string,
             string,
             string,
-            string | null,
             string | null,
             number | null,
             string | null,
@@ -1074,7 +1072,8 @@ describe("recordQuotas atomic WINS upsert and history guard", () => {
           });
           return [{ used_pct: incUsed }];
         }
-        if (compiled.sql.includes("UPDATE account_quotas")) {
+        // The plan has its own update, whether or not the figure wins.
+        if (compiled.sql.includes("UPDATE account_quotas") && !compiled.sql.includes("SET plan =")) {
           metadataUpdates.push(compiled.sql);
           return [];
         }
