@@ -887,7 +887,10 @@ pub struct FleetThread {
     pub project: String,
     pub branch: Option<String>,
     pub workspace: Option<String>,
-    /// `working`, `waiting` (on the owner), `idle` or `unknown`.
+    /// What the agent says it is on, as `<project>: <task>` (`aoc task`).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// `working`, `waiting` (on the owner), `idle`, `closed` or `unknown`.
     pub state: String,
     /// The caller's own thread.
     pub you: bool,
@@ -941,6 +944,66 @@ pub struct FleetMessageResponse {
     pub machine: String,
     pub status: MessageStatus,
     pub error: Option<String>,
+}
+
+/// `POST /api/v1/fleet/task`: label the caller's thread. Without a project and task, only look up
+/// its label and the project names in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetTaskRequest {
+    pub session: SessionRef,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetTaskResponse {
+    pub label: Option<String>,
+    pub workspace: Option<String>,
+    /// No other thread in the workspace uses this project name.
+    pub new_project: bool,
+    /// Project names in use in the workspace, latest first.
+    pub projects: Vec<String>,
+}
+
+/// `POST /api/v1/fleet/find`: threads, closed ones too, whose words match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetFindRequest {
+    /// The caller's own thread is left out: the search itself is in it.
+    #[serde(default)]
+    pub session: Option<SessionRef>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetFound {
+    pub thread: FleetThread,
+    /// The agent's own session id, to resume it on its machine.
+    pub session: SessionRef,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub last_active_s: u64,
+    /// The latest text that matched, and how long ago it was written.
+    pub excerpt: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub excerpt_age_s: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetFindResponse {
+    pub found: Vec<FleetFound>,
+    /// Matches left out of the list.
+    pub more: u32,
 }
 
 /// 4xx body of the fleet routes. `matches` lists the threads an ambiguous name could mean.

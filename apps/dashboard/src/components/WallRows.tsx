@@ -48,6 +48,7 @@ import {
 import { copyOrShow } from "../lib/clipboard";
 import { Agents } from "./Agents";
 import { fmtResets, QuotaBars } from "./Quota";
+import { ProjectName } from "./Workspaces";
 
 export type ConfKind = "confirmed" | "inferred" | "last_known";
 
@@ -388,7 +389,7 @@ export function NeedsYouRow({
       </span>
       <div className="main">
         <span className="verb">{item.title}</span>
-        <span className="proj">{item.project}</span>
+        <ProjectName name={item.project} session={session} />
         <Topic session={session} />
         {session && <SessionBadges attended={session.attended} hostApp={session.hostApp} />}
         {item.alsoOpen > 0 && (
@@ -499,7 +500,8 @@ export function MachineNeedsYouRow({
 function contextTip(session?: SessionRow): string | undefined {
   if (!session) return undefined;
   const lines = [
-    session.topic && `${session.topic}`,
+    session.label && `${session.label.project}: ${session.label.task}`,
+    session.topic && (session.label ? `Thread: ${session.topic}` : session.topic),
     session.lastPrompt && `Asked: ${session.lastPrompt}`,
     session.lastMessage && `Said: ${session.lastMessage}`,
   ].filter(Boolean);
@@ -551,12 +553,15 @@ function SaidAge({ at, boardNow, quiet = false }: { at: number; boardNow: number
   );
 }
 
-/** What the session is about, next to the project (Claude/Codex title, else first prompt). */
+/**
+ * What the session is about, next to the project: the agent's own label, else its title, else its
+ * first prompt. Titles go stale, so the label wins; the tooltip keeps the title for finding the thread.
+ */
 function Topic({ session }: { session?: SessionRow }) {
-  if (!session?.topic) return null;
+  if (!session?.topic && !session?.label) return null;
   return (
     <span className="topic" title={contextTip(session)}>
-      {session.topic}
+      {session.label ? <><b>{session.label.project}</b>{` ${session.label.task}`}</> : session.topic}
     </span>
   );
 }
@@ -714,7 +719,7 @@ export function YourMoveRow({
         <span className="g">{head}</span>
       )}
       <div className="main">
-        <span className="proj">{item.project}</span>
+        <ProjectName name={item.project} session={session} />
         <Topic session={session} />
         {session && (
           <SessionBadges
@@ -912,7 +917,7 @@ export function SessionRowView({
         <RowTags provider={session.provider} attended={session.attended} hostApp={session.hostApp} />
       </span>
       <div className="main">
-        <span className="proj">{session.project}</span>
+        <ProjectName name={session.project} session={session} />
         <Topic session={session} />
         <SessionBadges
           attended={session.attended}

@@ -6,7 +6,11 @@ export type FleetThread = {
  */
 id: string, title: string, machine: string, project: string, branch: string | null, workspace: string | null, 
 /**
- * `working`, `waiting` (on the owner), `idle` or `unknown`.
+ * What the agent says it is on, as `<project>: <task>` (`aoc task`).
+ */
+label: string | null, 
+/**
+ * `working`, `waiting` (on the owner), `idle`, `closed` or `unknown`.
  */
 state: string, 
 /**

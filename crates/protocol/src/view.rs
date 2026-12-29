@@ -393,6 +393,23 @@ pub struct SessionRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub org: Option<String>,
+    /// The owner's name for its folder, else for its `org`, else `org` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub workspace: Option<String>,
+    /// What the agent says it is on (`aoc task`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub label: Option<TaskLabel>,
+}
+
+/// `project` is one larger piece of work, which can span repositories and threads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct TaskLabel {
+    pub project: String,
+    pub task: String,
 }
 
 fn default_true() -> bool {

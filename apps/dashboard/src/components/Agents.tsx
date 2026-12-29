@@ -31,7 +31,7 @@ export function withAgents(rows: SessionRow[]): SessionRow[] {
 }
 
 function agentName(s: SessionRow): string {
-  return s.topic ?? s.project;
+  return s.label ? `${s.label.project}: ${s.label.task}` : s.topic ?? s.project;
 }
 
 function Agent({ agent, lead, depth, boardNow }: { agent: SessionRow; lead: SessionRow; depth: number; boardNow: number }) {

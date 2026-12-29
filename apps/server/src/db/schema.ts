@@ -12,6 +12,7 @@ import type {
   SwitchReason,
   WallMessageKind,
 } from "@aoc/protocol";
+import { sql } from "drizzle-orm";
 import type { StoredSnapshot } from "../quota/accounts";
 import type { Episode } from "../quota/episodes";
 import {
@@ -212,6 +213,9 @@ export const agentSessions = pgTable(
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
     /** GitHub organization of the repository it works in. */
     org: text("org"),
+    /** What the agent says it is on (`aoc task`). */
+    labelProject: text("label_project"),
+    labelTask: text("label_task"),
     /** Check-ins in a row that got nothing moving, set once AOC stops asking. */
     stuckCheckIns: integer("stuck_check_ins"),
     lastStreamId: text("last_stream_id"),
@@ -228,6 +232,18 @@ export const agentSessions = pgTable(
     index("idx_agent_sessions_state").on(table.state),
     index("idx_agent_sessions_machine_id").on(table.machineId),
   ],
+);
+
+/** The owner's workspace names, by lowercased GitHub organization or folder. The folder's wins. */
+export const workspaceNames = pgTable(
+  "workspace_names",
+  {
+    kind: text("kind").$type<"org" | "folder">().notNull(),
+    key: text("key").notNull(),
+    name: text("name").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.kind, table.key] })],
 );
 
 /** Text put into an agent session's inbox: from another agent, or AOC's own nudges. */
@@ -292,6 +308,8 @@ export const telemetryEvents = pgTable(
       table.registrationId,
       table.eventId,
     ),
+    // `aoc find` reads only these.
+    index("idx_telemetry_events_context").on(table.receivedAt).where(sql`${table.eventType} = 'session.context'`),
     index("idx_telemetry_events_machine_received").on(
       table.machineId,
       table.receivedAt,

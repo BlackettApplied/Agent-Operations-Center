@@ -1,4 +1,4 @@
-//! `aoc machines`, `aoc threads` and `aoc message`: what an agent can ask the server about the
+//! `aoc machines`, `threads`, `message`, `task` and `find`: what an agent can ask the server about the
 //! owner's other machines and agents. Requests are signed with this machine's key, like telemetry,
 //! and need neither the daemon nor admin rights. The output is read by agents.
 
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use aoc_protocol::signing::{sign_telemetry, SigningKey};
 use aoc_protocol::wire::{
-    DiskSpace, FleetError, FleetMachine, FleetMachinesResponse, FleetMessageRequest, FleetMessageResponse,
-    FleetQuery, FleetThread, FleetThreadsResponse, MessageStatus, Os, SessionRef,
+    DiskSpace, FleetError, FleetFindRequest, FleetFindResponse, FleetFound, FleetMachine, FleetMachinesResponse,
+    FleetMessageRequest, FleetMessageResponse, FleetQuery, FleetTaskRequest, FleetTaskResponse, FleetThread,
+    FleetThreadsResponse, MessageStatus, Os, SessionRef,
 };
 use aoc_protocol::Provider;
 use clap::Args;
@@ -57,6 +58,55 @@ pub struct MessageArgs {
     /// Override local data directory (defaults to ~/.aoc or AOC_DATA_DIR)
     #[arg(long)]
     data_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct TaskArgs {
+    /// `<project>: <task>`; leave it out to see this thread's label and the project names in use
+    label: Vec<String>,
+    /// Override local data directory (defaults to ~/.aoc or AOC_DATA_DIR)
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct FindArgs {
+    /// Words to look for in titles, labels, prompts and messages
+    #[arg(required = true)]
+    words: Vec<String>,
+    /// Override local data directory (defaults to ~/.aoc or AOC_DATA_DIR)
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+}
+
+pub fn task(args: TaskArgs) -> Result<(), String> {
+    let label = parse_label(&args.label.join(" "))?;
+    let session = caller().ok_or("run this from an agent's thread")?;
+    let (project, task) = label.unzip();
+    let labelled = project.is_some();
+    let request = FleetTaskRequest { session, project, task };
+    let reply: FleetTaskResponse = Server::load(args.data_dir)?.post("task", &request)?;
+    print!("{}", show_task(&reply, labelled));
+    Ok(())
+}
+
+/// None when there is nothing to set.
+fn parse_label(label: &str) -> Result<Option<(String, String)>, String> {
+    if label.trim().is_empty() {
+        return Ok(None);
+    }
+    let parts = label.split_once(':').map(|(project, task)| (project.trim(), task.trim()));
+    match parts {
+        Some((project, task)) if !project.is_empty() && !task.is_empty() => Ok(Some((project.into(), task.into()))),
+        _ => Err("give a project and a task: aoc task \"<project>: <task>\"".into()),
+    }
+}
+
+pub fn find(args: FindArgs) -> Result<(), String> {
+    let request = FleetFindRequest { session: caller(), text: args.words.join(" ") };
+    let reply: FleetFindResponse = Server::load(args.data_dir)?.post("find", &request)?;
+    print!("{}", show_found(&reply));
+    Ok(())
 }
 
 pub fn machines(args: MachinesArgs) -> Result<(), String> {
@@ -267,15 +317,67 @@ fn show_threads(reply: &FleetThreadsResponse) -> String {
     out
 }
 
+fn show_task(reply: &FleetTaskResponse, labelled: bool) -> String {
+    let mut out = match &reply.label {
+        Some(label) if labelled => format!("Labelled: {}\n", plain(label)),
+        Some(label) => format!("This thread: {}\n", plain(label)),
+        None => "This thread has no label yet: aoc task \"<project>: <task>\"\n".into(),
+    };
+    if !reply.projects.is_empty() {
+        let place = reply.workspace.as_deref().map(|w| format!(" in {}", plain(w))).unwrap_or_default();
+        let names: Vec<String> = reply.projects.iter().map(|p| plain(p)).collect();
+        let _ = writeln!(out, "Other projects{place}: {}", names.join(", "));
+        if reply.new_project {
+            out.push_str("That project name is new. If your work belongs to one of these, run it again with that name.\n");
+        }
+    }
+    out
+}
+
+fn show_found(reply: &FleetFindResponse) -> String {
+    let mut out = String::new();
+    for f in &reply.found {
+        let _ = writeln!(out, "{} | {} ago", thread_line(&f.thread), age(f.last_active_s));
+        if let Some(text) = &f.excerpt {
+            let when = f.excerpt_age_s.map(|s| format!("{} ago: ", age(s))).unwrap_or_default();
+            let _ = writeln!(out, "    {when}{}", plain(text));
+        }
+        if let Some(command) = resume(f) {
+            let _ = writeln!(out, "    resume on {}: {command}", plain(&f.thread.machine));
+        }
+    }
+    match (reply.found.is_empty(), reply.more) {
+        (true, _) => out.push_str("No thread matches. Try fewer or other words.\n"),
+        (false, 0) => {}
+        (false, more) => {
+            let _ = writeln!(out, "{more} more match: add a word to narrow it down");
+        }
+    }
+    out
+}
+
+/// How to open a closed thread again.
+fn resume(f: &FleetFound) -> Option<String> {
+    let id = plain(&f.session.id);
+    (f.thread.state == "closed").then(|| match f.session.provider {
+        Provider::ClaudeCode => format!("claude --resume {id}"),
+        Provider::Codex => format!("codex resume {id}"),
+    })
+}
+
 fn thread_line(t: &FleetThread) -> String {
     let place = match &t.branch {
         Some(branch) => format!("{} ({})", plain(&t.project), plain(branch)),
         None => plain(&t.project),
     };
-    let mut line = format!("{} \"{}\" | {} | {} | {place}", plain(&t.id), plain(&t.title), plain(&t.state), plain(&t.machine));
+    let mut line = format!("{} \"{}\"", plain(&t.id), plain(&t.title));
+    if let Some(label) = &t.label {
+        let _ = write!(line, " | {}", plain(label));
+    }
+    let _ = write!(line, " | {} | {} | {place}", plain(&t.state), plain(&t.machine));
     if t.you {
         line += " | you";
-    } else if !t.reachable {
+    } else if !t.reachable && t.state != "closed" {
         line += " | can't receive messages";
     }
     line
@@ -311,6 +413,7 @@ mod tests {
             project: "app".into(),
             branch: Some("dev".into()),
             workspace: Some("example-org".into()),
+            label: None,
             state: "working".into(),
             you: false,
             reachable: true,
@@ -336,6 +439,46 @@ mod tests {
              a1b2c3d4 \"Port the importer\" | working | desktop | app | can't receive messages\n    \
              12m ago: Tests pass. [2J Opening the PR.\n\
              6 threads in other workspaces: add --all\n"
+        );
+    }
+
+    #[test]
+    fn labels_are_a_project_and_a_task() {
+        let label = |text| parse_label(text).map(|l| l.map(|(p, t)| format!("{p}|{t}")));
+        assert_eq!(label("Loader: fix: the cache"), Ok(Some("Loader|fix: the cache".into())));
+        assert_eq!(label("  "), Ok(None));
+        assert!(label("Loader").is_err() && label("Loader: ").is_err());
+        let reply = FleetTaskResponse {
+            label: Some("Loader: fix the cache".into()),
+            workspace: Some("Example".into()),
+            new_project: true,
+            projects: vec!["Importer".into(), "Renderer".into()],
+        };
+        assert_eq!(
+            show_task(&reply, true),
+            "Labelled: Loader: fix the cache\n\
+             Other projects in Example: Importer, Renderer\n\
+             That project name is new. If your work belongs to one of these, run it again with that name.\n"
+        );
+    }
+
+    #[test]
+    fn found_threads_say_where_and_how_to_reopen_them() {
+        let found = |state: &str| FleetFound {
+            thread: FleetThread { state: state.into(), label: Some("Loader: cache".into()), ..thread("Fix the loader") },
+            session: SessionRef { provider: Provider::ClaudeCode, id: "s-1".into() },
+            last_active_s: 3 * 86_400,
+            excerpt: Some("the cache was stale".into()),
+            excerpt_age_s: Some(4 * 86_400),
+        };
+        assert_eq!(
+            show_found(&FleetFindResponse { found: vec![found("closed"), found("idle")], more: 2 }),
+            "a1b2c3d4 \"Fix the loader\" | Loader: cache | closed | desktop | app (dev) | 3d ago\n    \
+             4d ago: the cache was stale\n    \
+             resume on desktop: claude --resume s-1\n\
+             a1b2c3d4 \"Fix the loader\" | Loader: cache | idle | desktop | app (dev) | 3d ago\n    \
+             4d ago: the cache was stale\n\
+             2 more match: add a word to narrow it down\n"
         );
     }
 

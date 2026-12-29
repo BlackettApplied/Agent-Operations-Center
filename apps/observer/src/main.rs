@@ -45,6 +45,10 @@ enum Command {
     Threads(core::fleet::ThreadsArgs),
     /// Message another agent's thread
     Message(core::fleet::MessageArgs),
+    /// Say what this thread is working on, or show the project names in use
+    Task(core::fleet::TaskArgs),
+    /// Find the thread, open or closed, where something was worked on
+    Find(core::fleet::FindArgs),
     /// Turn messages from other agents on or off for this machine
     Messages(core::messages::MessagesArgs),
 }
@@ -66,7 +70,7 @@ fn main() -> ExitCode {
     }
 
     // Keep account selectors and message text out of debug logs.
-    if !matches!(cli.command, Command::Accounts(_) | Command::Message(_)) {
+    if !matches!(cli.command, Command::Accounts(_) | Command::Message(_) | Command::Task(_) | Command::Find(_)) {
         let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
         tracing::debug!(
             major = proto.major,
@@ -94,6 +98,8 @@ fn main() -> ExitCode {
         Command::Machines(args) => report("machines", core::fleet::machines(args)),
         Command::Threads(args) => report("threads", core::fleet::threads(args)),
         Command::Message(args) => report("message", core::fleet::message(args)),
+        Command::Task(args) => report("task", core::fleet::task(args)),
+        Command::Find(args) => report("find", core::fleet::find(args)),
         Command::Messages(args) => report("messages", core::messages::run_messages(args)),
     }
 }

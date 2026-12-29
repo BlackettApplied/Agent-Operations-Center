@@ -4,7 +4,7 @@
  * machine, and only as text in an agent's inbox.
  */
 import type {
-  FleetError, FleetMachinesResponse, FleetMessageRequest, FleetMessageResponse, FleetQuery, FleetThreadsResponse,
+  FleetError, FleetFindRequest, FleetFindResponse, FleetMachinesResponse, FleetMessageRequest, FleetMessageResponse, FleetQuery, FleetTaskRequest, FleetTaskResponse, FleetThreadsResponse,
   SessionRef, SessionRow, WallSnapshot,
 } from "@aoc/protocol";
 import { and, desc, eq, gt, sql } from "drizzle-orm";
@@ -14,6 +14,7 @@ import { agentSessions, machines, messages } from "../db/schema";
 import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
 import { findThread, leadOf, listMachines, listThreads, reachable, replyName, threadOf, titleOf } from "./fleet";
+import { findWork, setTask, wordsOf } from "./find";
 import { disksOf, messagingMachines, queueMessage } from "./store";
 import { agentText } from "./text";
 
@@ -78,6 +79,33 @@ export function registerFleetRoutes(app: Hono<any>, auth: MiddlewareHandler<any>
     const [wall, on] = await Promise.all([wallNow(), messagingMachines()]);
     const you = await callerThread(wall, here, body.session);
     return c.json(listThreads(wall, on, you, body.all === true) satisfies FleetThreadsResponse);
+  });
+
+  app.post("/api/v1/fleet/task", auth, async (c) => {
+    const here = machineOf(c);
+    if (!here) return refuse(c, 403, "FORBIDDEN", "Only machines can ask this");
+    const body = await readBody<FleetTaskRequest>(c);
+    const ref = body?.session;
+    if (typeof ref?.id !== "string" || typeof ref.provider !== "string") return refuse(c, 400, "BAD_REQUEST", "Run this from an agent's thread");
+    const part = (v: unknown) => typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+    const project = part(body?.project), task = part(body?.task);
+    if (!project !== !task) return refuse(c, 400, "BAD_REQUEST", "Give both, as `aoc task \"<project>: <task>\"`");
+    if (project.length > 60 || task.length > 120) return refuse(c, 400, "TOO_LONG", "Keep the project under 60 characters and the task under 120");
+    const done = await setTask(db, here, ref, project ? { project, task } : null);
+    if (!done) return refuse(c, 404, "NO_THREAD", "AOC hasn't seen this thread yet; try again in a moment");
+    if (project) changed();
+    return c.json(done satisfies FleetTaskResponse);
+  });
+
+  app.post("/api/v1/fleet/find", auth, async (c) => {
+    const here = machineOf(c);
+    if (!here) return refuse(c, 403, "FORBIDDEN", "Only machines can ask this");
+    const body = await readBody<FleetFindRequest>(c);
+    const words = wordsOf(typeof body?.text === "string" ? body.text.slice(0, 300) : "");
+    if (words.length === 0) return refuse(c, 400, "BAD_REQUEST", "Give some words to look for");
+    const [wall, on] = await Promise.all([wallNow(), messagingMachines()]);
+    const you = await callerThread(wall, here, body?.session ?? null);
+    return c.json(await findWork(db, words, wall, on, you?.sessionId) satisfies FleetFindResponse);
   });
 
   app.post("/api/v1/fleet/messages", auth, async (c) => {

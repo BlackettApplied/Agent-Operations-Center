@@ -2971,6 +2971,91 @@
   color: var(--ink-3);
 }
 
+/* A workspace's rows within a section */
+.ws-head {
+  grid-column: 1 / -1;
+  padding: 1rem 1.6rem 0.5rem;
+  font-size: 1.15rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+}
+
+.ws-head.none {
+  color: var(--ink-4);
+}
+
+button.proj {
+  padding: 0;
+  font-family: inherit;
+  text-align: left;
+}
+
+button.proj:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--ink-4);
+  text-underline-offset: 0.2em;
+}
+
+button.proj:focus-visible {
+  outline: 1px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 0.3rem;
+}
+
+.topic b {
+  margin-right: 0.4rem;
+  font-weight: 600;
+}
+
+.ws-options,
+.ws-new {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  margin-top: 1.2rem;
+}
+
+.ws-menu :is(.ws-options, .ws-new) button {
+  padding: 0.6rem 1.2rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.7rem;
+  font-size: 1.25rem;
+  color: var(--ink-2);
+}
+
+.ws-menu button:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--ink-1);
+  border-color: var(--ink-4);
+}
+
+.ws-menu button:disabled {
+  opacity: 0.45;
+}
+
+.ws-options button[aria-pressed="true"] {
+  color: var(--ink-1);
+  border-color: var(--blue);
+}
+
+.ws-new input {
+  flex: 1 1 16rem;
+  min-width: 0;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--rule);
+  border-radius: 0.7rem;
+  background: transparent;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 1.25rem;
+}
+
+.ws-note {
+  margin: 1rem 0 1.4rem;
+  font-size: 1.15rem;
+  color: var(--ink-4);
+}
+
 /* Messages AOC sent to agents: a log, as quiet as Finished */
 .t-msg > h2,
 .msg > .g {

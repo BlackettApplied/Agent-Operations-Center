@@ -6,6 +6,7 @@ import { agentSessions, conditions, machines, messages } from "../db/schema";
 import type { DbTx } from "../projection/engine";
 import type { StoredSnapshot } from "../quota/accounts";
 import { titleOf } from "./fleet";
+import { cut } from "./text";
 
 /** Hand a message over again when its result has not come back by now. */
 const RESEND_MS = 60_000;
@@ -71,7 +72,7 @@ export async function exchangeMessages(
     const status: MessageStatus = r.delivered === true ? "delivered" : "failed";
     const done = await tx.update(messages).set({
       status, settledAt: now,
-      error: status === "failed" ? String(r.error ?? "it could not be delivered").slice(0, 200) : null,
+      error: status === "failed" ? cut(String(r.error ?? "it could not be delivered"), 0, 200) : null,
     }).where(and(eq(messages.id, r.id), eq(messages.toMachineId, machineId), eq(messages.status, "queued")))
       .returning({ id: messages.id });
     settled += done.length;
@@ -110,7 +111,7 @@ export async function recentMessages(tx: Pick<DbTx, "select">, now: Date): Promi
     .orderBy(desc(messages.createdAt)).limit(WALL_MAX);
   return rows.map(({ m, machine }) => ({
     id: m.id, kind: m.kind, at: m.createdAt.getTime(), from: m.fromTitle, fromMachine: m.fromMachine,
-    to: m.toTitle, toMachine: machine, toSessionId: m.toSessionId, text: m.body.slice(0, 600), status: m.status, error: m.error,
+    to: m.toTitle, toMachine: machine, toSessionId: m.toSessionId, text: cut(m.body, 0, 600), status: m.status, error: m.error,
   }));
 }
 

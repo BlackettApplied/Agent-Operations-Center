@@ -17,7 +17,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 - **Every account's week.** How much of each Claude Code, Codex and Antigravity account's weekly quota is left, its history, and what the week was worth at API prices.
 - **Fleet health.** CPU, RAM and GPU per machine, and which machines are holding your agents back.
 - **Agents can call you.** `aoc signal --needs review "Check the migration plan"` puts a card on the wall.
-- **Agents can reach each other.** `aoc message` puts a note in another Claude thread's inbox, on any machine and any account. AOC uses the same path to ask for a cleanup when a disk runs low, and to check in on a thread that has gone quiet. [Off until you turn it on.](#messages-between-agents)
+- **Agents can reach each other.** `aoc threads` shows them who is on what, and `aoc message` puts a note in another Claude thread's inbox, on any machine and any account. AOC uses the same path to ask for a cleanup when a disk runs low, and to check in on a thread that has gone quiet. [Off until you turn it on.](#messages-between-agents)
 
 ![Fleet metrics: findings, agents over time, weekly quota per account](docs/images/metrics.png)
 
@@ -76,9 +76,13 @@ This sets `crossSessionInbound` to `accept` in that machine's Claude Code user s
 aoc machines                   # load and free disk space
 aoc threads                    # who is working in your workspace; --all for everyone
 aoc message "Build fixes" "The new build is on the test server."
+aoc task "Weather: storm swell" # say what this thread is on
+aoc find "shader cache"        # the thread, open or closed, where that was worked on
 ```
 
-A workspace is the GitHub organization a thread's folder belongs to. Claude reads a message as a note from another agent, never as you, so it can't approve anything. Only Claude Code threads can receive one. *Messages*, at the bottom of the wall, lists the last day's, newest first, up to 50.
+A workspace is the GitHub organization a thread's folder belongs to. Click a folder's name on the wall to put it in another workspace or give the organization a friendlier name. The wall groups threads by workspace, and shows the project and task an agent names with `aoc task`.
+
+Claude reads a message as a note from another agent, never as you, so it can't approve anything. Only Claude Code threads can receive one. *Messages*, at the bottom of the wall, lists the last day's, newest first, up to 50.
 
 AOC writes two messages itself, and only to threads that are working:
 

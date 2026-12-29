@@ -2095,6 +2095,17 @@ function buildBusy(now: number): WallSnapshot {
     },
   ];
 
+  const labels: Record<string, SessionRow["label"]> = {
+    "s-b-weather": { project: "Weather", task: "surf and storm swell" },
+    "s-b-fog": { project: "Weather", task: "froxel fog" },
+    "s-b-triage": { project: "Release 24", task: "open issue triage" },
+  };
+  const grouped = (e: Extra): Pick<SessionRow, "org" | "workspace" | "label"> => ({
+    ...(e.project.startsWith("game-client") ? { org: "northwind-games", workspace: "Northwind" }
+      : e.project.startsWith("backplane") ? { org: "example-labs", workspace: "example-labs" } : {}),
+    label: labels[e.id],
+  });
+
   // Headless runs under the long-running lead, one of them with a worker of its own.
   const run = (e: Pick<Extra, "id" | "topic" | "provider" | "since" | "said"> & Partial<Extra>, ended = false): SessionRow => ({
     ...row({ project: "game-client", branch: "release/next", machineId: "m-rip", hostApp: "cli", saidAgo: 60, ...e }, "working", 1),
@@ -2115,8 +2126,8 @@ function buildBusy(now: number): WallSnapshot {
 
   const sessions = [
     ...calm.sessions,
-    ...working.map((e, i) => ({ ...row(e, "working", i), ...(e.id === "s-b-pr4110" ? { agents, stuckCheckIns: 3 } : {}) })),
-    ...idle.map((e, i) => row(e, "idle", i)),
+    ...working.map((e, i) => ({ ...row(e, "working", i), ...(e.id === "s-b-pr4110" ? { agents, stuckCheckIns: 3 } : {}), ...grouped(e) })),
+    ...idle.map((e, i) => ({ ...row(e, "idle", i), ...grouped(e) })),
   ];
   const count = (state: SessionRow["state"]) => sessions.filter((s) => s.state === state).length;
   const checkIn = "AOC: it's been 55 minutes since your last turn. Check in on your tasks and make sure they're still making progress.";

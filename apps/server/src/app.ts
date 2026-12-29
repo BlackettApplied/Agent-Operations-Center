@@ -89,6 +89,7 @@ import { requireServiceToken } from "./auth/service-token";
 import { registerExchangeAnswerRoute } from "./exchange/answer-route";
 import { projectObservations } from "./observations/projection";
 import { registerFleetRoutes } from "./messages/routes";
+import { registerWorkspaceRoutes } from "./workspaces";
 import { exchangeMessages } from "./messages/store";
 
 const PROTOCOL_VERSION: ProtocolVersion = { major: 1, minor: 0 };
@@ -1189,6 +1190,7 @@ app.get("/api/v1/observations", requireServiceToken(), async (c) => {
   return c.json(projectObservations(snapshot, machine ?? null));
 });
 
+registerWorkspaceRoutes(app, () => wallBroadcaster.notifyChange());
 registerFleetRoutes(app, telemetryAuth, () => wallBroadcaster.notifyChange());
 registerExchangeAnswerRoute(app, adminAuth, () => wallBroadcaster.notifyChange());
 

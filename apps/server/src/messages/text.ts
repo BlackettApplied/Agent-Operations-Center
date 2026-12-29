@@ -4,6 +4,10 @@
  * of them starts is not taken for the owner's own prompt. Change both together.
  */
 
+/** Part of a text, never with half an emoji at an end: the observer can't read that. */
+export const cut = (text: string, from: number, to: number) =>
+  text.slice(from, to).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+
 const list = (names: string[]) => names.length < 2 ? names.join("")
   : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 

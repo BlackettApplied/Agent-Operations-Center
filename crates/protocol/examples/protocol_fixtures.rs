@@ -590,6 +590,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-water".to_string(),
@@ -633,6 +635,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-shader".to_string(),
@@ -681,6 +685,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-asset".to_string(),
@@ -730,6 +736,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-metal".to_string(),
@@ -773,6 +781,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-aoc".to_string(),
@@ -816,6 +826,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-game".to_string(),
@@ -851,6 +863,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
         SessionRow {
             session_id: "s-terrain".to_string(),
@@ -886,6 +900,8 @@ fn build_wall_attention() -> WallSnapshot {
             agents: None,
             stuck_check_ins: None,
             org: None,
+            workspace: None,
+            label: None,
         },
     ];
 

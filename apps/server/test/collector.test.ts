@@ -35,6 +35,8 @@ test("collector health is separate from machines, missing alerts and Exchange, e
             return [];
           },
           innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: () => [] }) }) }),
+          // The workspace names are read whole.
+          map: () => [],
         }),
       }),
     };

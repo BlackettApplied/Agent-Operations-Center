@@ -1,14 +1,17 @@
 /** What agents see of the fleet: threads and machines, read off the wall. No side effects. */
 import type { DiskSpace, FleetMachine, FleetThread, SessionRow, WallSnapshot } from "@aoc/protocol";
+import { cut } from "./text";
 
 type Wall = Pick<WallSnapshot, "serverTime" | "machines" | "sessions">;
 
 const TITLE_MAX = 80;
-const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const clip = (text: string, max: number) => (text.length > max ? `${cut(text, 0, max - 1)}…` : text);
 
 /** One line that names a thread: its title or first prompt, else where it works. */
 export const titleOf = (s: SessionRow) =>
   clip((s.topic ?? "").replace(/\s+/g, " ").trim() || `${s.project} thread`, TITLE_MAX);
+/** What the agent says it is on, as it types it. */
+export const labelOf = (s: Pick<SessionRow, "label">) => s.label ? `${s.label.project}: ${s.label.task}` : null;
 export const shortId = (sessionId: string) => sessionId.slice(0, 8);
 
 const STATE: Partial<Record<SessionRow["state"], string>> = {
@@ -31,7 +34,8 @@ export function threadOf(s: SessionRow, wall: Wall, on: ReadonlySet<string>, you
     machine: wall.machines.find((m) => m.machineId === s.machineId)?.name ?? "unknown",
     project: s.project,
     branch: s.branch,
-    workspace: s.org ?? null,
+    workspace: s.workspace ?? null,
+    label: labelOf(s),
     state: s.freshness === "live" ? STATE[s.state] ?? "unknown" : "unknown",
     you: s.sessionId === you,
     reachable: reachable(s, on),
@@ -40,15 +44,15 @@ export function threadOf(s: SessionRow, wall: Wall, on: ReadonlySet<string>, you
   };
 }
 
-const sameOrg = (s: SessionRow, org: string) => s.org?.toLowerCase() === org.toLowerCase();
+const inWorkspace = (s: SessionRow, name: string) => s.workspace?.toLowerCase() === name.toLowerCase();
 
 /** The caller's workspace first; every other one behind `all`. A caller with none sees them all. */
 export function listThreads(wall: Wall, on: ReadonlySet<string>, you: SessionRow | null, all: boolean) {
   const recent = leads(wall).filter((s) =>
     s.state === "working" || wall.serverTime - (s.lastEventAt ?? s.stateSince) < LISTED_MS);
-  const workspace = all ? null : you?.org ?? null;
+  const workspace = all ? null : you?.workspace ?? null;
   const shown = workspace === null ? recent
-    : recent.filter((s) => sameOrg(s, workspace) || s.sessionId === you?.sessionId);
+    : recent.filter((s) => inWorkspace(s, workspace) || s.sessionId === you?.sessionId);
   const order: Record<string, number> = { working: 0, waiting: 1, idle: 2, unknown: 3 };
   const threads = shown.map((s) => threadOf(s, wall, on, you?.sessionId))
     .sort((a, b) => order[a.state]! - order[b.state]! || (a.last_message_age_s ?? 1e9) - (b.last_message_age_s ?? 1e9));
@@ -83,7 +87,7 @@ export function leadOf(wall: Pick<Wall, "sessions">, match: (s: SessionRow) => b
 export type Found = { thread: SessionRow } | { matches: SessionRow[] };
 
 /**
- * The thread an agent meant: short id, then full title, then part of a title. `writer` is the
+ * The thread an agent meant: short id, then full title or label, then part of one. `writer` is the
  * thread that last wrote to `from` under this name: it breaks a tie, and is still found under a
  * title it no longer has.
  */
@@ -93,17 +97,19 @@ export function findThread(
   const wanted = name.replace(/\s+/g, " ").trim().toLowerCase();
   const others = leads(wall).filter((s) => s.sessionId !== from?.sessionId);
   const title = (s: SessionRow) => titleOf(s).toLowerCase();
+  const label = (s: SessionRow) => labelOf(s)?.toLowerCase() ?? "";
   const tries: ((s: SessionRow) => boolean)[] = [
     (s) => /^[0-9a-f-]{6,36}$/.test(wanted) && s.sessionId.startsWith(wanted),
-    (s) => title(s) === wanted || (s.topic ?? "").trim().toLowerCase() === wanted,
+    (s) => title(s) === wanted || (s.topic ?? "").trim().toLowerCase() === wanted
+      || label(s) === wanted,
     (s) => s.sessionId === writer,
-    (s) => wanted.length >= 3 && title(s).includes(wanted),
+    (s) => wanted.length >= 3 && (title(s).includes(wanted) || label(s).includes(wanted)),
   ];
   for (const test of tries) {
     const hits = others.filter(test);
     // The same title in another workspace is not the one a teammate means.
-    const org = from?.org;
-    const near = org ? hits.filter((s) => sameOrg(s, org)) : [];
+    const home = from?.workspace;
+    const near = home ? hits.filter((s) => inWorkspace(s, home)) : [];
     const known = hits.filter((s) => s.sessionId === writer);
     const pick = known.length > 0 ? known : near.length > 0 ? near : hits;
     if (pick.length === 1) return { thread: pick[0]! };

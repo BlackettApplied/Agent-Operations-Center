@@ -45,6 +45,7 @@ import { machineAccounts, recentSwitches } from "../quota/accounts";
 import { quotaAlerts } from "../quota/episodes";
 import { exchangeWallFields } from "../exchange/service";
 import { recentMessages } from "../messages/store";
+import { workspaceNamesOf, workspaceOf } from "../workspaces";
 import { buildTree, missingParents, nestAgents, workingSince } from "./agents";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
@@ -199,7 +200,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     collectors,
     sessionRows, goneParents,
     openConditions,
-    quotas, episodes, history, messages,
+    quotas, episodes, history, messages, names,
   } = await db.transaction(
     async (tx) => {
       const pendingCountRows = await tx
@@ -240,6 +241,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
           sessionRows: [] as (typeof agentSessions.$inferSelect)[],
           openConditions: [] as (typeof conditions.$inferSelect)[],
           messages: [],
+          names: new Map<string, string>(),
         };
       }
 
@@ -309,6 +311,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         sessionRows: sRows, goneParents,
         openConditions: cRows,
         messages: await recentMessages(tx, serverNow),
+        names: await workspaceNamesOf(tx),
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -478,6 +481,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       lastMessage: s.lastMessage ?? null,
       lastMessageAt: s.lastMessage && s.lastMessageAt ? s.lastMessageAt.getTime() : null,
       org: s.org ?? undefined,
+      workspace: workspaceOf(names, s.project, s.org) ?? undefined,
+      label: s.labelProject && s.labelTask ? { project: s.labelProject, task: s.labelTask } : undefined,
       stuckCheckIns: s.state === "finished" ? undefined : s.stuckCheckIns ?? undefined,
     };
   });

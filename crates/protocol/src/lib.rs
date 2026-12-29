@@ -53,6 +53,10 @@ pub fn export_ts_types(out_dir: impl AsRef<Path>) -> Result<(), ts_rs::ExportErr
     wire::FleetMessageRequest::export_all_to(dir)?;
     wire::FleetMessageResponse::export_all_to(dir)?;
     wire::FleetError::export_all_to(dir)?;
+    wire::FleetTaskRequest::export_all_to(dir)?;
+    wire::FleetTaskResponse::export_all_to(dir)?;
+    wire::FleetFindRequest::export_all_to(dir)?;
+    wire::FleetFindResponse::export_all_to(dir)?;
 
     // Dashboard view-model & SSE
     view::WallSnapshot::export_all_to(dir)?;

@@ -7,6 +7,8 @@ import * as schema from "../src/db/schema";
 import { findThread, leadOf, listThreads, replyName } from "../src/messages/fleet";
 import { diskLevel, gotMoving, nextCheckIn, quietSince } from "../src/messages/nudges";
 import { disksOf, exchangeMessages, expireMessages, queueMessage } from "../src/messages/store";
+import { excerpt, findWork, setTask, wordsOf } from "../src/messages/find";
+import { workspaceOf } from "../src/workspaces";
 import { agentText, checkInText, diskText } from "../src/messages/text";
 import { emptyWall, fakeWall, loadApp } from "./helpers";
 
@@ -16,14 +18,14 @@ const NOW = Date.UTC(2026, 11, 29, 12);
 const row = (id: string, topic: string | null, over: Partial<SessionRow> = {}): SessionRow => ({
   sessionId: `${id}-0000-4000-8000-000000000000`, provider: "claude_code", project: "game", branch: null, machineId: "m1",
   state: "working", stateSince: NOW, turnStartedAt: null, lastEventAt: NOW, freshness: "live", attended: true,
-  topic, lastMessage: null, lastMessageAt: null, org: "acme", ...over,
+  topic, lastMessage: null, lastMessageAt: null, workspace: "acme", ...over,
 }) as SessionRow;
 const wallOf = (...sessions: SessionRow[]): WallSnapshot => ({ ...emptyWall(NOW), sessions });
 
 test("a thread is found by id, title, then part of a title, in the sender's workspace first", () => {
   const me = row("aaaaaaaa", "Lead one");
   const build = row("bbbbbbbb", "Mountain build"), fix = row("cccccccc", "Mountain build fixes");
-  const other = row("dddddddd", "Mountain build", { org: "other" });
+  const other = row("dddddddd", "Mountain build", { workspace: "other" });
   const wall = wallOf(me, build, fix, other);
   const found = (name: string, from: SessionRow | null = me) => findThread(wall, name, from);
   expect(found("cccccccc")).toEqual({ thread: fix });
@@ -34,8 +36,11 @@ test("a thread is found by id, title, then part of a title, in the sender's work
   // A reply reaches the thread that wrote, under the title it had then, unless another has it now.
   expect(findThread(wall, "Mountain", me, build.sessionId)).toEqual({ thread: build });
   expect(findThread(wall, "Mountain build", me, fix.sessionId)).toEqual({ thread: build });
-  expect(findThread(wallOf(me, row("bbbbbbbb", "x", { org: "ACME" }), row("cccccccc", "x", { org: "other" })), "x", me))
-    .toMatchObject({ thread: { org: "ACME" } });
+  expect(findThread(wallOf(me, row("bbbbbbbb", "x", { workspace: "ACME" }), row("cccccccc", "x", { workspace: "other" })), "x", me))
+    .toMatchObject({ thread: { workspace: "ACME" } });
+  const labelled = row("ffffffff", "Stale title", { label: { project: "Weather", task: "storm swell" } });
+  expect(findThread(wallOf(me, labelled), "weather: storm swell", me)).toEqual({ thread: labelled });
+  expect(findThread(wallOf(me, labelled), "swell", me)).toEqual({ thread: labelled });
   // Not itself, and not something that isn't there.
   expect(found("Lead one")).toEqual({ matches: [] });
   expect(replyName(wall, build)).toBe("bbbbbbbb");
@@ -46,7 +51,7 @@ test("a thread is found by id, title, then part of a title, in the sender's work
 test("threads default to the caller's workspace, and a nested run speaks as its lead", () => {
   const run = row("ffffffff", "Review", { attended: false });
   const me = row("aaaaaaaa", "Lead one", { agents: [run] });
-  const wall = wallOf(row("bbbbbbbb", "Idle one", { state: "idle" }), me, row("cccccccc", "Elsewhere", { org: "other" }),
+  const wall = wallOf(row("bbbbbbbb", "Idle one", { state: "idle" }), me, row("cccccccc", "Elsewhere", { workspace: "other" }),
     row("dddddddd", "Old", { state: "idle", lastEventAt: NOW - 9 * 24 * 60 * MIN }));
   const on = new Set(["m1"]);
   const mine = listThreads(wall, on, me, false);
@@ -54,6 +59,24 @@ test("threads default to the caller's workspace, and a nested run speaks as its 
   expect(mine.threads.map((t) => [t.title, t.you])).toEqual([["Lead one", true], ["Idle one", false]]);
   expect(listThreads(wall, on, me, true)).toMatchObject({ workspace: null, hidden: 0 });
   expect(leadOf(wall, (s) => s.sessionId === run.sessionId)).toBe(me);
+});
+
+test("a folder's own workspace beats its organization's name, and that beats the organization", () => {
+  const names = new Map([["org:acme-inc", "Acme"], ["folder:side-project", "Fun"]]);
+  expect(workspaceOf(names, "game", "Acme-Inc")).toBe("Acme");
+  expect(workspaceOf(names, "Side-Project", "acme-inc")).toBe("Fun");
+  expect(workspaceOf(names, "game", "other")).toBe("other");
+  expect(workspaceOf(names, "notes", null)).toBeNull();
+});
+
+test("a search takes words, and shows the part that matched", () => {
+  expect(wordsOf("  Paid   worlds paid ")).toEqual(["paid", "worlds"]);
+  expect(excerpt("short\ntext", ["text"])).toBe("short text");
+  const long = `${"a ".repeat(200)}needle${" b".repeat(200)}`;
+  expect(excerpt(long, ["needle"])).toMatch(/^….*needle.*…$/);
+  expect(excerpt(long, ["needle"]).length).toBeLessThan(185);
+  // Half an emoji would make the whole answer unreadable to the observer.
+  for (const pad of ["", "a"]) expect(excerpt(`${pad}${"🌊".repeat(200)}needle${"🌊".repeat(200)}`, ["needle"])).not.toMatch(/\p{Surrogate}/u);
 });
 
 test("messages use the wording the owner approved", () => {
@@ -103,7 +126,7 @@ test("drives are read from new and old observers", () => {
 test("only an approved machine can look things up or send", async () => {
   const app = await loadApp();
   fakeWall.snapshot = wallOf(row("aaaaaaaa", "Lead one"));
-  for (const path of ["machines", "threads", "messages", "messages/status"]) {
+  for (const path of ["machines", "threads", "messages", "messages/status", "task", "find"]) {
     const res = await app.request(`/api/v1/fleet/${path}`, { method: "POST", body: "{}", headers: { cookie: "aoc_session=test-owner-session-cookie" } });
     expect(res.status).toBe(401);
   }
@@ -158,6 +181,61 @@ test.skipIf(!url)("a message is handed over once, retried without an answer, and
       });
       const waiting = await exchangeMessages(tx, m!.id, [], at(1));
       expect([waiting.settled, waiting.messages?.map((x) => x.text)]).toEqual([1, ["agent"]]);
+    });
+  } finally {
+    await client.end();
+  }
+});
+
+test.skipIf(!url)("agents share one spelling of a project, and find closed threads by what was said", async () => {
+  const client = postgres(url!, { max: 1 });
+  try {
+    await drizzle(client, { schema }).transaction(async (tx) => {
+      for (const name of ["machines", "agent_sessions", "workspace_names", "telemetry_events"]) {
+        const table = sql.identifier(name);
+        await tx.execute(sql`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING ALL) ON COMMIT DROP`);
+      }
+      const [m] = await tx.insert(schema.machines).values({ alias: "one", os: "linux", connectivity: "online" }).returning();
+      const at = new Date();
+      const session = async (id: string, over: Partial<typeof schema.agentSessions.$inferInsert> = {}) => (await tx.insert(schema.agentSessions).values({
+        machineId: m!.id, provider: "claude_code", providerSessionId: id, project: "game", org: "acme-inc", attended: true, lastEventAt: at, ...over,
+      } as typeof schema.agentSessions.$inferInsert).returning())[0]!;
+      await tx.insert(schema.workspaceNames).values([
+        { kind: "org", key: "acme-inc", name: "Acme" }, { kind: "folder", key: "notes", name: "Home" },
+      ]);
+      await session("one"); await session("two"); await session("elsewhere", { project: "notes" });
+      const task = (id: string, project?: string) => setTask(tx, m!.id, { provider: "claude_code", id }, project ? { project, task: "swell" } : null);
+      expect(await task("one", "Weather")).toEqual({ label: "Weather: swell", workspace: "Acme", new_project: true, projects: [] });
+      // The first spelling wins, and another workspace's projects stay out of it.
+      expect(await task("two", "weather")).toMatchObject({ label: "Weather: swell", new_project: false, projects: [] });
+      expect(await task("elsewhere", "weather")).toMatchObject({ label: "weather: swell", workspace: "Home", new_project: true, projects: [] });
+      expect(await task("two")).toMatchObject({ label: "Weather: swell", new_project: false });
+      expect(await task("one", "Rain")).toMatchObject({ new_project: true, projects: ["Weather"] });
+      expect(await task("one", "Rain")).toMatchObject({ new_project: false });
+      await task("one", "Weather");
+      expect(await task("nobody", "Weather")).toBeNull();
+
+      const old = await session("old", { title: "Stale title", lastEventAt: new Date(at.getTime() - 5 * 24 * 3600_000) });
+      await session("worker", { attended: false, title: "shader cache worker" });
+      await tx.insert(schema.telemetryEvents).values(["Fix the SHADER cache at 100%", "something else"].map((prompt, seq) => ({
+        registrationId: crypto.randomUUID(), machineId: m!.id, eventId: `e${seq}`, streamId: "s", seq, eventType: "session.context", occurredAt: at,
+        envelope: { session: { provider: "claude_code", id: "old" }, payload: { type: "session.context", prompt } } as never,
+      })));
+      const find = async (text: string) => (await findWork(tx, wordsOf(text), wallOf(), new Set())).found;
+      const [hit, ...rest] = await find("cache shader");
+      expect(rest).toEqual([]);
+      expect(hit).toMatchObject({
+        thread: { id: old.id.slice(0, 8), title: "Stale title", machine: "one", workspace: "Acme", state: "closed" },
+        session: { provider: "claude_code", id: "old" }, excerpt: "Fix the SHADER cache at 100%",
+      });
+      expect((await findWork(tx, ["shader"], wallOf(), new Set(), old.id)).found).toEqual([]);
+      // Labels count, and a wildcard is only a character.
+      expect((await find("weather swell")).length).toBe(3);
+      expect((await find("Weather: swell")).length).toBe(3);
+      expect((await find("100%")).length).toBe(1);
+      // The words may be in different places, and what was said most recently is shown.
+      expect((await find("stale something cache"))[0]).toMatchObject({ excerpt: "something else", thread: { title: "Stale title" } });
+      expect(await find("sh%er")).toEqual([]);
     });
   } finally {
     await client.end();

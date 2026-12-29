@@ -22,3 +22,4 @@ aoc signal --needs playtest|review|auth|input "<action and target>"
 - `aoc machines` shows each machine's load and free disk space.
 - `aoc message "<thread>" "..."` messages another thread. Replies come back to you as messages.
 - Coordinate directly with other agents whenever it helps. You don't need to ask me first.
+- When you start a new piece of work, run `aoc task "<project>: <task>"`.

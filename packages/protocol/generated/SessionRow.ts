@@ -7,6 +7,7 @@ import type { HostApp } from "./HostApp";
 import type { Provider } from "./Provider";
 import type { SessionCoverage } from "./SessionCoverage";
 import type { SessionState } from "./SessionState";
+import type { TaskLabel } from "./TaskLabel";
 
 export type SessionRow = { sessionId: string, provider: Provider, project: string, branch: string | null, machineId: string, state: SessionState, stateSince: number, turnStartedAt: number | null, lastEventAt: number | null, freshness: Freshness, lastReportedAt: number | null, confidence: Confidence, evidence: Array<Evidence>, subagentsActive: number, facts: Array<Fact>, 
 /**
@@ -54,4 +55,12 @@ stuckCheckIns?: number,
 /**
  * GitHub organization of the repository it works in, when known.
  */
-org?: string, };
+org?: string, 
+/**
+ * The owner's name for its folder, else for its `org`, else `org` itself.
+ */
+workspace?: string, 
+/**
+ * What the agent says it is on (`aoc task`).
+ */
+label?: TaskLabel, };

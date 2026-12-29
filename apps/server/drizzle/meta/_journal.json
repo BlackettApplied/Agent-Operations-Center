@@ -148,6 +148,13 @@
       "when": 1798569118593,
       "tag": "0020_agent_messages",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798571757614,
+      "tag": "0021_workspace_labels",
+      "breakpoints": true
     }
   ]
 }

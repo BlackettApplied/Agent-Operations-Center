@@ -6,12 +6,13 @@ import type {
   SessionRow,
   WallSnapshot,
 } from "@aoc/protocol";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEMO_FIXTURES, type FixtureName } from "../fixtures/wallFixtures";
 import type { ChimeControls } from "../hooks/useNeedsYouChime";
 import { useSaidFit } from "../hooks/useSaidFit";
 import type { PatchMachine, StreamStatus } from "../hooks/useWallStream";
 import { useYourMoveDismiss } from "../hooks/useYourMoveDismiss";
+import { WorkspaceMenu, WorkspaceMenuContext, WorkspaceRows } from "./Workspaces";
 import { TIERS, type Tier, useCollapsedTiers } from "../hooks/useCollapsedTiers";
 import { useConsultationAnswer } from "../hooks/useConsultationAnswer";
 import { consultationKey, exchangeUnreachable, visibleConsultations } from "../lib/consultations";
@@ -157,6 +158,8 @@ export function Wall({
   latestSnapshotReceipt,
 }: WallProps) {
   const boardRef = useRef<HTMLElement | null>(null);
+  const [workspaceFor, setWorkspaceFor] = useState<SessionRow | null>(null);
+  const closeWorkspaceMenu = useCallback(() => setWorkspaceFor(null), []);
   const [selectedMachineId, setSelectedMachineId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const explicit = params.get("machine");
@@ -443,6 +446,7 @@ export function Wall({
 
   return (
     <QuotaContext.Provider value={{ quotas: snapshot?.quotas ?? [], now: boardNow }}>
+    <WorkspaceMenuContext.Provider value={setWorkspaceFor}>
     <div data-state={visualState}>
       <div className="ambient" />
       <div className="edge" />
@@ -658,19 +662,21 @@ export function Wall({
               hint="turn done, waiting for your prompt"
               {...tierProps("yourMove")}
             >
-              {ym.map((item) => (
-                <YourMoveRow
-                  key={item.id}
-                  item={item}
-                  machine={getMachine(item.machineId)}
-                  session={sessionById[item.sessionId]}
-                  boardNow={boardNow}
-                  onSelectMachine={openMachinePanel}
-                  dismissing={ymDismiss.leaving.has(item.id)}
-                  dismissFailed={ymDismiss.failed.has(item.id)}
-                  onDismiss={ymDismiss.dismiss}
-                />
-              ))}
+              <WorkspaceRows rows={ym} inOrder sessionOf={(item) => sessionById[item.sessionId]}>
+                {(item) => (
+                  <YourMoveRow
+                    key={item.id}
+                    item={item}
+                    machine={getMachine(item.machineId)}
+                    session={sessionById[item.sessionId]}
+                    boardNow={boardNow}
+                    onSelectMachine={openMachinePanel}
+                    dismissing={ymDismiss.leaving.has(item.id)}
+                    dismissFailed={ymDismiss.failed.has(item.id)}
+                    onDismiss={ymDismiss.dismiss}
+                  />
+                )}
+              </WorkspaceRows>
             </TierSection>
           )}
 
@@ -683,16 +689,18 @@ export function Wall({
               hint="turn in progress"
               {...tierProps("working")}
             >
-              {working.map((s) => (
-                <SessionRowView
-                  key={s.sessionId}
-                  session={s}
-                  machine={getMachine(s.machineId)}
-                  gap={undefined}
-                  boardNow={boardNow}
-                  onSelectMachine={openMachinePanel}
-                />
-              ))}
+              <WorkspaceRows rows={working} sessionOf={(s) => s}>
+                {(s) => (
+                  <SessionRowView
+                    key={s.sessionId}
+                    session={s}
+                    machine={getMachine(s.machineId)}
+                    gap={undefined}
+                    boardNow={boardNow}
+                    onSelectMachine={openMachinePanel}
+                  />
+                )}
+              </WorkspaceRows>
             </TierSection>
           )}
 
@@ -705,16 +713,18 @@ export function Wall({
               hint="observed, no active turn"
               {...tierProps("idle")}
             >
-              {idle.map((s) => (
-                <SessionRowView
-                  key={s.sessionId}
-                  session={s}
-                  machine={getMachine(s.machineId)}
-                  gap={undefined}
-                  boardNow={boardNow}
-                  onSelectMachine={openMachinePanel}
-                />
-              ))}
+              <WorkspaceRows rows={idle} sessionOf={(s) => s}>
+                {(s) => (
+                  <SessionRowView
+                    key={s.sessionId}
+                    session={s}
+                    machine={getMachine(s.machineId)}
+                    gap={undefined}
+                    boardNow={boardNow}
+                    onSelectMachine={openMachinePanel}
+                  />
+                )}
+              </WorkspaceRows>
             </TierSection>
           )}
 
@@ -866,7 +876,18 @@ export function Wall({
           onUnauthorized={onUnauthorized}
         />
       )}
+      {workspaceFor && (
+        <WorkspaceMenu
+          key={workspaceFor.sessionId}
+          session={workspaceFor}
+          inUse={[...new Set((snapshot?.sessions ?? []).flatMap((s) => s.workspace ?? []))]}
+          fixture={Boolean(activeFixture)}
+          onClose={closeWorkspaceMenu}
+          onUnauthorized={onUnauthorized}
+        />
+      )}
     </div>
+    </WorkspaceMenuContext.Provider>
     </QuotaContext.Provider>
   );
 }
