@@ -44,6 +44,7 @@ import { quotaEnabled } from "../quota/config";
 import { machineAccounts, recentSwitches } from "../quota/accounts";
 import { quotaAlerts } from "../quota/episodes";
 import { exchangeWallFields } from "../exchange/service";
+import { recentMessages } from "../messages/store";
 import { buildTree, missingParents, nestAgents, workingSince } from "./agents";
 
 const TIER_PRIORITY: Record<AttentionTier, number> = {
@@ -198,7 +199,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     collectors,
     sessionRows, goneParents,
     openConditions,
-    quotas, episodes, history,
+    quotas, episodes, history, messages,
   } = await db.transaction(
     async (tx) => {
       const pendingCountRows = await tx
@@ -238,6 +239,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
           machineRows: [] as (typeof machines.$inferSelect)[],
           sessionRows: [] as (typeof agentSessions.$inferSelect)[],
           openConditions: [] as (typeof conditions.$inferSelect)[],
+          messages: [],
         };
       }
 
@@ -306,6 +308,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         collectors,
         sessionRows: sRows, goneParents,
         openConditions: cRows,
+        messages: await recentMessages(tx, serverNow),
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -474,6 +477,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       lastPrompt: s.lastPrompt ?? null,
       lastMessage: s.lastMessage ?? null,
       lastMessageAt: s.lastMessage && s.lastMessageAt ? s.lastMessageAt.getTime() : null,
+      org: s.org ?? undefined,
+      stuckCheckIns: s.state === "finished" ? undefined : s.stuckCheckIns ?? undefined,
     };
   });
   const sessionDtos = buildTree(
@@ -738,6 +743,7 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
     coverage: coverageDtos,
     machineAttention: machineAttentionDtos,
     quotas, quotaAlerts: quotaAlerts(episodes, quotas, machineDtos),
+    messages,
     // M6.5: open Exchange consultations from server memory; no keys at all when Exchange is off.
     ...exchangeWallFields(serverTime),
   };

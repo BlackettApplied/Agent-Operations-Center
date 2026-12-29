@@ -21,4 +21,9 @@ last_message: string | null,
 /**
  * When the agent wrote `last_message` (RFC 3339). Absent from older observers.
  */
-last_message_at?: string, };
+last_message_at?: string, 
+/**
+ * Owner of the repository's `origin` remote (its GitHub organization), or the one owner
+ * shared by every repository inside a plain folder. Groups sessions into workspaces.
+ */
+org?: string, };

@@ -8,6 +8,7 @@ import type {
   MachineAttentionItem,
   PendingEnrollment,
   SessionRow,
+  WallMessage,
   WallSnapshot,
 } from "@aoc/protocol";
 import { createMetricsFixtureMachines } from "./metricsFixtures";
@@ -2114,16 +2115,31 @@ function buildBusy(now: number): WallSnapshot {
 
   const sessions = [
     ...calm.sessions,
-    ...working.map((e, i) => ({ ...row(e, "working", i), ...(e.id === "s-b-pr4110" ? { agents } : {}) })),
+    ...working.map((e, i) => ({ ...row(e, "working", i), ...(e.id === "s-b-pr4110" ? { agents, stuckCheckIns: 3 } : {}) })),
     ...idle.map((e, i) => row(e, "idle", i)),
   ];
   const count = (state: SessionRow["state"]) => sessions.filter((s) => s.state === state).length;
+  const checkIn = "AOC: it's been 55 minutes since your last turn. Check in on your tasks and make sure they're still making progress.";
+  const toSoak = { to: "PR 4110 continuation and planning", toMachine: "buildbox", toSessionId: "s-b-pr4110" };
+  const messages: WallMessage[] = [
+    { id: "msg-1", kind: "agent", at: ago(20), from: "Open issue triage and fixes", fromMachine: "mini",
+      to: "Ocean water integration into weather system", toMachine: "workstation", toSessionId: "s-b-weather",
+      text: "#4688 is the foam popping you're already on. Can you take it, and close it from your PR?", status: "queued", error: null },
+    { id: "msg-2", kind: "check_in", at: ago(12 * 60), from: null, fromMachine: null, ...toSoak, text: checkIn, status: "delivered", error: null },
+    { id: "msg-3", kind: "disk", at: ago(50 * 60), from: null, fromMachine: null, ...toSoak,
+      text: "AOC: buildbox is down to 13 GB of free disk space. Please clean up what you no longer need, such as old worktrees, scratch folders and review files.",
+      status: "delivered", error: null },
+    { id: "msg-4", kind: "agent", at: ago(3 * 3600), from: "Tool duplication error on ops site", fromMachine: "workstation",
+      to: "Native media player PR 4980", toMachine: "MacBook Pro", toSessionId: "s-b-media",
+      text: "The ops site is back up, so you can deploy again.", status: "failed", error: "that session is closed" },
+  ];
 
   return {
     ...calm,
     streamId: "st_fixture_busy",
     seq: 5200,
     sessions,
+    messages,
     header: {
       ...calm.header,
       sessionCount: sessions.length,

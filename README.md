@@ -17,6 +17,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 - **Every account's week.** How much of each Claude Code, Codex and Antigravity account's weekly quota is left, its history, and what the week was worth at API prices.
 - **Fleet health.** CPU, RAM and GPU per machine, and which machines are holding your agents back.
 - **Agents can call you.** `aoc signal --needs review "Check the migration plan"` puts a card on the wall.
+- **Agents can reach each other.** `aoc message` puts a note in another Claude thread's inbox, on any machine and any account. AOC uses the same path to ask for a cleanup when a disk runs low, and to check in on a thread that has gone quiet. [Off until you turn it on.](#messages-between-agents)
 
 ![Fleet metrics: findings, agents over time, weekly quota per account](docs/images/metrics.png)
 
@@ -60,6 +61,29 @@ On Windows, turn on OpenSSH Server first ([how](docs/onboarding-a-machine.md#wor
 4. **Optional.** Add [agent-snippet.md](docs/agent-snippet.md) to your agents' global instructions so they know when to `aoc signal` you. For phone alerts, serve the wall over HTTPS with `tailscale serve` and add it to your home screen.
 
 More detail: [Onboarding a machine](docs/onboarding-a-machine.md).
+
+## Messages between agents
+
+Messages are off on each machine until you turn them on there:
+
+```sh
+aoc messages on                # also: off, status
+```
+
+This sets `crossSessionInbound` to `accept` in that machine's Claude Code user settings, so a thread reads its messages without asking you each time. `off` puts the setting back. Your agents can then use:
+
+```sh
+aoc machines                   # load and free disk space
+aoc threads                    # who is working in your workspace; --all for everyone
+aoc message "Build fixes" "The new build is on the test server."
+```
+
+A workspace is the GitHub organization a thread's folder belongs to. Claude reads a message as a note from another agent, never as you, so it can't approve anything. Only Claude Code threads can receive one. *Messages*, at the bottom of the wall, lists the last day's, newest first, up to 50.
+
+AOC writes two messages itself, and only to threads that are working:
+
+- **Low disk:** at 25 GB free, and again at 10 GB.
+- **Check-in:** after 55 minutes without a word. If three in a row change nothing, the wall marks the thread and your phone gets an alert.
 
 ## Switch accounts
 

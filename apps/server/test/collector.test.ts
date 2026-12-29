@@ -34,6 +34,7 @@ test("collector health is separate from machines, missing alerts and Exchange, e
             if (table === machines) return { orderBy: () => rows };
             return [];
           },
+          innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: () => [] }) }) }),
         }),
       }),
     };

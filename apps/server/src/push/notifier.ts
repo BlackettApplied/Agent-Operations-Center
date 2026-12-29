@@ -13,6 +13,7 @@ import { eq, sql as dsql } from "drizzle-orm";
 import { generateVapidKeys, sendNotification } from "./webpush";
 import { db } from "../db";
 import { pushSubscriptions, serverSettings } from "../db/schema";
+import { titleOf } from "../messages/fleet";
 import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
 import { wallBroadcaster } from "../wall/sse";
@@ -190,6 +191,15 @@ export function alertsFrom(snapshot: WallSnapshot): Alert[] {
       category: "needs_you",
       title: `Needs you · ${item.title}`,
       body: clip(item.detail ? `${machine} — ${item.detail}` : machine),
+    });
+  }
+  for (const s of snapshot.sessions) {
+    if (s.stuckCheckIns === undefined || s.state !== "working" || s.freshness !== "live") continue;
+    out.push({
+      key: `st:${s.sessionId}`,
+      category: "needs_you",
+      title: `Needs you · ${titleOf(s)}`,
+      body: clip(`${machineName.get(s.machineId) ?? "unknown machine"} · ${s.project} — no progress after ${s.stuckCheckIns} check-ins`),
     });
   }
   // M6.5 Exchange consultations are not sampled here: the Exchange poller pushes them the moment

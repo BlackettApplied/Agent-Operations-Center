@@ -29,7 +29,7 @@ The product should eliminate the need to check every machine manually, not the n
 
 - **Machine-first:** A machine is the primary operational unit; it can host multiple projects, sessions, and background processes.
 - **Passive integration:** Observe existing agent and system activity rather than intercepting prompts or requiring a custom launcher.
-- **Outbound-only:** Observers initiate all network connections. The server cannot send operational commands, execute code, or initiate a connection to an observer.
+- **Outbound-only:** Observers initiate all network connections. The server cannot send operational commands, execute code, or initiate a connection to an observer. (§2.2 lists the owner's exceptions.)
 - **Minimal setup:** Install the observer, provide the server URL, and approve its registration in the dashboard. No manually copied enrollment token is required.
 - **Facts before inference:** Collect observable signals and distinguish confirmed events from inferred states.
 - **Attention-first:** Present the items requiring human participation prominently; healthy activity should be easy to ignore.
@@ -66,6 +66,15 @@ Do not add these features through a generic remote command channel disguised as 
 - **No command channel to machines.** An answer goes to Exchange only. Nothing travels from the AOC to any machine, observer or agent.
 - **No request state.** The AOC holds open consultations in server memory to display and notify, and writes none of them, nor any request, to its database.
 - **Backplane stays optional.** With Exchange not configured the AOC behaves exactly as before; with Exchange unreachable the wall is unaffected.
+
+**Owner exception (2026-12-29): messages to agents.** The AOC may put a text message in the inbox of a Claude Code session on one of the owner's machines. This is the first step of a wider change the owner has approved: AOC acting on their machines through a short list of fixed actions. Each action is added on its own, never as a general command channel.
+
+- **Text only.** A machine is handed a session id and a text, and writes that text to that session's own local inbox. It runs nothing and opens no listener; messages ride on the reply to the heartbeat the observer already sends.
+- **Off by default, per machine.** The owner runs `aoc messages on` at each machine. A machine that hasn't is never handed one.
+- **From the owner's own agents, or one of two fixed notes.** A sender signs with an approved machine's key. AOC itself only warns about low disk space and checks in on quiet threads.
+- **Not the owner's voice.** Claude Code treats a message as coming from another session, so it can't approve a tool or answer a prompt.
+- **In plain sight.** The wall lists the last day's messages with their outcomes, newest first, up to 50.
+- **The inbox's address stays on its machine.** The server never sees a session's socket path or token.
 
 ### 2.3 Future possibilities
 
@@ -623,7 +632,7 @@ Acceptance:
 - Wrong-key, cross-machine, replayed, tampered, expired, and revoked requests are rejected. Approval binds to the exact immutable key. Pending request spam is bounded.
 - Identity survives observer restarts/upgrades. A network outage buffers important events and reconnects without duplicate history. Revocation prevents new accepted telemetry.
 - At least two real machines can enroll and report simultaneously. A dashboard sees state without a page refresh.
-- No observer inbound network listener or remote command endpoint exists.
+- No observer inbound network listener or remote command endpoint exists. (Messages to agents, §2.2, are text handed over in a heartbeat reply.)
 
 ### Milestone 2 — Host and process observability
 

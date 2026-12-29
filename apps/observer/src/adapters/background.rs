@@ -134,6 +134,12 @@ struct BgState {
     context_sent: Option<(Option<String>, Option<String>, Option<String>)>,
     #[serde(default)]
     context_sent_at: Option<i64>,
+    /// Owner of the repository it works in, and the one last sent. A session from before this
+    /// was kept has neither, so its next hook sends it.
+    #[serde(default)]
+    org: Option<String>,
+    #[serde(default)]
+    org_sent: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -323,6 +329,8 @@ struct ContextInboxFields {
     prompt: Option<String>,
     last_message: Option<String>,
     last_message_at: Option<String>,
+    #[serde(default)]
+    org: Option<String>,
 }
 
 /// Normalize a queued context row into the `session.context` wire event.
@@ -337,6 +345,7 @@ pub fn normalize_context(conn: &Connection, row: &InboxRow) -> Result<usize, Str
             prompt: f.prompt,
             last_message: f.last_message,
             last_message_at: f.last_message_at,
+            org: f.org,
         }),
         EnqueueMeta {
             source_kind: "observer".to_string(),
@@ -350,13 +359,13 @@ pub fn normalize_context(conn: &Connection, row: &InboxRow) -> Result<usize, Str
     Ok(1)
 }
 
-/// Queue `session.context` when title, prompt or last reply changed. Returns whether it queued.
+/// Queue `session.context` when title, prompt, last reply or organization changed. Returns whether it queued.
 fn send_context(conn: &Connection, provider: &str, session_id: &str, st: &mut BgState, now_ms: i64) -> Result<bool, String> {
     let ctx = (st.title.clone(), st.prompt.clone(), st.last_message.clone());
     let at = st.last_message_at.filter(|_| ctx.2.is_some());
-    if (ctx.0.is_none() && ctx.1.is_none() && ctx.2.is_none())
-        || (st.context_sent.as_ref() == Some(&ctx) && st.context_sent_at == at)
-    {
+    let empty = ctx.0.is_none() && ctx.1.is_none() && ctx.2.is_none();
+    let known = empty || (st.context_sent.as_ref() == Some(&ctx) && st.context_sent_at == at);
+    if known && st.org == st.org_sent {
         return Ok(false);
     }
     // Through the inbox, not straight to the outbox: inbox rows are normalized in order, so
@@ -369,6 +378,7 @@ fn send_context(conn: &Connection, provider: &str, session_id: &str, st: &mut Bg
         prompt: ctx.1.clone(),
         last_message: ctx.2.clone(),
         last_message_at: at.map(crate::outbox::time::ms_to_rfc3339_utc),
+        org: st.org.clone(),
     };
     let json = serde_json::to_string(&fields).map_err(|e| format!("serialize context: {e}"))?;
     conn.execute(
@@ -378,6 +388,7 @@ fn send_context(conn: &Connection, provider: &str, session_id: &str, st: &mut Bg
     .map_err(|e| format!("queue session context: {e}"))?;
     st.context_sent = Some(ctx);
     st.context_sent_at = at;
+    st.org_sent = st.org.clone();
     Ok(true)
 }
 
@@ -491,6 +502,14 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
             *slot = value.clone();
             changed = true;
         }
+    }
+    // The first one stays: an agent that steps into another repository is still at the same work.
+    if fields.org.is_some()
+        && st.org != fields.org
+        && (st.org.is_none() || event == "SessionStart")
+    {
+        st.org = fields.org.clone();
+        changed |= existing.is_some(); // not a reason to start keeping state
     }
     if !fields.finished_task_ids.is_empty() {
         if let Some(inv) = st.inventory.as_mut() {
@@ -979,6 +998,7 @@ fn announce_registry_session(
         source: Some("observed".into()),
         project: Some(git.project),
         branch: git.branch,
+        org: cwd.and_then(|cwd| super::git_info::derive_org(cwd, true)),
         host_app: Some(host_app.into()),
         attended,
         agent_pid: Some(pid),
@@ -2616,6 +2636,49 @@ mod tests {
             let WireEvent::SessionBackground(payload) = ev.event else { unreachable!() };
             payload.items
         }).collect()
+    }
+
+    /// `title` and the rest unchanged, a session from before `org` existed sends it once.
+    #[test]
+    fn a_known_session_reports_its_org_once() {
+        for provider in ["claude_code", "codex"] {
+            let conn = start_turn(provider, &hook_fields(Some(true), Some(GONE_PROCESS)));
+            let mut st = load_state(&conn, provider, SESSION).unwrap();
+            st.title = Some("Fix the loader".into());
+            st.context_sent = Some((st.title.clone(), None, None));
+            save_state(&conn, provider, SESSION, &st).unwrap();
+            assert!(!send_context(&conn, provider, SESSION, &mut st, 1).unwrap());
+
+            let hook = |org: &str| {
+                let fields = AllowlistedHookFields {
+                    session_id: Some(SESSION.into()),
+                    org: Some(org.into()),
+                    ..Default::default()
+                };
+                let row = InboxRow {
+                    id: 1,
+                    record: super::super::store::InboxRecord {
+                        provider: provider.into(),
+                        event: "PreToolUse".into(),
+                        fields_json: serde_json::to_string(&fields).unwrap(),
+                        corr_hash: None,
+                        received_at_ms: 2,
+                    },
+                };
+                observe_row(&conn, &row).unwrap();
+                let mut st = load_state(&conn, provider, SESSION).unwrap();
+                let sent = send_context(&conn, provider, SESSION, &mut st, 2).unwrap();
+                save_state(&conn, provider, SESSION, &st).unwrap();
+                sent
+            };
+            assert!(hook("example-org"), "{provider}");
+            assert!(!hook("example-org"));
+            assert!(!hook("elsewhere"), "stepping into another repository moved the session");
+            let queued: String = conn
+                .query_row("SELECT fields_json FROM hook_inbox WHERE event = 'session.context'", [], |r| r.get(0))
+                .unwrap();
+            assert!(queued.contains("\"org\":\"example-org\""), "{queued}");
+        }
     }
 
     #[test]

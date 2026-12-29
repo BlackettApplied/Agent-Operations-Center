@@ -17,6 +17,7 @@ pub mod doctor;
 pub mod emit;
 pub mod git_info;
 pub mod hooks;
+pub mod inbox_address;
 pub mod signal;
 pub mod spool;
 pub mod store;

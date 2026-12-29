@@ -1,0 +1,25 @@
+/**
+ * The words agents receive. The owner approved this wording; keep it short.
+ * The observer recognizes these texts (`is_agent_wake` in adapters/context.rs), so that a turn one
+ * of them starts is not taken for the owner's own prompt. Change both together.
+ */
+
+const list = (names: string[]) => names.length < 2 ? names.join("")
+  : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** `drive` only when the machine has more than one. */
+export function diskText(machine: string, freeMb: number, drive: string | null, others: string[]): string {
+  const on = drive ? ` on ${drive}` : "";
+  const too = others.length === 0 ? ""
+    : ` ${list(others.map((t) => `"${t}"`))} ${others.length === 1 ? "is" : "are"} working on this machine too.`;
+  return `AOC: ${machine} is down to ${Math.floor(freeMb / 1024)} GB of free disk space${on}. Please clean up what you no longer need, such as old worktrees, scratch folders and review files.${too}`;
+}
+
+export const checkInText = (minutes: number) =>
+  `AOC: it's been ${minutes} minutes since your last turn. Check in on your tasks and make sure they're still making progress.`;
+
+export function agentText(from: { title: string; machine: string; reply: string } | null, machine: string, body: string): string {
+  return from
+    ? `AOC message from "${from.title}" on ${from.machine}:\n\n${body}\n\nReply with \`aoc message "${from.reply}" "..."\``
+    : `AOC message from ${machine}:\n\n${body}`;
+}

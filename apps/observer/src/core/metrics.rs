@@ -3,14 +3,14 @@
 //! Collects:
 //! - CPU usage percentage (across all cores, clamped to 0..=100) and busiest single logical core
 //! - RAM and swap (pagefile on Windows) used / total (MiB)
-//! - Free disk space on the volume containing `data_dir` (MiB)
+//! - Free disk space on the volume containing `data_dir` (MiB), and on every fixed drive
 //! - Primary NVIDIA GPU utilization, VRAM used / total (MiB), and device name via NVML (non-macOS)
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use aoc_protocol::wire::HostMetrics;
+use aoc_protocol::wire::{DiskSpace, HostMetrics};
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -97,6 +97,7 @@ impl MetricsCollector {
             vram_used_mb: gpu.vram_used_mb,
             vram_total_mb: gpu.vram_total_mb,
             gpu_name: gpu.gpu_name,
+            disks: Some(fixed_disks(&self.disks)),
         }
     }
 }
@@ -319,6 +320,67 @@ mod gpu_nvml {
 
 #[cfg(not(target_os = "macos"))]
 use gpu_nvml::GpuCollector;
+
+/// Smaller volumes are recovery and boot partitions, not somewhere agents work.
+const MIN_DISK_BYTES: u64 = 50 * 1000 * 1000 * 1000;
+/// Linux file systems on a disk of the machine's own, as opposed to overlays, images and shares.
+const LINUX_DISK_FS: &[&str] = &["ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "jfs", "ntfs3"];
+
+/// Every fixed drive agents can fill, each once.
+fn fixed_disks(disks: &Disks) -> Vec<DiskSpace> {
+    let mut found: Vec<_> = disks
+        .list()
+        .iter()
+        // A machine can run from an external drive, so `/` always counts.
+        .filter(|d| !d.is_removable() || d.mount_point() == Path::new("/"))
+        .filter(|d| d.total_space() >= MIN_DISK_BYTES)
+        .filter_map(|d| {
+            let mount = d.mount_point().to_str()?;
+            let name = if cfg!(windows) {
+                // Volumes mounted in a folder have no letter.
+                mount.trim_end_matches('\\').to_uppercase()
+            } else {
+                mount.to_string()
+            };
+            let ours = if cfg!(windows) {
+                name.len() == 2 && name.ends_with(':')
+            } else if cfg!(target_os = "macos") {
+                !name.starts_with("/System/Volumes/") && !name.starts_with("/Volumes/Recovery")
+            } else {
+                d.file_system().to_str().is_some_and(|fs| LINUX_DISK_FS.contains(&fs))
+            };
+            ours.then_some((name, d))
+        })
+        .collect();
+    found.sort_by(|(a, _), (b, _)| (a.len(), a).cmp(&(b.len(), b)));
+
+    let mut out: Vec<DiskSpace> = Vec::new();
+    let mut devices: Vec<String> = Vec::new();
+    for (name, d) in found {
+        let disk = DiskSpace {
+            name,
+            free_mb: d.available_space() / BYTES_PER_MIB,
+            total_mb: d.total_space() / BYTES_PER_MIB,
+        };
+        let seen = if cfg!(target_os = "macos") {
+            // APFS volumes of one container share its space and report the same numbers.
+            out.iter().any(|o| o.total_mb == disk.total_mb && o.free_mb.abs_diff(disk.free_mb) < 1024)
+        } else if cfg!(windows) {
+            false
+        } else {
+            // One device can be mounted many times; ZFS datasets share their pool.
+            let device = d.name().to_string_lossy();
+            let device = if d.file_system() == "zfs" { device.split('/').next().unwrap_or_default().into() } else { device.into_owned() };
+            let seen = devices.contains(&device);
+            devices.push(device);
+            seen
+        };
+        if !seen {
+            out.push(disk);
+        }
+    }
+    out
+}
 
 fn free_disk_mb_for_path(disks: &Disks, data_dir: &Path) -> u64 {
     let target = resolve_existing_canonical(data_dir);

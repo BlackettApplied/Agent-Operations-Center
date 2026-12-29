@@ -45,4 +45,13 @@ lastMessageAt: number | null,
  * Runs this session started (`claude -p`, `codex exec`), each with its own. They are listed
  * only here, not in `WallSnapshot.sessions`, and not counted.
  */
-agents?: Array<SessionRow>, };
+agents?: Array<SessionRow>, 
+/**
+ * AOC's check-ins in a row that this working lead answered without getting anything moving.
+ * Set once AOC has stopped asking and it is the owner's turn to look.
+ */
+stuckCheckIns?: number, 
+/**
+ * GitHub organization of the repository it works in, when known.
+ */
+org?: string, };

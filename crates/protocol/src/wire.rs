@@ -346,6 +346,11 @@ pub struct SessionContextPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub last_message_at: Option<String>,
+    /// Owner of the repository's `origin` remote (its GitHub organization), or the one owner
+    /// shared by every repository inside a plain folder. Groups sessions into workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub org: Option<String>,
 }
 
 /// Service speed tier recorded in provider transcripts.
@@ -478,6 +483,24 @@ pub struct TelemetrySnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub account_status: Option<AccountStatus>,
+    /// What became of messages handed to this machine. Present, even when empty, only while the
+    /// owner has messages turned on here (`aoc messages on`); the server sends none otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub message_results: Option<Vec<MessageResult>>,
+}
+
+/// Whether one message reached its session's inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct MessageResult {
+    pub id: String,
+    pub delivered: bool,
+    /// Why not, in words for the sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -712,6 +735,23 @@ pub struct HostMetrics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub gpu_name: Option<String>,
+    /// Every fixed drive agents can fill. `disk_free_mb` covers only the drive the observer
+    /// lives on. Absent from older observers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub disks: Option<Vec<DiskSpace>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct DiskSpace {
+    /// Drive letter (`C:`) or mount point (`/`).
+    pub name: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub free_mb: u64,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub total_mb: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -777,6 +817,141 @@ pub struct SnapshotResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub account_plan: Option<AccountPlan>,
+    /// Text to put in the inbox of agent sessions on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub messages: Option<Vec<SessionMessage>>,
+}
+
+/// Text for one agent session. Messages are the only thing the server can send into a session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct SessionMessage {
+    pub id: String,
+    pub session: SessionRef,
+    pub text: String,
+}
+
+// ---------------------------------------------------------------------------
+// Fleet lookups and messages from agents (`POST /api/v1/fleet/*`, signed like telemetry)
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/fleet/machines` and `/threads`. `session` is the calling agent's own, if any.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetQuery {
+    #[serde(default)]
+    pub session: Option<SessionRef>,
+    /// Threads of every workspace, not only the caller's.
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetMachine {
+    pub name: String,
+    pub os: Os,
+    pub online: bool,
+    /// The machine the caller is on.
+    pub here: bool,
+    pub cpu_pct: Option<f32>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub mem_used_mb: Option<u64>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub mem_total_mb: Option<u64>,
+    pub gpu_name: Option<String>,
+    pub disks: Vec<DiskSpace>,
+    /// Titles of the threads working there now.
+    pub working: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetMachinesResponse {
+    pub machines: Vec<FleetMachine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetThread {
+    /// Short id that names this thread when its title is shared or changes.
+    pub id: String,
+    pub title: String,
+    pub machine: String,
+    pub project: String,
+    pub branch: Option<String>,
+    pub workspace: Option<String>,
+    /// `working`, `waiting` (on the owner), `idle` or `unknown`.
+    pub state: String,
+    /// The caller's own thread.
+    pub you: bool,
+    /// Whether `aoc message` can reach it.
+    pub reachable: bool,
+    /// The agent's latest message, and how many seconds ago it wrote it.
+    pub last_message: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub last_message_age_s: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetThreadsResponse {
+    /// The workspace the list was narrowed to, when it was.
+    pub workspace: Option<String>,
+    pub threads: Vec<FleetThread>,
+    /// Threads in other workspaces, left out of the list.
+    pub hidden: u32,
+}
+
+/// `POST /api/v1/fleet/messages`. `to` is a thread's title or short id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetMessageRequest {
+    #[serde(default)]
+    pub from: Option<SessionRef>,
+    pub to: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum MessageStatus {
+    Queued,
+    Delivered,
+    Failed,
+}
+
+/// Answer to a new message, and to `POST /api/v1/fleet/messages/status` (`{ "id": ... }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetMessageResponse {
+    pub id: String,
+    pub to: String,
+    pub machine: String,
+    pub status: MessageStatus,
+    pub error: Option<String>,
+}
+
+/// 4xx body of the fleet routes. `matches` lists the threads an ambiguous name could mean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct FleetError {
+    pub error: String,
+    pub message: String,
+    #[serde(default)]
+    pub matches: Vec<FleetThread>,
 }
 
 // ---------------------------------------------------------------------------

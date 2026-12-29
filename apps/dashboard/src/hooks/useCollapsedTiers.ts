@@ -11,6 +11,7 @@ export const TIERS = [
   "finished",
   "lastKnown",
   "unobserved",
+  "messages",
 ] as const;
 
 export type Tier = (typeof TIERS)[number];
@@ -49,11 +50,11 @@ function parse(raw: string | null): Record<string, unknown> {
 export function parseCollapse(collapsedRaw: string | null, seenRaw: string | null): TierCollapse {
   const storedCollapsed = parse(collapsedRaw);
   const storedSeen = parse(seenRaw);
-  // Idle starts collapsed: its header keeps the count, and a click brings the rows back.
+  // Idle and Messages start collapsed: the header keeps the count, and a click brings the rows back.
   const collapsed = Object.fromEntries(
     TIERS.map((t) => {
       const v = storedCollapsed[t];
-      return [t, typeof v === "boolean" ? v : t === "idle"];
+      return [t, typeof v === "boolean" ? v : t === "idle" || t === "messages"];
     }),
   ) as Record<Tier, boolean>;
   const seen = Object.fromEntries(

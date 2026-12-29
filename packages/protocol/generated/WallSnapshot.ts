@@ -10,6 +10,7 @@ import type { Machine } from "./Machine";
 import type { MachineAttentionItem } from "./MachineAttentionItem";
 import type { QuotaAlert } from "./QuotaAlert";
 import type { SessionRow } from "./SessionRow";
+import type { WallMessage } from "./WallMessage";
 
 /**
  * Full wall view-model sent on SSE `snapshot` events and the read route.
@@ -31,4 +32,8 @@ consultations?: Array<ConsultationItem>,
 /**
  * M6.5: whether the server can reach Exchange. Absent when Exchange is not configured.
  */
-exchange?: ExchangeStatus, collectors: Array<Collector>, quotaAlerts?: Array<QuotaAlert>, };
+exchange?: ExchangeStatus, collectors: Array<Collector>, quotaAlerts?: Array<QuotaAlert>, 
+/**
+ * Messages AOC put into agent sessions in the last day, newest first.
+ */
+messages?: Array<WallMessage>, };

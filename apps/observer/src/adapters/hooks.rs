@@ -983,7 +983,7 @@ pub(crate) fn read_settings_json(path: &Path) -> Result<(Value, bool), String> {
     Ok((val, true))
 }
 
-fn write_settings_with_backup(path: &Path, root: &Value, existed: bool) -> Result<(), String> {
+pub(crate) fn write_settings_with_backup(path: &Path, root: &Value, existed: bool) -> Result<(), String> {
     write_settings_using(path, root, existed, |bytes| fs::write(path, bytes))
 }
 

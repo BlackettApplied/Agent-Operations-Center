@@ -377,6 +377,7 @@ impl MachineRuntime {
             quotas: Vec::new(),
             quotas_complete: None,
             account_status: None,
+            message_results: None,
         };
 
         let body = match serde_json::to_vec(&snapshot) {

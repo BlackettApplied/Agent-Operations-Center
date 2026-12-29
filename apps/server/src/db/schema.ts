@@ -3,12 +3,14 @@ import type {
   Evidence,
   ExtraUsage,
   Fact,
+  MessageStatus,
   MinimalInventory,
   ObserverRole,
   Provider,
   QuotaLimit,
   QuotaReading,
   SwitchReason,
+  WallMessageKind,
 } from "@aoc/protocol";
 import type { StoredSnapshot } from "../quota/accounts";
 import type { Episode } from "../quota/episodes";
@@ -84,6 +86,8 @@ export const machines = pgTable(
     latestSnapshot: jsonb("latest_snapshot").$type<StoredSnapshot>(),
     /** First utilization sample ever recorded (kept when old history is pruned). */
     metricsSince: timestamp("metrics_since", { withTimezone: true }),
+    /** Low-disk warnings already sent: drive name to the level (GB) it was warned at. */
+    diskWarned: jsonb("disk_warned").$type<Record<string, number>>().notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -206,6 +210,10 @@ export const agentSessions = pgTable(
     lastMessage: text("last_message"),
     /** When the agent wrote `lastMessage` (mid-turn included); null from older observers. */
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }),
+    /** GitHub organization of the repository it works in. */
+    org: text("org"),
+    /** Check-ins in a row that got nothing moving, set once AOC stops asking. */
+    stuckCheckIns: integer("stuck_check_ins"),
     lastStreamId: text("last_stream_id"),
     lastSeq: bigint("last_seq", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -219,6 +227,43 @@ export const agentSessions = pgTable(
     ),
     index("idx_agent_sessions_state").on(table.state),
     index("idx_agent_sessions_machine_id").on(table.machineId),
+  ],
+);
+
+/** Text put into an agent session's inbox: from another agent, or AOC's own nudges. */
+export const messages = pgTable(
+  "messages",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    kind: text("kind").$type<WallMessageKind>().notNull(),
+    fromSessionId: uuid("from_session_id").references(() => agentSessions.id, { onDelete: "set null" }),
+    /** Names as they were when it was sent: thread titles change. */
+    fromTitle: text("from_title"),
+    fromMachine: text("from_machine"),
+    toSessionId: uuid("to_session_id")
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    toMachineId: uuid("to_machine_id")
+      .notNull()
+      .references(() => machines.id, { onDelete: "cascade" }),
+    toTitle: text("to_title").notNull(),
+    /** What was asked, and the full text the agent receives. */
+    body: text("body").notNull(),
+    text: text("text").notNull(),
+    /** Check-ins only: how many in a row this one makes. */
+    streak: integer("streak"),
+    status: text("status").$type<MessageStatus>().notNull().default("queued"),
+    error: text("error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Last handed to the machine; it is handed over again if no result comes back. */
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("idx_messages_machine_status").on(table.toMachineId, table.status),
+    index("idx_messages_to_session").on(table.toSessionId, table.createdAt),
+    index("idx_messages_from_session").on(table.fromSessionId, table.createdAt),
+    index("idx_messages_created").on(table.createdAt),
   ],
 );
 

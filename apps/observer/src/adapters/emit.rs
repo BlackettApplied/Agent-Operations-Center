@@ -20,7 +20,8 @@ use sha2::{Digest, Sha256};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use super::cli::EmitArgs;
-use super::git_info::derive_git_info;
+use super::git_info::{derive_git_info, derive_org};
+use super::inbox_address::{self, InboxAddress};
 use super::store::{self, InboxRecord};
 
 /// Short busy timeout for synchronous hook execution (<20 ms cold target).
@@ -74,6 +75,9 @@ pub struct AllowlistedHookFields {
     /// Derived locally from `.git/HEAD` (no subprocess).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// Owner in the `origin` URL, derived locally from `.git/config` (`session.context`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
     /// Derived locally from provider env var or process ancestry (`cli`, `vscode`, `desktop`, `unknown`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_app: Option<String>,
@@ -150,7 +154,11 @@ pub fn run_emit(args: EmitArgs) {
     }
 
     let now_ms = now_epoch_ms();
-    let _ = emit_payload_str(&db_path, &provider, &args.event, &raw, now_ms);
+    let _ = emit_payload(&db_path, &provider, &args.event, &raw, now_ms, |event, session_id| {
+        if provider == "claude_code" {
+            inbox_address::note(&data_dir, event, session_id, InboxAddress::from_env());
+        }
+    });
 }
 
 /// Core emit logic accepting a raw stdin JSON string and explicit timestamp.
@@ -162,6 +170,18 @@ pub fn emit_payload_str(
     event_arg: &str,
     raw_json: &str,
     received_at_ms: i64,
+) -> bool {
+    emit_payload(db_path, provider, event_arg, raw_json, received_at_ms, |_, _| {})
+}
+
+/// `seen` gets the event and session id, ahead of the database (which may be busy).
+fn emit_payload(
+    db_path: &Path,
+    provider: &str,
+    event_arg: &str,
+    raw_json: &str,
+    received_at_ms: i64,
+    seen: impl FnOnce(&str, &str),
 ) -> bool {
     let cleaned = raw_json.trim().trim_start_matches('\u{feff}');
     let parsed: Value = match serde_json::from_str(cleaned) {
@@ -179,6 +199,9 @@ pub fn emit_payload_str(
 
     if is_app_internal_codex_thread(provider, obj) {
         return true;
+    }
+    if let Some(session_id) = get_str(obj, "session_id") {
+        seen(&hook_event(event_arg, obj), &session_id);
     }
     let record = build_inbox_record(provider, event_arg, obj, received_at_ms);
     if !enqueue(db_path, &record) {
@@ -257,6 +280,13 @@ fn stop_limit(obj: &Map<String, Value>) -> Option<crate::core::accounts::Limit> 
     Some(Limit::Refresh)
 }
 
+fn hook_event(event_arg: &str, obj: &Map<String, Value>) -> String {
+    match event_arg.trim() {
+        "" => get_str(obj, "hook_event_name").unwrap_or_else(|| "Unknown".to_string()),
+        event => event.to_string(),
+    }
+}
+
 /// Construct an allowlisted `InboxRecord` from a parsed raw hook JSON object.
 pub fn build_inbox_record(
     provider: &str,
@@ -266,13 +296,7 @@ pub fn build_inbox_record(
 ) -> InboxRecord {
     let canonical_provider = normalize_provider_name(provider);
     let hook_event_name = get_str(obj, "hook_event_name");
-    let event = if !event_arg.trim().is_empty() {
-        event_arg.trim().to_string()
-    } else {
-        hook_event_name
-            .clone()
-            .unwrap_or_else(|| "Unknown".to_string())
-    };
+    let event = hook_event(event_arg, obj);
 
     let cwd = get_str(obj, "cwd");
     let git_info = if cwd.is_some() {
@@ -280,6 +304,11 @@ pub fn build_inbox_record(
     } else {
         None
     };
+
+    // Looking through a folder of repositories is kept off the per-tool events.
+    let org = cwd
+        .as_deref()
+        .and_then(|cwd| derive_org(cwd, super::background::wants_agent_pid(&event)));
 
     let tool_name = get_str(obj, "tool_name");
     // Compute local-only correlation hash on PreToolUse, PermissionRequest, AND terminal
@@ -381,6 +410,7 @@ pub fn build_inbox_record(
         notification_type: get_str(obj, "notification_type"),
         project: git_info.as_ref().map(|g| g.project.clone()),
         branch: git_info.and_then(|g| g.branch),
+        org,
         host_app: Some(host_app),
         attended,
         provider_version,

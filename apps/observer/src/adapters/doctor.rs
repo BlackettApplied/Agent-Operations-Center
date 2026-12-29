@@ -141,6 +141,8 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
         }
     );
 
+    println!("messages          : {}", crate::core::messages::describe(&data_dir));
+
     // 6 & 7. Registration, outbox, drops, and per-provider last events (read-only SQLite)
     if !db_path.exists() {
         println!("database          : not initialized ({})", db_path.display());

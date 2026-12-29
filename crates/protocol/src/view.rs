@@ -53,6 +53,42 @@ pub struct WallSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub quota_alerts: Option<Vec<QuotaAlert>>,
+    /// Messages AOC put into agent sessions in the last day, newest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub messages: Option<Vec<WallMessage>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum WallMessageKind {
+    /// One agent wrote to another.
+    Agent,
+    /// AOC warned a lead about low disk space.
+    Disk,
+    /// AOC asked a quiet lead to look at its tasks.
+    CheckIn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct WallMessage {
+    pub id: String,
+    pub kind: WallMessageKind,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub at: Ts,
+    /// The sending thread's title; null when AOC wrote it.
+    pub from: Option<String>,
+    pub from_machine: Option<String>,
+    pub to: String,
+    pub to_machine: String,
+    pub to_session_id: String,
+    pub text: String,
+    pub status: crate::wire::MessageStatus,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +384,15 @@ pub struct SessionRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub agents: Option<Vec<SessionRow>>,
+    /// AOC's check-ins in a row that this working lead answered without getting anything moving.
+    /// Set once AOC has stopped asking and it is the owner's turn to look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stuck_check_ins: Option<u32>,
+    /// GitHub organization of the repository it works in, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub org: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -714,6 +759,7 @@ mod tests {
             coverage: vec![],
             machine_attention: vec![],
             quotas: vec![],
+            messages: None,
             quota_alerts: None,
             consultations,
             exchange,

@@ -15,10 +15,10 @@ const none: AlertIds = { quota: [], missing: [], needsYou: [] };
 const needs = (...needsYou: string[]): AlertIds => ({ ...none, needsYou });
 
 describe("collapsed sections", () => {
-  test("only Idle starts collapsed, and older stored choices still count", () => {
-    expect(TIERS.filter((t) => fresh.collapsed[t])).toEqual(["idle"]);
+  test("only Idle and Messages start collapsed, and older stored choices still count", () => {
+    expect(TIERS.filter((t) => fresh.collapsed[t])).toEqual(["idle", "messages"]);
     const old = parseCollapse('{"idle":false,"finished":true,"gone":true}', null);
-    expect(TIERS.filter((t) => old.collapsed[t])).toEqual(["finished"]);
+    expect(TIERS.filter((t) => old.collapsed[t])).toEqual(["finished", "messages"]);
     expect(Object.keys(old.collapsed)).not.toContain("gone");
   });
 

@@ -88,6 +88,8 @@ import { SSE_HEARTBEAT_INTERVAL_MS, wallBroadcaster } from "./wall/sse";
 import { requireServiceToken } from "./auth/service-token";
 import { registerExchangeAnswerRoute } from "./exchange/answer-route";
 import { projectObservations } from "./observations/projection";
+import { registerFleetRoutes } from "./messages/routes";
+import { exchangeMessages } from "./messages/store";
 
 const PROTOCOL_VERSION: ProtocolVersion = { major: 1, minor: 0 };
 
@@ -1077,6 +1079,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
   const status = collector ? undefined : cleanStatus(body.account_status);
   const snapshot: StoredSnapshot = { ...body, account_status: status };
   let plan: SnapshotResponse["account_plan"];
+  let messages: SnapshotResponse["messages"];
   const lines: string[] = [];
   const accepted = await db.transaction(async (tx) => {
     // Revoke takes this lock first. A signature checked before we waited
@@ -1145,6 +1148,13 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
     plan = accountPlan(reg.machineId, serverNow, reg.role, healthy, status);
     snapshot.account_warnings = warnings(status, serverNow);
     await applySnapshotInTx(tx, reg.machineId, reg.registrationId, snapshot, serverNow, reg.role);
+    if (!collector) {
+      try {
+        ({ messages } = await tx.transaction((sp) => exchangeMessages(sp, reg.machineId, body.message_results, serverNow)));
+      } catch (err) {
+        console.error("[messages] could not exchange messages:", err);
+      }
+    }
     return true;
   });
   if (!accepted) return c.json({ error: "PUBKEY_NOT_FOUND" }, 401);
@@ -1157,6 +1167,7 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
     role: reg.role,
     received_at: serverNow.toISOString(),
     quota_enabled: quotasOn,
+    messages,
   };
   return c.json(response);
 });
@@ -1178,6 +1189,7 @@ app.get("/api/v1/observations", requireServiceToken(), async (c) => {
   return c.json(projectObservations(snapshot, machine ?? null));
 });
 
+registerFleetRoutes(app, telemetryAuth, () => wallBroadcaster.notifyChange());
 registerExchangeAnswerRoute(app, adminAuth, () => wallBroadcaster.notifyChange());
 
 // ---------------------------------------------------------------------------

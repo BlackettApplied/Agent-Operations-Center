@@ -15,3 +15,10 @@ aoc signal --needs playtest|review|auth|input "<action and target>"
 - Signal only when the **human** must act. If another agent started you (for example as a reviewer or worker via `codex exec` or `claude -p`), put blockers in your final reply to that agent instead; it reads your results.
 - When unblocked or the issue is resolved, clear it with `aoc signal --clear` (interactive session signals also auto-clear on the next user prompt; headless signals remain visible on the machine until cleared).
 - Run it once. If it fails (for example inside a sandbox, or `aoc` is not found), do not retry, change the command, or ask for elevated permissions: AOC also picks the signal up from your tool hook. Just mention the signal in your reply.
+
+## Working with other agents (AOC)
+
+- `aoc threads` shows who is working in your workspace and on what. Add `--all` for everyone.
+- `aoc machines` shows each machine's load and free disk space.
+- `aoc message "<thread>" "..."` messages another thread. Replies come back to you as messages.
+- Coordinate directly with other agents whenever it helps. You don't need to ask me first.

@@ -46,6 +46,14 @@ pub fn export_ts_types(out_dir: impl AsRef<Path>) -> Result<(), ts_rs::ExportErr
     wire::EnrollmentPendingResponse::export_all_to(dir)?;
     wire::EnrollmentStatusResponse::export_all_to(dir)?;
 
+    // Fleet lookups and messages
+    wire::FleetQuery::export_all_to(dir)?;
+    wire::FleetMachinesResponse::export_all_to(dir)?;
+    wire::FleetThreadsResponse::export_all_to(dir)?;
+    wire::FleetMessageRequest::export_all_to(dir)?;
+    wire::FleetMessageResponse::export_all_to(dir)?;
+    wire::FleetError::export_all_to(dir)?;
+
     // Dashboard view-model & SSE
     view::WallSnapshot::export_all_to(dir)?;
     view::SseHeartbeat::export_all_to(dir)?;

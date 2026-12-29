@@ -14,7 +14,7 @@ use aoc_protocol::wire::{
     SnapshotHeartbeat, SnapshotOutbox, SnapshotSessionItem, SnapshotSessions, SubagentPayload,
     ExtraUsage, QuotaLimit, QuotaReading, TelemetrySnapshot, ToolCompletedPayload, ToolStartedPayload, TurnCompletedPayload, WireEvent,
     AccountAutomation, AccountPlan, AccountStatus, HeldAccount, ProviderPlan, ProviderStatus, RankedAccount,
-    SnapshotResponse, WIRE_VERSION,
+    DiskSpace, MessageResult, SessionMessage, SnapshotResponse, WIRE_VERSION,
 };
 use aoc_protocol::{Os, Provider, QuotaProvider};
 
@@ -62,6 +62,11 @@ fn main() {
                 leave_at: Some(98.5),
             }],
         }),
+        messages: Some(vec![SessionMessage {
+            id: "0b0f3f0e-6f0a-4d0e-9a53-0c2f7f0c9a11".into(),
+            session: SessionRef { provider: Provider::ClaudeCode, id: "claude-sess-foliage-01".into() },
+            text: "AOC: it's been 55 minutes since your last turn.".into(),
+        }]),
     };
     let json = serde_json::to_string_pretty(&response).unwrap() + "\n";
     assert_eq!(response, serde_json::from_str(&json).unwrap());
@@ -286,6 +291,7 @@ fn build_snapshot() -> TelemetrySnapshot {
             mem_used_mb: 18_432,
             mem_total_mb: 65_536,
             disk_free_mb: 412_000,
+            disks: Some(vec![DiskSpace { name: "C:".into(), free_mb: 412_000, total_mb: 953_000 }]),
             ..Default::default()
         }),
         coverage: vec![
@@ -417,6 +423,11 @@ fn build_snapshot() -> TelemetrySnapshot {
                 source: "live".to_string(),
             },
         ],
+        message_results: Some(vec![MessageResult {
+            id: "0b0f3f0e-6f0a-4d0e-9a53-0c2f7f0c9a11".into(),
+            delivered: false,
+            error: Some("that thread has closed".into()),
+        }]),
     }
 }
 
@@ -577,6 +588,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-water".to_string(),
@@ -618,6 +631,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-shader".to_string(),
@@ -664,6 +679,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-asset".to_string(),
@@ -711,6 +728,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-metal".to_string(),
@@ -752,6 +771,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-aoc".to_string(),
@@ -793,6 +814,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-game".to_string(),
@@ -826,6 +849,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
         SessionRow {
             session_id: "s-terrain".to_string(),
@@ -859,6 +884,8 @@ fn build_wall_attention() -> WallSnapshot {
             last_message: None,
             last_message_at: None,
             agents: None,
+            stuck_check_ins: None,
+            org: None,
         },
     ];
 
@@ -1048,6 +1075,7 @@ fn build_wall_attention() -> WallSnapshot {
         collectors: vec![],
         coverage,
         machine_attention: vec![],
+        messages: None,
         quota_alerts: Some(vec![QuotaAlert {
             provider: Provider::ClaudeCode,
             since: ago(60),

@@ -8,6 +8,7 @@ import type {
   Provider,
   QuotaAlert,
   SessionRow,
+  WallMessage,
 } from "@aoc/protocol";
 import { Fragment, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import {
@@ -36,6 +37,7 @@ import {
   FinishedIcon,
   IdleIcon,
   InferredIcon,
+  InputIcon,
   LastKnownIcon,
   MachineOffIcon,
   OkIcon,
@@ -927,6 +929,12 @@ export function SessionRowView({
         {!fin && session.activityLabel && (
           <span className="fact bg-work">{session.activityLabel}</span>
         )}
+        {!lk && session.state === "working" && session.stuckCheckIns !== undefined && (
+          <span className="fact stuck" title="Nothing has moved for hours, through several check-ins from AOC. Go and look.">
+            <WarnIcon />
+            {`no progress after ${session.stuckCheckIns} check-ins`}
+          </span>
+        )}
         {state}
       </div>
       <div className="tr">{!fin && <ActivityTrace activity={session.activity} />}</div>
@@ -950,6 +958,39 @@ export function SessionRowView({
       <div className="act">{saidAge}</div>
       <div className="cap">{cap}</div>
       <Agents key={session?.sessionId} lead={session} boardNow={boardNow} />
+    </article>
+  );
+}
+
+const MESSAGE_FROM: Record<WallMessage["kind"], string> = {
+  agent: "Agent",
+  disk: "AOC · low disk",
+  check_in: "AOC · check-in",
+};
+
+/** One message AOC put, or is putting, in an agent's inbox. */
+export function MessageRow({ message: m, boardNow }: { message: WallMessage; boardNow: number }) {
+  const from = m.kind === "agent" ? m.from ?? m.fromMachine ?? MESSAGE_FROM.agent : MESSAGE_FROM[m.kind];
+  return (
+    <article className={`row wk msg ${m.status}`}>
+      <span className="g">
+        {m.status === "failed" ? <WarnIcon /> : <InputIcon />}
+      </span>
+      <div className="main">
+        <span className="msg-from" title={m.fromMachine ? `${from} on ${m.fromMachine}` : from}>{from}</span>
+        <span className="msg-to" title={`${m.to} on ${m.toMachine}`}>{`→ ${m.to}`}</span>
+      </div>
+      <div className="where">
+        <span className="machine">{m.toMachine}</span>
+      </div>
+      <div className="age">
+        <span>{fmtAge((boardNow - m.at) / 1000)}</span>
+      </div>
+      <div className="ev">
+        <Said text={m.text} boardNow={boardNow} />
+      </div>
+      <div className="act">{m.error && <span className="msg-error" title={m.error}>{m.error}</span>}</div>
+      <div className="cap">{m.status === "queued" ? "on its way" : m.status}</div>
     </article>
   );
 }

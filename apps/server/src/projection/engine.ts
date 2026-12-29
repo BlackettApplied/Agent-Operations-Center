@@ -799,6 +799,8 @@ async function applySessionContext(
     if (lastMessage !== session.lastMessage) set.lastMessage = lastMessage;
     if (lastMessageAt && lastMessageAt.getTime() !== heldAt) set.lastMessageAt = lastMessageAt;
   }
+  const org = clip(ev.payload.org, 100);
+  if (org && org !== session.org) set.org = org;
   if (Object.keys(set).length === 0) return;
   await tx.update(agentSessions).set(set).where(eq(agentSessions.id, session.id));
 }
@@ -1600,6 +1602,10 @@ export async function applyEventInTx(
         seq: ev.seq,
         eventTime,
       });
+      // Moving again after three check-ins that changed nothing (messages/nudges.ts).
+      if (session.stuckCheckIns !== null) {
+        await tx.update(agentSessions).set({ stuckCheckIns: null }).where(eq(agentSessions.id, session.id));
+      }
       break;
     }
 

@@ -11,7 +11,14 @@
     "cpu_pct": 24.5,
     "mem_used_mb": 18432,
     "mem_total_mb": 65536,
-    "disk_free_mb": 412000
+    "disk_free_mb": 412000,
+    "disks": [
+      {
+        "name": "C:",
+        "free_mb": 412000,
+        "total_mb": 953000
+      }
+    ]
   },
   "coverage": [
     {
@@ -133,5 +140,12 @@
       }
     ],
     "paced": true
-  }
+  },
+  "message_results": [
+    {
+      "id": "0b0f3f0e-6f0a-4d0e-9a53-0c2f7f0c9a11",
+      "delivered": false,
+      "error": "that thread has closed"
+    }
+  ]
 }

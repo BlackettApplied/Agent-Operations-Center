@@ -29,6 +29,7 @@ use crate::core::accounts::Worker;
 use crate::core::config::split_server_url;
 use crate::core::enroll::{check_enrollment_status_once, jittered_backoff};
 use crate::core::identity::db_path;
+use crate::core::messages::Courier;
 use crate::core::metrics::MetricsCollector;
 #[cfg(feature = "adapter-test-double")]
 use crate::core::platform::detect_claude_hooks_installed;
@@ -92,7 +93,7 @@ pub async fn run_telemetry_loop(
                     ticks.tick().await;
                     match send_snapshot(
                         conn, http, data_dir, &origin, &base_path, audience, registration_id,
-                        signing_key, started_at, None, None,
+                        signing_key, started_at, None, None, None,
                     ).await {
                         SendOutcome::Delivered => failures = 0,
                         SendOutcome::TransientFailure(err) => {
@@ -160,6 +161,7 @@ pub async fn run_telemetry_loop(
     }
 
     let accounts = Arc::new(Worker::start(data_dir, installation_id));
+    let courier = Courier::start(data_dir);
 
     // Initial snapshot + immediate first drain so the machine appears online right away.
     match send_snapshot(
@@ -174,6 +176,7 @@ pub async fn run_telemetry_loop(
         started_at,
         Some(&mut metrics),
         Some(&accounts),
+        Some(&courier),
     )
     .await
     {
@@ -220,6 +223,7 @@ pub async fn run_telemetry_loop(
         every: Duration::from_secs(SNAPSHOT_INTERVAL_SECS),
         metrics,
         accounts: accounts.clone(),
+        courier,
     })?;
 
     loop {
@@ -354,6 +358,7 @@ struct HeartbeatArgs {
     every: Duration,
     metrics: MetricsCollector,
     accounts: Arc<Worker>,
+    courier: Courier,
 }
 
 impl Heartbeat {
@@ -405,6 +410,7 @@ async fn send_heartbeats(conn: &Connection, mut args: HeartbeatArgs) -> Result<(
             args.started_at,
             Some(&mut args.metrics),
             Some(&args.accounts),
+            Some(&args.courier),
         )
         .await
         {
@@ -635,6 +641,7 @@ async fn send_snapshot(
     started_at: Instant,
     metrics: Option<&mut MetricsCollector>,
     accounts: Option<&Worker>,
+    courier: Option<&Courier>,
 ) -> SendOutcome {
     let (epoch, account_status) = accounts.map(Worker::status).unwrap_or_default();
     let reply = |response: Option<&SnapshotResponse>| {
@@ -690,6 +697,7 @@ async fn send_snapshot(
         quotas,
         quotas_complete,
         account_status,
+        message_results: courier.and_then(|c| c.results(conn)),
     };
 
     let body = match serde_json::to_vec(&snapshot) {
@@ -721,7 +729,7 @@ async fn send_snapshot(
 
     if status.is_success() {
         let now = now_rfc3339_utc();
-        let response = serde_json::from_str::<SnapshotResponse>(&resp_text).ok();
+        let mut response = serde_json::from_str::<SnapshotResponse>(&resp_text).ok();
         if snapshot.metrics.is_none() {
             let enabled = crate::core::quota::collector::acknowledged(response.as_ref());
             crate::core::quota::collector::set_enabled(data_dir, enabled.then_some(registration_id));
@@ -729,6 +737,10 @@ async fn send_snapshot(
             crate::core::quota::set_enabled(data_dir, r.quota_enabled.unwrap_or(true));
         }
         reply(response.as_ref());
+        // Results are held until an answer that parses: only then has the server surely taken them.
+        if let (Some(courier), Some(sent), Some(r)) = (courier, &snapshot.message_results, &mut response) {
+            courier.answered(conn, sent, r.messages.take());
+        }
         let _ = meta_set(conn, META_LAST_SEND_AT, &now);
         let _ = meta_set(conn, META_LAST_SNAPSHOT_AT, &now);
         let (received_at, quota_enabled) = response
@@ -950,6 +962,7 @@ mod tests {
             every: Duration::from_millis(50),
             metrics: MetricsCollector::new(&dir.0),
             accounts: Arc::new(Worker::start(&dir.0, "test")),
+            courier: Courier::start(&dir.0),
         })
         .unwrap()
     }

@@ -37,17 +37,28 @@ pub const MIN_SCAN: u64 = LINE_MAX as u64 + 2 * CHUNK;
 /// Whether a "prompt" was written by an agent rather than typed by a person: Claude Code wakes
 /// a session with one when a background task finishes (`<task-notification>`), another session
 /// messages it (`<cross-session-message …>`), or a subagent writes to its lead (`<agent-message …>`).
+/// So does AOC, whose messages arrive as plain text.
 pub fn is_agent_wake(prompt: &str) -> bool {
     const AGENT_TAGS: [&str; 3] = ["<task-notification>", "<cross-session-message", "<agent-message"];
     let t = prompt.trim_start();
-    AGENT_TAGS.iter().any(|tag| t.starts_with(tag))
+    AGENT_TAGS.iter().any(|tag| t.starts_with(tag)) || is_aoc_text(t)
+}
+
+/// A message, check-in or low-disk note from AOC. The wording is in
+/// `apps/server/src/messages/text.ts`; change both together. A bare `AOC: ` isn't enough, because
+/// the owner may type that.
+fn is_aoc_text(prompt: &str) -> bool {
+    prompt.starts_with("AOC message from ")
+        || (prompt.starts_with("AOC: ")
+            && (prompt.contains("since your last turn. Check in on your tasks")
+                || prompt.contains("of free disk space")))
 }
 
 /// Latest user prompt as one capped line. Claude's wake-up prompts for finished background
-/// tasks (`<task-notification>…`) are not asks and return `None`.
+/// tasks (`<task-notification>…`) and AOC's own texts are not asks and return `None`.
 pub fn prompt_preview(prompt: &str) -> Option<String> {
     let t = prompt.trim_start();
-    if t.is_empty() || t.starts_with("<task-notification>") {
+    if t.is_empty() || t.starts_with("<task-notification>") || is_aoc_text(t) {
         return None;
     }
     one_line(t, PROMPT_MAX)
@@ -747,19 +758,31 @@ fn codex_state_db() -> Option<rusqlite::Connection> {
 mod tests {
     use super::*;
 
+    /// As written by `apps/server/src/messages/text.ts`.
+    const AOC_TEXTS: [&str; 4] = [
+        "AOC message from \"Fix the loader\" on desktop:\n\nIs the build green?\n\nReply with `aoc message \"Fix the loader\" \"...\"`",
+        "AOC message from desktop:\n\nIs the build green?",
+        "AOC: it's been 55 minutes since your last turn. Check in on your tasks and make sure they're still making progress.",
+        "AOC: desktop is down to 9 GB of free disk space on C:. Please clean up what you no longer need, such as old worktrees, scratch folders and review files.",
+    ];
+
     #[test]
     fn agent_wakes_are_told_from_typed_prompts() {
         for p in [
             "<task-notification>\n<task-id>b1</task-id></task-notification>",
             "<cross-session-message from=\"bridge:session_01\" from-name=\"Mumu\">hi</cross-session-message>",
             "  <agent-message from=\"ab0c\"> Interim heads-up</agent-message>",
-        ] {
+        ]
+        .iter()
+        .chain(&AOC_TEXTS)
+        {
             assert!(is_agent_wake(p), "{p}");
         }
         for p in [
             "signal me when done",
             "<pasted>some log</pasted> why does this fail?",
             "<ide_opened_file>The user opened a file</ide_opened_file> fix it",
+            "AOC: fix the disk chart",
             "",
         ] {
             assert!(!is_agent_wake(p), "{p}");
@@ -770,6 +793,10 @@ mod tests {
     fn previews_are_one_capped_line() {
         assert_eq!(prompt_preview("  pull the crash\n reports and file tickets "), Some("pull the crash reports and file tickets".into()));
         assert_eq!(prompt_preview("<task-notification><task-id>x</task-id></task-notification>"), None);
+        for p in AOC_TEXTS {
+            assert_eq!(prompt_preview(p), None, "{p}");
+        }
+        assert_eq!(prompt_preview("AOC: fix the disk chart"), Some("AOC: fix the disk chart".into()));
         let long = "word ".repeat(100);
         let p = prompt_preview(&long).unwrap();
         assert!(p.chars().count() <= PROMPT_MAX && p.ends_with('…'), "{p}");

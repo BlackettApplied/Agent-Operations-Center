@@ -39,6 +39,14 @@ enum Command {
     Emit(adapters::cli::EmitArgs),
     /// Raise or clear an explicit local attention signal
     Signal(adapters::cli::SignalArgs),
+    /// Show each machine's load, free disk space and working agents
+    Machines(core::fleet::MachinesArgs),
+    /// Show which agents are working on what
+    Threads(core::fleet::ThreadsArgs),
+    /// Message another agent's thread
+    Message(core::fleet::MessageArgs),
+    /// Turn messages from other agents on or off for this machine
+    Messages(core::messages::MessagesArgs),
 }
 
 fn main() -> ExitCode {
@@ -57,8 +65,8 @@ fn main() -> ExitCode {
         init_stderr_logging();
     }
 
-    // Keep account selectors out of debug logs.
-    if !matches!(cli.command, Command::Accounts(_)) {
+    // Keep account selectors and message text out of debug logs.
+    if !matches!(cli.command, Command::Accounts(_) | Command::Message(_)) {
         let proto = aoc_protocol::CURRENT_PROTOCOL_VERSION;
         tracing::debug!(
             major = proto.major,
@@ -83,6 +91,10 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Signal(args) => report("signal", adapters::cli::signal(args)),
+        Command::Machines(args) => report("machines", core::fleet::machines(args)),
+        Command::Threads(args) => report("threads", core::fleet::threads(args)),
+        Command::Message(args) => report("message", core::fleet::message(args)),
+        Command::Messages(args) => report("messages", core::messages::run_messages(args)),
     }
 }
 

@@ -7,6 +7,7 @@ import { isDevNoAuthEnabled, initOwnerBootstrap } from "./auth/owner";
 import { runStartupMigrations } from "./db/migrate";
 import { app, audience, dashboardDir, dashboardIndexPath, hostname, port } from "./app";
 import { startExchange } from "./exchange/service";
+import { startNudges } from "./messages/nudges";
 import { startMetrics } from "./metrics/store";
 import { startPriceRefresher } from "./usage/pricing";
 import { runConnectivityAndAgingSweep } from "./projection/engine";
@@ -27,6 +28,7 @@ ensurePushNotifier();
 startMetrics();
 startPlanning();
 startPriceRefresher();
+startNudges();
 const exchangeOn = startExchange(() => wallBroadcaster.notifyChange(), createConsultationPusher().offer);
 
 let sweeping = false;

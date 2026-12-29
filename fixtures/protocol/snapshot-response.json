@@ -22,5 +22,15 @@
         "leave_at": 98.5
       }
     ]
-  }
+  },
+  "messages": [
+    {
+      "id": "0b0f3f0e-6f0a-4d0e-9a53-0c2f7f0c9a11",
+      "session": {
+        "provider": "claude_code",
+        "id": "claude-sess-foliage-01"
+      },
+      "text": "AOC: it's been 55 minutes since your last turn."
+    }
+  ]
 }
