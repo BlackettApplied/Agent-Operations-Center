@@ -231,6 +231,7 @@ export const agentSessions = pgTable(
     ),
     index("idx_agent_sessions_state").on(table.state),
     index("idx_agent_sessions_machine_id").on(table.machineId),
+    index("idx_agent_sessions_no_org").on(table.project).where(sql`${table.org} is null`),
   ],
 );
 

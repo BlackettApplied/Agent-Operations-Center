@@ -760,6 +760,17 @@ async function resolveQuestions(
 const clip = (v: unknown, max: number): string | null =>
   typeof v === "string" && v.trim().length > 0 ? v.trim().slice(0, max) : null;
 
+/**
+ * Threads that never said which organization they belong to (closed ones, or idle since before
+ * observers reported it) take it from a thread in a folder of the same name. Rows another machine's
+ * events hold are left for next time.
+ */
+export async function shareOrg(tx: DbTx, project: string, org: string): Promise<void> {
+  await tx.update(agentSessions).set({ org }).where(inArray(agentSessions.id,
+    tx.select({ id: agentSessions.id }).from(agentSessions)
+      .where(and(eq(agentSessions.project, project), isNull(agentSessions.org))).for("update", { skipLocked: true })));
+}
+
 /** M2 `session.context`: title, latest prompt, last reply. `null` keeps the stored value. */
 async function applySessionContext(
   tx: DbTx,
@@ -801,6 +812,7 @@ async function applySessionContext(
   }
   const org = clip(ev.payload.org, 100);
   if (org && org !== session.org) set.org = org;
+  if (org) await shareOrg(tx, session.project, org);
   if (Object.keys(set).length === 0) return;
   await tx.update(agentSessions).set(set).where(eq(agentSessions.id, session.id));
 }

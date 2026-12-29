@@ -8,6 +8,7 @@ import { findThread, leadOf, listThreads, replyName } from "../src/messages/flee
 import { diskLevel, gotMoving, nextCheckIn, quietSince } from "../src/messages/nudges";
 import { disksOf, exchangeMessages, expireMessages, queueMessage } from "../src/messages/store";
 import { excerpt, findWork, setTask, wordsOf } from "../src/messages/find";
+import { shareOrg } from "../src/projection/engine";
 import { workspaceOf } from "../src/workspaces";
 import { agentText, checkInText, diskText } from "../src/messages/text";
 import { emptyWall, fakeWall, loadApp } from "./helpers";
@@ -229,6 +230,11 @@ test.skipIf(!url)("agents share one spelling of a project, and find closed threa
         session: { provider: "claude_code", id: "old" }, excerpt: "Fix the SHADER cache at 100%",
       });
       expect((await findWork(tx, ["shader"], wallOf(), new Set(), old.id)).found).toEqual([]);
+      // A thread that never reported its organization takes its folder's; one that did keeps its own.
+      const quiet = await session("quiet", { org: null }), notes = await session("quiet-notes", { project: "notes", org: null });
+      await shareOrg(tx, "game", "other-inc");
+      const orgs = new Map((await tx.select().from(schema.agentSessions)).map((s) => [s.id, s.org]));
+      expect([orgs.get(quiet.id), orgs.get(notes.id), orgs.get(old.id)]).toEqual(["other-inc", null, "acme-inc"]);
       // Labels count, and a wildcard is only a character.
       expect((await find("weather swell")).length).toBe(3);
       expect((await find("Weather: swell")).length).toBe(3);

@@ -1,0 +1,1 @@
+CREATE INDEX "idx_agent_sessions_no_org" ON "agent_sessions" USING btree ("project") WHERE "agent_sessions"."org" is null;
