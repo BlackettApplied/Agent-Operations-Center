@@ -38,6 +38,8 @@ const REFRESH: Duration = Duration::from_secs(60);
 /// Between usage requests for one Claude login. Once a minute gets refused after about nine
 /// requests, and each refusal costs `BACKOFF`. Just under two passes, so every second pass asks.
 const CLAUDE_REFRESH: Duration = Duration::from_secs(110);
+/// How long a Claude plan name stands. An upgrade keeps the sign-in, so only asking again shows it.
+const PLAN_REFRESH_MS: i64 = 15 * 60_000;
 /// After the endpoint says to slow down.
 const BACKOFF: Duration = Duration::from_secs(10 * 60);
 const PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
@@ -711,7 +713,7 @@ fn claude_usage(body: &Value, at_ms: i64, source: &'static str) -> Option<Figure
 
 #[derive(Default)]
 struct ClaudeLive {
-    /// Whose login the current token is (asked once per token).
+    /// Whose login the current token is (asked for each token, and again for its plan).
     profile: Option<([u8; 32], Identity)>,
     /// The last figure the endpoint gave, and whose it was.
     last: Option<(String, Figure)>,
@@ -740,6 +742,18 @@ enum AskOutcome {
     NoUsableToken,
     /// Unexpired, unrefused token exists, but profile resolution could not complete (429 / network).
     TemporarilyUnresolved,
+}
+
+/// Whose account a profile answer describes, and its plan as of now.
+fn claude_identity(body: &Value) -> Option<Identity> {
+    Some(Identity {
+        id: str_at(body, "/account/uuid")?.to_string(),
+        email: str_at(body, "/account/email").map(str::to_string),
+        plan: str_at(body, "/organization/plan_display_name")
+            .map(str::to_string)
+            .or_else(|| str_at(body, "/organization/rate_limit_tier").map(tier_plan)),
+        plan_at: Some(now_ms()),
+    })
 }
 
 impl ClaudeLive {
@@ -889,35 +903,30 @@ impl ClaudeLive {
         }
 
         let mut new_profile = None;
+        let plan_stands = |who: &Identity| who.plan_at.is_some_and(|at| now_ms() - at < PLAN_REFRESH_MS);
         let who = match known {
-            Some(who) => who,
-            None => {
+            Some(who) if plan_stands(&who) => who,
+            known => {
                 gate.ensure_enabled()?;
-                let body = match fetch(self, PROFILE_URL, token, fingerprint)? {
-                    Answer::Body(body) => body,
-                    Answer::Refused => {
-                        gate.ensure_enabled()?;
-                        return Ok(AskOutcome::NoUsableToken);
-                    }
-                    Answer::Nothing => {
-                        gate.ensure_enabled()?;
-                        return Ok(AskOutcome::TemporarilyUnresolved);
-                    }
-                };
+                let answer = fetch(self, PROFILE_URL, token, fingerprint)?;
                 gate.ensure_enabled()?;
-                let Some(id) = str_at(&body, "/account/uuid") else {
-                    return Ok(AskOutcome::TemporarilyUnresolved);
+                let asked = match answer {
+                    Answer::Body(body) => claude_identity(&body),
+                    Answer::Refused => return Ok(AskOutcome::NoUsableToken),
+                    Answer::Nothing => None,
                 };
-                let who = Identity {
-                    id: id.to_string(),
-                    email: str_at(&body, "/account/email").map(str::to_string),
-                    plan: str_at(&body, "/organization/plan_display_name")
-                        .map(str::to_string)
-                        .or_else(|| str_at(&body, "/organization/rate_limit_tier").map(tier_plan)),
-                    plan_at: Some(now_ms()),
-                };
-                new_profile = Some((fingerprint, who.clone()));
-                who
+                match (asked, known) {
+                    (Some(who), _) => {
+                        new_profile = Some((fingerprint, who.clone()));
+                        who
+                    }
+                    // Still the same sign-in, so only its plan name may be old.
+                    (None, Some(who)) if self.quiet_until.is_some_and(|t| Instant::now() < t) => {
+                        return Ok(AskOutcome::Resolved(who, None));
+                    }
+                    (None, Some(who)) => who,
+                    (None, None) => return Ok(AskOutcome::TemporarilyUnresolved),
+                }
             }
         };
 
@@ -2217,6 +2226,47 @@ mod tests {
         assert_eq!(pass(&mut live, "a", 50), (1, Some(50.0)));
         sign_in("two");
         assert_eq!(pass(&mut live, "b", 60), (1, Some(60.0)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_upgraded_plan_shows_without_a_new_sign_in() {
+        let dir = std::env::temp_dir().join(format!("aoc-quota-plan-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join(".claude.json");
+        let auth = serde_json::json!({"claudeAiOauth":{"accessToken":"one","expiresAt":now_ms() + 3_600_000}});
+        std::fs::write(dir.join(".credentials.json"), auth.to_string()).unwrap();
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let cache = Mutex::new(None);
+        let mut live = ClaudeLive::default();
+        // The plan the profile names (none: it doesn't answer), and whether the profile was asked.
+        let pass = |live: &mut ClaudeLive, plan: Option<&str>| {
+            let mut asked = false;
+            gate.ask_now.store(true, Ordering::Relaxed);
+            let reading = live
+                .read_with(&config_path, &dir, &cache, &gate, |_, url, _, _| {
+                    if url != PROFILE_URL {
+                        return Ok(Answer::Body(serde_json::json!({"seven_day":{"utilization":10}})));
+                    }
+                    asked = true;
+                    Ok(plan.map_or(Answer::Nothing, |p| {
+                        Answer::Body(serde_json::json!({"account":{"uuid":"a"},"organization":{"plan_display_name":p}}))
+                    }))
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(reading.used_pct, Some(10.0));
+            (asked, reading.plan)
+        };
+        let age = |live: &mut ClaudeLive| live.profile.as_mut().unwrap().1.plan_at = Some(now_ms() - PLAN_REFRESH_MS);
+        assert_eq!(pass(&mut live, Some("Small")), (true, Some("Small".into())));
+        assert_eq!(pass(&mut live, Some("Big")), (false, Some("Small".into())));
+        age(&mut live);
+        // No answer: the old name and the fresh figure still go out, and it asks again next time.
+        assert_eq!(pass(&mut live, None), (true, Some("Small".into())));
+        assert_eq!(pass(&mut live, Some("Big")), (true, Some("Big".into())));
+        assert_eq!(pass(&mut live, Some("Other")), (false, Some("Big".into())));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
