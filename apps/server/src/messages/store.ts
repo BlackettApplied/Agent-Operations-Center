@@ -125,3 +125,9 @@ export function disksOf(snapshot: StoredSnapshot | null | undefined) {
   if (disks.length > 0) return disks;
   return size(metrics?.disk_free_mb) ? [{ name: "disk", free_mb: metrics.disk_free_mb, total_mb: 0 }] : [];
 }
+
+/** Memory still free, in MB, or null when the machine hasn't said. */
+export function freeMemoryOf(snapshot: StoredSnapshot | null | undefined): number | null {
+  const { mem_used_mb: used, mem_total_mb: total } = snapshot?.metrics ?? {};
+  return typeof used === "number" && typeof total === "number" && total > 0 && used >= 0 ? Math.max(0, total - used) : null;
+}

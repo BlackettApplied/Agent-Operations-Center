@@ -16,7 +16,7 @@ import type { StoredSnapshot } from "../src/quota/accounts";
 import { quotaEnabled } from "../src/quota/config";
 import { currentPlan, plans, startPlanning } from "../src/quota/planning";
 import { rankAccounts } from "../src/quota/ranking";
-import { cleanReadings, pruneQuotas, recordQuotas, wallQuotas } from "../src/quota/store";
+import { cleanReadings, pruneQuotas, recordQuotas, shortLimit, wallQuotas } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
 import { loadApp, OWNER_COOKIE } from "./helpers";
 
@@ -411,4 +411,11 @@ test("collectors lock shared accounts in a fixed order and future-clamped figure
     ]);
     expect(health).toEqual([null, null, null, null]);
   }
+});
+
+test("the wall gets a plan's short limit, never a model's share of it", () => {
+  const w = (kind: string, used_pct: number, resets_at: string | null = null) => ({ kind, used_pct, resets_at });
+  expect(shortLimit([w("week", 70), w("5h:opus", 99), w("5h", 51.6, "2027-01-01T00:00:00Z")]))
+    .toEqual({ kind: "5h", usedPct: 52, resetsAt: Date.UTC(2027, 0, 1) });
+  expect([shortLimit([w("week", 70), w("session", 4)]), shortLimit(null)]).toEqual([undefined, undefined]);
 });

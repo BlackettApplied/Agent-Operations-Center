@@ -19,6 +19,10 @@ export function diskText(machine: string, freeMb: number, drive: string | null, 
   return `AOC: ${machine} is down to ${Math.floor(freeMb / 1024)} GB of free disk space${on}. Please clean up what you no longer need, such as old worktrees, scratch folders and review files.${too}`;
 }
 
+/** A caution, not an alarm: using nearly all the memory is fine, a script that never stops growing is not. */
+export const memoryText = (machine: string, freeMb: number) =>
+  `AOC: ${machine} is down to ${Math.round(freeMb)} MB of free memory. That's fine if you expect it, for example during a big build. If not, check whether one of your scripts keeps using more and more.`;
+
 export const checkInText = (minutes: number) =>
   `AOC: it's been ${minutes} minutes since your last turn. Check in on your tasks and make sure they're still making progress.`;
 

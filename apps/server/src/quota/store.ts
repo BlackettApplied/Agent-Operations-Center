@@ -29,6 +29,7 @@ import {
   type QuotaLimit,
   type QuotaProvider,
   type QuotaReading,
+  type ShortQuota,
 } from "@aoc/protocol";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
@@ -341,7 +342,7 @@ export async function wallQuotas(executor: Pick<DbTx, "execute"> = db): Promise<
   const list = await rows(
     executor,
     sql`
-      SELECT q.provider, q.account, q.pool, q.label, q.plan, q.used_pct, q.resets_at, q.observed_at, q.source,
+      SELECT q.provider, q.account, q.pool, q.label, q.plan, q.used_pct, q.resets_at, q.observed_at, q.source, q.limits,
         best.collector_id, best.collector_since, best.collected_at, best.login_expires_at, best.signed_out,
         COALESCE(
           (SELECT array_agg(m.machine_id::text ORDER BY m.machine_id)
@@ -383,7 +384,14 @@ export async function wallQuotas(executor: Pick<DbTx, "execute"> = db): Promise<
     collectedAt: r.collected_at ? new Date(r.collected_at as string).getTime() : null,
     loginExpiresAt: r.login_expires_at ? new Date(r.login_expires_at as string).getTime() : null,
     signedOut: r.signed_out === true,
+    short: shortLimit(r.limits as QuotaLimit[] | null),
   }));
+}
+
+/** A plan's 5-hour limit, or whatever short one it has instead. */
+export function shortLimit(limits: readonly QuotaLimit[] | null): ShortQuota | undefined {
+  const w = limits?.find((l) => /^\d+[hm]$/.test(l.kind));
+  return w && { kind: w.kind, usedPct: Math.round(w.used_pct), resetsAt: w.resets_at ? Date.parse(w.resets_at) : null };
 }
 
 /** Weekly share used over time, per account and pool (the highest reading in each bucket). */

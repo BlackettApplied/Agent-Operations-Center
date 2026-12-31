@@ -68,6 +68,8 @@ pub enum WallMessageKind {
     Agent,
     /// AOC warned a lead about low disk space.
     Disk,
+    /// AOC told a lead that the machine has almost no free memory.
+    Memory,
     /// AOC asked a quiet lead to look at its tasks.
     CheckIn,
 }
@@ -231,6 +233,21 @@ pub struct AccountQuota {
     pub login_expires_at: Option<Ts>,
     #[serde(default)]
     pub signed_out: bool,
+    /// The plan's short limit, which fills and resets within the week. Absent on plans without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub short: Option<ShortQuota>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct ShortQuota {
+    /// How long it runs, e.g. `5h`.
+    pub kind: String,
+    pub used_pct: u8,
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub resets_at: Option<Ts>,
 }
 
 /// Payload for SSE `heartbeat` events (emitted every ~2 s).

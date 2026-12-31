@@ -29,6 +29,16 @@ describe("leaving", () => {
     expect(moves([account("a", 0.03, 40), big], fleet("a", 5, 30, 8, 5, 2))).toEqual([]);
   });
 
+  test("a filling 5-hour limit moves machines too, even with most of the week left", () => {
+    const filling = (left: number, resets: number) => account("a", 5, 3000, {
+      windows: [{ left: 3000, resetsAt: now + 5 * DAY }, { left, resetsAt: now + resets }],
+    });
+    expect(moves([filling(45, 3 * HOUR), big], fleet("a", 5, 30, 8, 5, 2))).toEqual([]);
+    expect(moves([filling(40, 3 * HOUR), big], fleet("a", 5, 30, 8, 5, 2))).toEqual(["m2 b early"]);
+    // It resets before it runs out: stay.
+    expect(moves([filling(40, 0.7 * HOUR), big], fleet("a", 5, 30, 8, 5, 2))).toEqual([]);
+  });
+
   test("the next one waits for the last to land and for new readings", () => {
     const low = [account("a", 5, 10), big];
     const rest = fleet("a", 5, 0, 8, 5, 2);

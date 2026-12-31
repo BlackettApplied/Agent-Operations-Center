@@ -3,7 +3,7 @@ import type { AccountQuota, Machine, SessionRow } from "@aoc/protocol";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AccountsSection, type MachineWork, MachineStrip } from "../src/components/MachinePanel";
 import { QuotaAlertRow } from "../src/components/WallRows";
-import { barTitle, QuotaContext, quotaTitle } from "../src/components/Quota";
+import { AccountStrip, barTitle, QuotaContext, quotaTitle, shortLeft } from "../src/components/Quota";
 import { createFixtureBundle } from "../src/fixtures/wallFixtures";
 
 const now = 1_800_000_000_000;
@@ -114,6 +114,19 @@ describe("machine quota bars and warnings", () => {
     expect(html).toContain(quotaTitle(unread, now));
     expect(quotaTitle(unread, now)).toContain("no weekly quota reading yet");
     expect(html).not.toContain("C <b>");
+  });
+
+  test("a plan's 5-hour limit shows next to its week while it is in use", () => {
+    const busy = (usedPct: number, resetsAt: number | null = now + 3_600_000) => ({ ...codex, observedAt: now - 60_000, short: { kind: "5h", usedPct, resetsAt } });
+    const card = (q: AccountQuota) => renderToStaticMarkup(<AccountStrip quotas={[q]} boardNow={now} />);
+    expect(card(busy(52))).toContain('<span class="ms-stat ok"><b>5h 48%</b></span>');
+    expect(card(busy(92))).toContain('<span class="ms-stat high"><b>5h 8%</b></span>');
+    expect(quotaTitle(busy(52), now)).toMatch(/ · 5h 48% left, resets [^·]+ · as of /);
+    // Not in use, already reset, read too long ago, or a plan without one.
+    for (const q of [busy(0, null), busy(80, now - 1), { ...busy(80), observedAt: now - 7 * 3_600_000 }, codex]) {
+      expect(shortLeft(q, now)).toBeNull();
+      expect(card(q)).not.toContain("5h");
+    }
   });
 
   test("an offline machine retains last metrics, heartbeat age and account", () => {

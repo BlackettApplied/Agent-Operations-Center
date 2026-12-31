@@ -925,6 +925,7 @@ function baseQuotas(now: number): AccountQuota[] {
       label: "spare@example.com",
       plan: "Max",
       usedPct: 12,
+      short: { kind: "5h", usedPct: 81, resetsAt: now + 80 * 60_000 },
       resetsAt: now + 5 * 86_400_000,
       observedAt: ago(3 * 60),
       source: "cache",

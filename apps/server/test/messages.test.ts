@@ -5,12 +5,12 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "../src/db/schema";
 import { findThread, leadOf, listThreads, replyName } from "../src/messages/fleet";
-import { diskLevel, gotMoving, nextCheckIn, quietSince } from "../src/messages/nudges";
-import { disksOf, exchangeMessages, expireMessages, queueMessage } from "../src/messages/store";
+import { diskLevel, gotMoving, memoryCheck, nextCheckIn, quietSince, type MemorySeen } from "../src/messages/nudges";
+import { disksOf, exchangeMessages, expireMessages, freeMemoryOf, queueMessage } from "../src/messages/store";
 import { excerpt, findWork, setTask, wordsOf } from "../src/messages/find";
 import { shareOrg } from "../src/projection/engine";
 import { workspaceOf } from "../src/workspaces";
-import { agentText, checkInText, diskText } from "../src/messages/text";
+import { agentText, checkInText, diskText, memoryText } from "../src/messages/text";
 import { emptyWall, fakeWall, loadApp } from "./helpers";
 
 const GB = 1024, MIN = 60_000;
@@ -84,6 +84,8 @@ test("messages use the wording the owner approved", () => {
   expect(diskText("box", 13.9 * GB, null, ["Mountain build"])).toBe(
     'AOC: box is down to 13 GB of free disk space. Please clean up what you no longer need, such as old worktrees, scratch folders and review files. "Mountain build" is working on this machine too.');
   expect(diskText("box", 9 * GB, "C:", ["a", "b", "c"])).toEndWith('"a", "b" and "c" are working on this machine too.');
+  expect(memoryText("box", 611.6)).toBe(
+    "AOC: box is down to 612 MB of free memory. That's fine if you expect it, for example during a big build. If not, check whether one of your scripts keeps using more and more.");
   expect(checkInText(55)).toBe("AOC: it's been 55 minutes since your last turn. Check in on your tasks and make sure they're still making progress.");
   expect(agentText({ title: "Build", machine: "box", reply: "Build" }, "box", "hi")).toBe(
     'AOC message from "Build" on box:\n\nhi\n\nReply with `aoc message "Build" "..."`');
@@ -97,6 +99,26 @@ test("a drive is warned about at 25 GB and at 10, and again only after space cam
     return send;
   });
   expect(sent).toEqual([24, 9, 9, 24]);
+});
+
+test("almost full memory is noted once, and again only after space came back and two hours passed", () => {
+  let seen: MemorySeen | undefined;
+  // One check a minute. A single dip says nothing.
+  const at = (minute: number, freeMb: number) => {
+    const r = memoryCheck(freeMb, seen, minute * MIN);
+    seen = r.due ? { ...r.seen, told: true, at: minute * MIN } : r.seen;
+    return r.due;
+  };
+  expect([[0, 500], [1, 3000], [2, 900], [3, 200], [4, 100]].map(([m, f]) => at(m!, f!))).toEqual([false, false, false, true, false]);
+  // Never really free again, so nothing new to say however long it lasts.
+  expect([[5, 2000], [200, 500], [201, 500]].map(([m, f]) => at(m!, f!))).toEqual([false, false, false]);
+  expect([[202, 9000], [203, 500], [204, 500]].map(([m, f]) => at(m!, f!))).toEqual([false, false, true]);
+  // Free in between, but the last note is too recent. If it lasts, say it once the time is up.
+  expect([[205, 9000], [206, 500], [207, 500], [324, 500]].map(([m, f]) => at(m!, f!))).toEqual([false, false, false, true]);
+
+  const free = (metrics: object | null) => freeMemoryOf(metrics && { metrics } as never);
+  expect([free({ mem_used_mb: 900, mem_total_mb: 1000 }), free({ mem_used_mb: 1001, mem_total_mb: 1000 }), free({ mem_total_mb: 0, mem_used_mb: 0 }), free({}), free(null)])
+    .toEqual([100, 0, null, null, null]);
 });
 
 test("a quiet lead is asked three times, then handed to the owner", () => {

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use aoc_protocol::view::{
-    AccountQuota, AttentionItem, AttentionKind, AttentionStatus, AttentionTier, Confidence, CoverageGap,
+    AccountQuota, ShortQuota, AttentionItem, AttentionKind, AttentionStatus, AttentionTier, Confidence, CoverageGap,
     Evidence, EvidenceAtStyle, Fact, Freshness, Header, Machine, MachineConnectivity,
     MachineAccount, QuotaAlert, RecentSwitch, SessionCoverage, SessionRow, SessionState, Ts, WallSnapshot,
 };
@@ -1108,6 +1108,7 @@ fn build_wall_attention() -> WallSnapshot {
                 collected_at: None,
                 login_expires_at: None,
                 signed_out: false,
+                short: Some(ShortQuota { kind: "5h".into(), used_pct: 52, resets_at: None }),
                 provider: QuotaProvider::ClaudeCode,
                 account: "3f9a1c0d2b7e4a51".to_string(),
                 pool: None,
@@ -1125,6 +1126,7 @@ fn build_wall_attention() -> WallSnapshot {
                 collected_at: None,
                 login_expires_at: None,
                 signed_out: false,
+                short: None,
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("gemini".to_string()),
@@ -1142,6 +1144,7 @@ fn build_wall_attention() -> WallSnapshot {
                 collected_at: None,
                 login_expires_at: None,
                 signed_out: false,
+                short: None,
                 provider: QuotaProvider::Antigravity,
                 account: "a7c2e94b10d35f68".to_string(),
                 pool: Some("3p".to_string()),

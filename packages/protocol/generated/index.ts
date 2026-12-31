@@ -94,6 +94,7 @@ export type { SessionRef } from "./SessionRef";
 export type { SessionRow } from "./SessionRow";
 export type { SessionStartedPayload } from "./SessionStartedPayload";
 export type { SessionState } from "./SessionState";
+export type { ShortQuota } from "./ShortQuota";
 export type { SignalClearScope } from "./SignalClearScope";
 export type { SignalClearedPayload } from "./SignalClearedPayload";
 export type { SignalKind } from "./SignalKind";

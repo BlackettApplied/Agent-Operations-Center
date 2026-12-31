@@ -828,7 +828,12 @@
       "collectorSince": null,
       "collectedAt": null,
       "loginExpiresAt": null,
-      "signedOut": false
+      "signedOut": false,
+      "short": {
+        "kind": "5h",
+        "usedPct": 52,
+        "resetsAt": null
+      }
     },
     {
       "provider": "antigravity",

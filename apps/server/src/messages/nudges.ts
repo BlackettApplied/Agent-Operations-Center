@@ -1,6 +1,7 @@
 /**
- * The two messages AOC writes by itself, checked once a minute: a low-disk warning to the leads
- * working on that machine, and a check-in to a working lead that has gone quiet.
+ * The messages AOC writes by itself, checked once a minute: a low-disk warning and a note about
+ * almost no free memory to the leads working on that machine, and a check-in to a working lead that
+ * has gone quiet.
  */
 import type { SessionRow, WallSnapshot } from "@aoc/protocol";
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
@@ -9,8 +10,8 @@ import { agentSessions, machines, messages, telemetryEvents } from "../db/schema
 import { buildWallSnapshot } from "../wall/builder";
 import { wallBroadcaster } from "../wall/sse";
 import { reachable, titleOf } from "./fleet";
-import { disksOf, expireMessages, messagingMachines, queueMessage } from "./store";
-import { checkInText, diskText } from "./text";
+import { disksOf, expireMessages, freeMemoryOf, messagingMachines, queueMessage } from "./store";
+import { checkInText, diskText, memoryText } from "./text";
 
 const TICK_MS = 60_000;
 const MINUTE = 60_000;
@@ -33,6 +34,22 @@ export function diskLevel(freeMb: number, warned: number | undefined): { level: 
   if (free < LOW_GB) return { level: LOW_GB, send: warned === undefined };
   if (warned !== undefined && free < LOW_CLEARED_GB) return { level: LOW_GB, send: false };
   return { level: undefined, send: false };
+}
+
+/** A runaway script takes the last memory within minutes, so two checks in a row are enough. */
+const LOW_MEMORY_MB = 1 * GB;
+const LOW_MEMORY_CHECKS = 2;
+/** Say it again only after this much was free, and not more often than this: big builds come and go. */
+const MEMORY_CLEARED_MB = 4 * GB;
+const MEMORY_AGAIN_MS = 120 * MINUTE;
+
+export interface MemorySeen { low: number; told: boolean; at: number; }
+
+/** Counts the checks with almost no free memory. `due`: tell the leads there now. */
+export function memoryCheck(freeMb: number, seen: MemorySeen | undefined, now: number): { seen: MemorySeen; due: boolean } {
+  const { low, told, at } = seen ?? { low: 0, told: false, at: -Infinity };
+  if (freeMb >= LOW_MEMORY_MB) return { seen: { low: 0, told: told && freeMb < MEMORY_CLEARED_MB, at }, due: false };
+  return { seen: { low: low + 1, told, at }, due: low + 1 >= LOW_MEMORY_CHECKS && !told && now - at >= MEMORY_AGAIN_MS };
 }
 
 /** When this working lead last did anything. Between turns only its own words count, not its agents' activity. */
@@ -146,12 +163,37 @@ async function diskWarnings(wall: WallSnapshot, on: ReadonlySet<string>, now: Da
   return changed;
 }
 
+/** Kept here only: after a restart, the worst that can happen is one more note. */
+const memorySeen = new Map<string, MemorySeen>();
+
+async function memoryNotes(wall: WallSnapshot, on: ReadonlySet<string>, now: Date): Promise<boolean> {
+  const rows = await db.select({ id: machines.id, name: machines.alias, snapshot: machines.latestSnapshot })
+    .from(machines).where(inArray(machines.id, [...on]));
+  let changed = false;
+  for (const m of rows) {
+    const free = freeMemoryOf(m.snapshot);
+    if (free === null) continue;
+    const { seen, due } = memoryCheck(free, memorySeen.get(m.id), now.getTime());
+    memorySeen.set(m.id, seen);
+    const here = due ? atWork(wall, on).filter((s) => s.machineId === m.id) : [];
+    // Nobody working there to tell: leave it for the lead that starts next.
+    if (here.length === 0) continue;
+    const text = memoryText(m.name, free);
+    for (const s of here) await queueMessage(db, { kind: "memory", to: s, body: text, text });
+    memorySeen.set(m.id, { ...seen, told: true, at: now.getTime() });
+    changed = true;
+  }
+  return changed;
+}
+
 export async function nudge(now = new Date()): Promise<void> {
   if (await expireMessages(db, now) > 0) wallBroadcaster.notifyChange();
   const on = await messagingMachines();
   if (on.size === 0) return;
   const wall = await buildWallSnapshot();
-  const results = await Promise.allSettled([diskWarnings(wall, on, now), checkIns(wall, on, now)]);
+  const results = await Promise.allSettled([
+    diskWarnings(wall, on, now), memoryNotes(wall, on, now), checkIns(wall, on, now),
+  ]);
   for (const r of results) {
     if (r.status === "rejected") console.error("[messages] nudge failed:", r.reason);
   }

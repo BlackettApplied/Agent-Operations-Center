@@ -970,6 +970,7 @@ export function SessionRowView({
 const MESSAGE_FROM: Record<WallMessage["kind"], string> = {
   agent: "Agent",
   disk: "AOC · low disk",
+  memory: "AOC · low memory",
   check_in: "AOC · check-in",
 };
 

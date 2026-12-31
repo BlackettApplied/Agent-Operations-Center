@@ -52,6 +52,14 @@ function left(q: AccountQuota, now: number): Left {
   return { pct: Math.max(0, 100 - q.usedPct), stale: now - q.observedAt > STALE_MS, reset: false };
 }
 
+/** What is left of the plan's short limit, e.g. "5h 48% left". Nothing until it is in use, or once it has reset. */
+export function shortLeft(q: AccountQuota, now: number): { pct: number; text: string; resets: string | null } | null {
+  const s = q.short;
+  if (!s || s.usedPct === 0 || (s.resetsAt !== null && s.resetsAt <= now) || left(q, now).stale) return null;
+  const pct = Math.max(0, 100 - s.usedPct);
+  return { pct, text: `${s.kind} ${pct}% left`, resets: fmtResets(s.resetsAt, now) };
+}
+
 function level(pct: number | null): "none" | "ok" | "warn" | "low" {
   if (pct === null) return "none";
   return pct <= 10 ? "low" : pct <= 25 ? "warn" : "ok";
@@ -79,6 +87,8 @@ export function quotaTitle(q: AccountQuota | undefined, now: number): string {
   const parts = [`${who}: ${Math.round(l.pct)}% of the weekly quota left (${q.usedPct}% used)`];
   const r = fmtResets(q.resetsAt, now);
   if (r) parts.push(r);
+  const s = shortLeft(q, now);
+  if (s) parts.push([s.text, s.resets].filter(Boolean).join(", "));
   parts.push(`as of ${fmtAge(Math.max(0, (now - q.observedAt) / 1000))} ago (${q.source})`);
   return parts.join(" · ");
 }
@@ -242,6 +252,7 @@ export function AccountStrip({
           const idle = pools.every((p) => p.machineIds.length === 0);
           const l = left(q, boardNow);
           const resets = fmtResets(q.resetsAt, boardNow);
+          const short = shortLeft(q, boardNow);
           return (
             <button
               type="button"
@@ -291,7 +302,15 @@ export function AccountStrip({
                       {resets && l.pct !== null && (
                         <>
                           <span className="sepdot">·</span>
-                          <span>{resets}</span>
+                          <span>{short ? resets.replace("resets ", "") : resets}</span>
+                        </>
+                      )}
+                      {short && (
+                        <>
+                          <span className="sepdot">·</span>
+                          <span className={`ms-stat ${STAT_CLASS[level(short.pct)]}`}>
+                            <b>{short.text.replace(" left", "")}</b>
+                          </span>
                         </>
                       )}
                     </>

@@ -71,7 +71,7 @@ Do not add these features through a generic remote command channel disguised as 
 
 - **Text only.** A machine is handed a session id and a text, and writes that text to that session's own local inbox. It runs nothing and opens no listener; messages ride on the reply to the heartbeat the observer already sends.
 - **Off by default, per machine.** The owner runs `aoc messages on` at each machine. A machine that hasn't is never handed one.
-- **From the owner's own agents, or one of two fixed notes.** A sender signs with an approved machine's key. AOC itself only warns about low disk space and checks in on quiet threads.
+- **From the owner's own agents, or one of three fixed notes.** A sender signs with an approved machine's key. AOC itself only warns about low disk space, points out almost full memory and checks in on quiet threads.
 - **Not the owner's voice.** Claude Code treats a message as coming from another session, so it can't approve a tool or answer a prompt.
 - **In plain sight.** The wall lists the last day's messages with their outcomes, newest first, up to 50.
 - **The inbox's address stays on its machine.** The server never sees a session's socket path or token.

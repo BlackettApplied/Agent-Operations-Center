@@ -84,9 +84,10 @@ A workspace is the GitHub organization a thread's folder belongs to. Click a fol
 
 Claude reads a message as a note from another agent, never as you, so it can't approve anything. Only Claude Code threads can receive one. *Messages*, at the bottom of the wall, lists the last day's, newest first, up to 50.
 
-AOC writes two messages itself, and only to threads that are working:
+AOC writes three messages itself, and only to threads that are working:
 
 - **Low disk:** at 25 GB free, and again at 10 GB.
+- **Low memory:** when less than 1 GB has been free for about a minute, in case a script is running away. It's only a note: nothing on the wall changes, and your phone stays quiet.
 - **Check-in:** after 55 minutes without a word. If three in a row change nothing, the wall marks the thread and your phone gets an alert.
 
 ## Switch accounts

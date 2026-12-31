@@ -44,14 +44,15 @@ pub fn is_agent_wake(prompt: &str) -> bool {
     AGENT_TAGS.iter().any(|tag| t.starts_with(tag)) || is_aoc_text(t)
 }
 
-/// A message, check-in or low-disk note from AOC. The wording is in
+/// A message, check-in, or low-disk or low-memory note from AOC. The wording is in
 /// `apps/server/src/messages/text.ts`; change both together. A bare `AOC: ` isn't enough, because
 /// the owner may type that.
 fn is_aoc_text(prompt: &str) -> bool {
     prompt.starts_with("AOC message from ")
         || (prompt.starts_with("AOC: ")
             && (prompt.contains("since your last turn. Check in on your tasks")
-                || prompt.contains("of free disk space")))
+                || prompt.contains("of free disk space")
+                || prompt.contains("of free memory")))
 }
 
 /// Latest user prompt as one capped line. Claude's wake-up prompts for finished background
@@ -759,11 +760,12 @@ mod tests {
     use super::*;
 
     /// As written by `apps/server/src/messages/text.ts`.
-    const AOC_TEXTS: [&str; 4] = [
+    const AOC_TEXTS: [&str; 5] = [
         "AOC message from \"Fix the loader\" on desktop:\n\nIs the build green?\n\nReply with `aoc message \"Fix the loader\" \"...\"`",
         "AOC message from desktop:\n\nIs the build green?",
         "AOC: it's been 55 minutes since your last turn. Check in on your tasks and make sure they're still making progress.",
         "AOC: desktop is down to 9 GB of free disk space on C:. Please clean up what you no longer need, such as old worktrees, scratch folders and review files.",
+        "AOC: desktop is down to 612 MB of free memory. That's fine if you expect it, for example during a big build. If not, check whether one of your scripts keeps using more and more.",
     ];
 
     #[test]
