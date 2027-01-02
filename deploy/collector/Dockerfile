@@ -14,7 +14,17 @@ RUN npm install --ignore-scripts --no-audit --no-fund \
  && cp "$(find node_modules/@anthropic-ai/claude-code-linux-* -type f -name claude)" /cli/claude \
  && cp "$(find node_modules/@openai/codex-linux-* -type f -name codex)" /cli/codex \
  && chmod 755 /cli/claude /cli/codex
-ADD --checksum=sha256:096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc --chmod=755 https://x.ai/cli/unified/agent-host-2.0.31-linux-x86_64 /cli/grok
+# No ADD --checksum: it needs BuildKit, which Unraid's Docker doesn't have.
+RUN node --input-type=module -e ' \
+      import { createHash } from "node:crypto"; import { writeFileSync } from "node:fs"; \
+      const [url, want] = process.argv.slice(1); \
+      const res = await fetch(url); if (!res.ok) throw new Error(`HTTP ${res.status}`); \
+      const file = Buffer.from(await res.arrayBuffer()); \
+      const got = createHash("sha256").update(file).digest("hex"); \
+      if (got !== want) throw new Error(`checksum ${got}`); \
+      writeFileSync("/cli/grok", file, { mode: 0o755 });' \
+      https://x.ai/cli/unified/agent-host-2.0.31-linux-x86_64 \
+      096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap ca-certificates \
