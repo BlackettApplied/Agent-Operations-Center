@@ -1,12 +1,12 @@
+import type { AccountQuota } from "@aoc/protocol";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AccountsSection, MachineStrip } from "../src/components/MachinePanel";
-import { AccountStrip, QuotaContext, quotaTitle, type WallQuota } from "../src/components/Quota";
+import { AccountStrip, QuotaContext } from "../src/components/Quota";
 import { SessionRowView } from "../src/components/WallRows";
 import { AccountValue, accountBandId } from "../src/components/metrics/AccountValue";
 import { createAccountsUsageFixture, createQuotaHistoryFixture } from "../src/fixtures/metricsFixtures";
 import { createFixtureBundle } from "../src/fixtures/wallFixtures";
-import { quotaProviderLabel } from "../src/lib/format";
 
 const now = 1_800_000_000_000;
 const wall = createFixtureBundle("attention", now).snapshot;
@@ -19,12 +19,12 @@ test("the live thread names Grok and explains message availability", () => {
   const row = renderToStaticMarkup(
     <SessionRowView session={thread} machine={machine} gap={undefined} boardNow={now} />
   );
-  expect(row).toContain('data-provider="grok"');
+  expect(row).toContain(">Grok<");
   expect(row).toContain("Grok threads cannot receive AOC messages yet");
   expect(row).not.toContain("Codex");
 });
 
-function strip(quotas: WallQuota[], active = false) {
+function strip(quotas: AccountQuota[], active = false) {
   const probe = { ...machine.coverage.find(c => c.provider === "grok")!, hooksInstalled: false, lastEventAt: null };
   return renderToStaticMarkup(
     <QuotaContext.Provider value={{ quotas, now }}>
@@ -58,18 +58,12 @@ test("the machine names the Grok account without offering switching", () => {
   expect(html).not.toContain("aoc accounts");
 });
 
-test("a monthly reading has its own meter, reset and collector warning without weekly pace", () => {
-  const month = { kind: "month", usedPct: 28, resetsAt: now + 14 * 86_400_000 };
-  const q = { ...grok, usedPct: null, resetsAt: null, month };
+test("an unread Grok account keeps the sign-in warning without a weekly figure", () => {
+  const q = { ...grok, usedPct: null, resetsAt: null };
   const card = renderToStaticMarkup(<AccountStrip quotas={[q]} collectors={wall.collectors} boardNow={now} />);
-  expect(card).toContain("Grok · Monthly");
-  expect(card).toContain("72% of the monthly quota left");
-  expect(card).toContain("resets");
+  expect(card).toContain("no weekly quota reading yet");
   expect(card).toContain("Sign in again");
-  expect(card).not.toContain("week");
-  expect(strip([q])).toContain("Grok monthly 72%");
-  expect(quotaTitle({ ...q, month: { ...month, resetsAt: now } }, now)).toContain("monthly quota reset");
-  expect(quotaProviderLabel("grok", "month")).toBe("Grok · Monthly");
+  expect(strip([q])).toContain("Grok no reading");
 });
 
 test("quota history and per-account value share the Grok account, including unpriced tokens", () => {

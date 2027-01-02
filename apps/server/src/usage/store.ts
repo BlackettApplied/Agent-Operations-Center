@@ -18,7 +18,7 @@ import type {
 } from "@aoc/protocol";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
-import { isProvider, SESSION_PROVIDERS } from "../providers";
+import { SESSION_PROVIDERS, VALID_PROVIDERS } from "../providers";
 import { quotaEnabled } from "../quota/config";
 import { loadModelPrices, lookupModelPrice, priceBucketUsd, type PriceTable } from "./pricing";
 
@@ -93,8 +93,8 @@ export function validateUsageTokensPayload(payload: unknown): UsagePayloadValida
       return { ok: false, reason: `usage.tokens bucket[${i}] must be an object` };
     }
     const b = item as Record<string, unknown>;
-    const provider = b.provider;
-    if (!isProvider(provider)) {
+    const provider = b.provider as Provider;
+    if (!VALID_PROVIDERS.has(provider)) {
       return { ok: false, reason: `usage.tokens bucket[${i}] has invalid provider` };
     }
 
@@ -300,7 +300,6 @@ export interface QuotaAccountRow {
   label: string | null;
   plan: string | null;
   resetsAtMs: number | null;
-  monthly?: boolean;
 }
 
 export interface QuotaMinuteRow {
@@ -495,13 +494,13 @@ export function aggregateAccountsUsage(input: {
   // Ignore Antigravity and pooled quota rows (`pool != ''`).
   const quotaByKey = new Map<string, QuotaAccountRow>();
   for (const q of input.quotas) {
-    if (!isProvider(q.provider) || q.pool !== "" || q.account === "") continue;
+    if (!VALID_PROVIDERS.has(q.provider as Provider) || q.pool !== "" || q.account === "") continue;
     quotaByKey.set(`${q.provider}\0${q.account}`, q);
   }
 
   const quotaMinsByKey = new Map<string, QuotaMinuteRow[]>();
   for (const m of input.quotaMinutes) {
-    if (!isProvider(m.provider) || m.pool !== "" || m.account === "") continue;
+    if (!VALID_PROVIDERS.has(m.provider as Provider) || m.pool !== "" || m.account === "") continue;
     const key = `${m.provider}\0${m.account}`;
     let list = quotaMinsByKey.get(key);
     if (!list) {
@@ -514,7 +513,7 @@ export function aggregateAccountsUsage(input: {
   const tokensByKey = new Map<string, TokenUsageRow[]>();
   const unattributedRows: TokenUsageRow[] = [];
   for (const t of input.tokenRows) {
-    if (!isProvider(t.provider)) continue;
+    if (!VALID_PROVIDERS.has(t.provider as Provider)) continue;
     if (t.account === "") {
       unattributedRows.push(t);
       continue;
@@ -533,7 +532,7 @@ export function aggregateAccountsUsage(input: {
   if (!input.countedBeforeMonth) {
     let firstBucket: number | null = null;
     for (const t of input.tokenRows) {
-      if (!isProvider(t.provider)) continue;
+      if (!VALID_PROVIDERS.has(t.provider as Provider)) continue;
       if (firstBucket === null || t.bucketAtMs < firstBucket) firstBucket = t.bucketAtMs;
     }
     if (firstBucket !== null && firstBucket > monthStart) monthStart = firstBucket;
@@ -558,7 +557,7 @@ export function aggregateAccountsUsage(input: {
       windows: buildWindowSummaries(
         windows,
         tokensByKey.get(key) ?? [],
-        quota?.monthly ? [] : quotaMinsByKey.get(key) ?? [],
+        quotaMinsByKey.get(key) ?? [],
         prices,
       ),
       last30Days: month(tokensByKey.get(key) ?? []),
@@ -620,8 +619,7 @@ export async function getAccountsUsage(
       loadModelPrices(),
       quotasOn
         ? queryRows(sql`
-            SELECT provider, account, pool, label, plan, resets_at,
-              used_pct IS NULL AND limits @> '[{"kind":"month"}]' AS monthly
+            SELECT provider, account, pool, label, plan, resets_at
             FROM account_quotas
             WHERE provider IN ${SESSION_PROVIDERS} AND pool = ''
           `)
@@ -662,7 +660,6 @@ export async function getAccountsUsage(
     label: (r.label as string | null) ?? null,
     plan: (r.plan as string | null) ?? null,
     resetsAtMs: r.resets_at ? new Date(r.resets_at as string).getTime() : null,
-    monthly: r.monthly === true,
   }));
 
   const quotaMinutes: QuotaMinuteRow[] = rawQuotaMins.map((r) => ({

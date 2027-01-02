@@ -913,10 +913,10 @@ interface UsageAccountSpec {
 }
 
 /**
- * The same three accounts as the quota history, in the three states the section has to carry:
+ * The unpooled accounts from quota history, including Grok with some unpriced tokens.
  * Codex with six weeks behind it and a plan upgrade four weeks ago (the step in $ per 1%), a
  * Claude account with a month of history and one week without a quota figure, and a spare
- * Claude account that has only just started. This week's figures are the fleet's real ones.
+ * Claude account that has only just started.
  */
 const USAGE_ACCOUNTS: UsageAccountSpec[] = [
   {
@@ -1012,7 +1012,7 @@ export function createAccountsUsageFixture(weeks = 8, now = Date.now()): Account
   const monthWeeks = Math.max(weeks, 6);
   const accounts = USAGE_ACCOUNTS.map((a) => {
       const hour = Math.floor(now / 3_600_000) * 3_600_000;
-      const resetsAt = a.provider === "grok" ? now + 4 * DAY_MS : hour - (((hour + a.phase) % WEEK_MS) + WEEK_MS) % WEEK_MS + WEEK_MS;
+      const resetsAt = a.provider === "grok" ? now + WEEK_MS - a.phase : hour - (((hour + a.phase) % WEEK_MS) + WEEK_MS) % WEEK_MS + WEEK_MS;
       return {
         provider: a.provider,
         account: a.account,

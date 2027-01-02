@@ -145,7 +145,10 @@ export function registerFleetRoutes(app: Hono<any>, auth: MiddlewareHandler<any>
         return refuse(c, 429, "SLOW_DOWN", `This thread has sent ${PER_HOUR} messages in the last hour; wait before sending more`);
       }
     }
-    const sender = from && { title: titleOf(from), machine: machineName(from.machineId), reply: replyName(wall, from) };
+    const sender = from && {
+      title: titleOf(from), machine: machineName(from.machineId),
+      reply: reachable(from, on) ? replyName(wall, from) : null,
+    };
     const id = await queueMessage(db, {
       kind: "agent", to, body: text, text: agentText(sender, machineName(here), text),
       from: { session: from, machine: machineName(here) },

@@ -89,7 +89,6 @@ export type Assessment = NonNullable<ReturnType<typeof assess>>;
 export function rankAccounts(
   provider: Provider, now: number, samples: readonly Sample[], leaveAt: LeaveAt = () => LEAVE_PCT,
 ): Assessment[] {
-  if (!isSwitchProvider(provider)) return [];
   const groups = new Map<string, Sample[]>();
   for (const s of samples) {
     if (s.provider !== provider) continue;

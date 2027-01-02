@@ -9,7 +9,7 @@ import { queueMessage } from "../src/messages/store";
 import { backgroundSummary } from "../src/projection/engine";
 import { quotaOutAlerts } from "../src/push/notifier";
 import { usageHistory } from "../src/quota/planning";
-import { cleanReadings, quotaHistory, wallQuotas } from "../src/quota/store";
+import { quotaHistory } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
 import { fakeWall, loadApp, realWallBuilder, signTelemetryPost } from "./helpers";
 
@@ -22,23 +22,9 @@ test("a Grok worker is named in its lead's activity", () => {
   }, true)?.text).toBe("waiting on 1 Grok agent");
 });
 
-test("quota provider validation rejects non-string keys", () => {
-  expect(cleanReadings([{ provider: ["grok"], account: "aaaa" }], new Date())).toEqual([]);
-});
-
-test("a monthly limit never populates the weekly figure, even when repeated at the top level", () => {
-  const now = new Date();
-  const month = { kind: "month", used_pct: 42, resets_at: new Date(now.getTime() + 864000000).toISOString() };
-  for (const used_pct of [null, 42]) {
-    const [reading] = cleanReadings([{ provider: "grok", account: "aaaa", observed_at: now.toISOString(),
-      used_pct, resets_at: month.resets_at, limits: [month] }], now);
-    expect(reading).toMatchObject({ used_pct: null, resets_at: null, limits: [month] });
-  }
-});
-
 test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics without enabling switching or delivery", async () => {
   const client = postgres(url!, { max: 1 });
-  const original = { transaction: db.transaction, select: db.select, execute: db.execute };
+  const original = { transaction: db.transaction, select: db.select, insert: db.insert, execute: db.execute };
   const before = fakeWall.snapshot;
   try {
     await drizzle(client, { schema }).transaction(async tx => {
@@ -51,6 +37,7 @@ test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics wit
       // Keep the routes and wall builder on this transaction's temporary tables.
       db.transaction = tx.transaction.bind(tx);
       db.select = tx.select.bind(tx);
+      db.insert = tx.insert.bind(tx);
       db.execute = tx.execute.bind(tx);
       const { audience } = await import("../src/app");
       const register = async (role: "machine" | "collector") => {
@@ -137,19 +124,18 @@ test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics wit
       expect(legacy).toMatchObject({ messages: [] });
       expect(JSON.stringify(legacy)).not.toContain("grok");
 
-      const resets = Date.now() + 15 * 86400000;
-      const monthly = { ...quota, used_pct: null, resets_at: null, observed_at: new Date().toISOString(),
-        limits: [{ kind: "month", used_pct: 100, resets_at: new Date(resets).toISOString() }] };
-      await post(heartbeat, { ...snapshot, quotas: [monthly] });
-      await post(heartbeat, { ...snapshot, quotas: [quota] }); // replay of the previous plan
-      const [card] = await wallQuotas(tx);
-      expect(card).toMatchObject({ usedPct: null, resetsAt: null, month: { kind: "month", usedPct: 100, resetsAt: resets } });
-      expect(quotaOutAlerts([card], Date.now(), new Map()).alerts[0].body).toContain("Grok monthly quota used up");
-      const history = await quotaHistory("24h");
-      expect(history.accounts.find(a => a.pool === "month")).toMatchObject({ provider, label: "Primary", points: [{ usedPct: 100 }] });
-      expect((await getAccountsUsage(1)).accounts[0]).toMatchObject({
-        windowAlignedTo: "utc_week", resetsAt: null, windows: [{ peakUsedPct: null, usdPerPct: null }],
-      });
+      // Grok and Codex can write to Claude, but a reply command would fail.
+      await tx.insert(schema.agentSessions).values([
+        { machineId, provider: "claude_code", providerSessionId: "build", project: "game", title: "Build" },
+        { machineId, provider: "codex", providerSessionId: "map", project: "game", title: "Map" },
+      ]);
+      fakeWall.snapshot = await realWallBuilder();
+      for (const [from, name] of [[session, "Terrain"], [{ provider: "codex", id: "map" }, "Map"]] as const) {
+        await post("fleet/messages", { from, to: "Build", text: "hello" });
+        expect(await post(heartbeat, { ...snapshot, message_results: [] })).toMatchObject({
+          messages: [{ session: { provider: "claude_code", id: "build" }, text: `AOC message from "${name}" on machine:\n\nhello` }],
+        });
+      }
     });
   } finally {
     Object.assign(db, original);

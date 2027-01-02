@@ -26,8 +26,8 @@ export const memoryText = (machine: string, freeMb: number) =>
 export const checkInText = (minutes: number) =>
   `AOC: it's been ${minutes} minutes since your last turn. Check in on your tasks and make sure they're still making progress.`;
 
-export function agentText(from: { title: string; machine: string; reply: string } | null, machine: string, body: string): string {
-  return from
-    ? `AOC message from "${from.title}" on ${from.machine}:\n\n${body}\n\nReply with \`aoc message "${from.reply}" "..."\``
-    : `AOC message from ${machine}:\n\n${body}`;
+export function agentText(from: { title: string; machine: string; reply: string | null } | null, machine: string, body: string): string {
+  const sender = from ? `"${from.title}" on ${from.machine}` : machine;
+  const reply = from?.reply ? `\n\nReply with \`aoc message "${from.reply}" "..."\`` : "";
+  return `AOC message from ${sender}:\n\n${body}${reply}`;
 }

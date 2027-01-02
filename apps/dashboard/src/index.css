@@ -7258,7 +7258,3 @@ button.acct-card:disabled {
     display: inline;
   }
 }
-
-:is(span, b)[data-provider="grok"] {
-  color: #c5a5ff;
-}

@@ -29,7 +29,6 @@ export function quotaPoolRank(pool: string | null): number {
 /** "Claude Code", or "Antigravity · Gemini" for one of an account's pools. */
 export function quotaProviderLabel(provider: QuotaProvider, pool: string | null): string {
   const name = PROVIDER_LABEL[provider] ?? provider;
-  if (provider === "grok" && pool === "month") return `${name} · Monthly`;
   return pool == null ? name : `${name} · ${quotaPoolLabel(pool)}`;
 }
 
@@ -183,7 +182,7 @@ export function fmtRustdeskId(id: string): string {
 export function ProviderName({ provider }: { provider: Provider }) {
   const label = PROVIDER_LABEL[provider] ?? provider;
   if (provider !== "grok") return label;
-  return <span data-provider={provider} title="Grok threads cannot receive AOC messages yet">{label}</span>;
+  return <span title="Grok threads cannot receive AOC messages yet">{label}</span>;
 }
 
 /**

@@ -1215,18 +1215,6 @@ describe("accounts usage windows, ratios, and route validation", () => {
     expect(parseWeeksParam("4.5")).toBeNull();
   });
 
-  test("a week without a reset retains its reading, a monthly plan ignores prior weekly figures", () => {
-    const nowMs = Date.parse("2026-12-09T12:00:00Z");
-    const account = { provider: "grok", account: "aaaa", pool: "" };
-    const usage = (monthly: boolean) => aggregateAccountsUsage({
-      weeks: 1, nowMs, prices: new Map(), pricesFetchedAtMs: null, tokenRows: [],
-      quotas: [{ ...account, label: null, plan: null, resetsAtMs: null, monthly }],
-      quotaMinutes: [{ ...account, bucketAtMs: nowMs - 60000, usedPctMax: 23 }],
-    }).accounts[0].windows[0];
-    expect(usage(false).peakUsedPct).toBe(23);
-    expect(usage(true).peakUsedPct).toBeNull();
-  });
-
   test("buildWeeklyWindows aligns to quota resets_at and falls back to UTC Monday weeks", () => {
     const nowMs = Date.parse("2026-12-06T12:00:00.000Z"); // Sunday
     const resetsAtMs = Date.parse("2026-12-10T03:00:00.000Z"); // Thursday 03:00 UTC

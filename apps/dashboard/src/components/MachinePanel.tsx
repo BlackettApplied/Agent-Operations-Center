@@ -60,7 +60,7 @@ function accountName(quotas: AccountQuota[], provider: QuotaProvider, key: strin
 }
 
 function loginWarning(a: MachineAccount | undefined, quotas: AccountQuota[]) {
-  if (a?.automation !== "on" || a.provider === "grok") return;
+  if (a?.automation !== "on") return;
   const keys = new Set([...a.missing, ...a.expiring]);
   if (!keys.size) return;
   const lines = [...keys].map(key => {
@@ -115,12 +115,11 @@ const switchReasons = { fleet: "week resets sooner", limit: "account ran low", m
 export function AccountsSection({ machine, now }: { machine: Machine; now: number }) {
   const { quotas } = useContext(QuotaContext);
   const grok = useQuotaFor("grok", machine.machineId);
-  const accounts = machine.accounts?.filter(a => a.provider !== "grok");
-  if (!accounts?.length && !grok) return null;
+  if (!machine.accounts?.length && !grok) return null;
   return (
     <section className="mp-section">
       <h4 className="mp-sec-title">Accounts</h4>
-      {accounts?.map(a => {
+      {machine.accounts?.map(a => {
         const paused = a.automation === "paused_by_hand";
         const warning = loginWarning(a, quotas);
         const name = (key: string) => accountName(quotas, a.provider, key);
@@ -145,7 +144,7 @@ export function AccountsSection({ machine, now }: { machine: Machine; now: numbe
       })}
       {grok && (
         <div className="mp-account">
-          <b data-provider={grok.provider}>{PROVIDER_LABEL[grok.provider]}</b>
+          <b>{PROVIDER_LABEL[grok.provider]}</b>
           {` · on ${grok.label ?? grok.account.slice(0, 6)}${grok.plan ? ` · ${grok.plan}` : ""}`}
         </div>
       )}
@@ -659,7 +658,7 @@ export function MachinePanel({
                   return (
                     <div key={cov.provider} className="mp-cov-row">
                       <div className="mp-cov-prov">
-                        <b data-provider={cov.provider}>{PROVIDER_LABEL[cov.provider] ?? cov.provider}</b>
+                        <b>{PROVIDER_LABEL[cov.provider] ?? cov.provider}</b>
                         <span
                           className={`mp-cov-badge ${cov.hooksInstalled ? "installed" : "missing"}`}
                         >

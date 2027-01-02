@@ -254,7 +254,7 @@ function SessionBadges({
   );
 }
 
-/** The row's state icon, with the quota bars of the machine's accounts beside it. */
+/** The row's state icon, with the weekly quota bars of the machine's accounts beside it. */
 function RowHead({
   icon,
   machineId,

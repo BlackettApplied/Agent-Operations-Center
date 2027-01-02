@@ -8,8 +8,7 @@
  * cannot read them. The server only needs outbound internet; the phone does not need to reach
  * the server to receive an alert.
  */
-import type { WallQuota } from "../quota/store";
-import type { ConsultationItem, QuotaAlert, WallSnapshot } from "@aoc/protocol";
+import type { AccountQuota, ConsultationItem, QuotaAlert, WallSnapshot } from "@aoc/protocol";
 import { eq, sql as dsql } from "drizzle-orm";
 import { generateVapidKeys, sendNotification } from "./webpush";
 import { db } from "../db";
@@ -262,37 +261,35 @@ function fmtResetsIn(ms: number): string {
  * (even when the next reading already belongs to a new, nearly used week), or it leaves the wall.
  */
 export function quotaOutAlerts(
-  quotas: readonly WallQuota[],
+  quotas: readonly AccountQuota[],
   now: number,
   out: ReadonlyMap<string, number | null> | null,
 ): { alerts: Alert[]; out: Map<string, number | null> } {
   const alerts: Alert[] = [];
   const next = new Map<string, number | null>();
   for (const q of quotas) {
-    const month = q.usedPct === null && q.month;
-    const { usedPct, resetsAt } = month || q;
-    const poolKey = `${q.provider}:${q.account}:${month ? "month" : q.pool ?? ""}`;
+    const poolKey = `${q.provider}:${q.account}:${q.pool ?? ""}`;
     const latchedReset = out?.get(poolKey) ?? null;
     const latched = out !== null && out.has(poolKey) && !(latchedReset !== null && latchedReset <= now);
-    const over = resetsAt !== null && resetsAt <= now;
-    const isOut = usedPct !== null && usedPct >= 100 && q.observedAt !== null && !over;
+    const weekOver = q.resetsAt !== null && q.resetsAt <= now;
+    const isOut = q.usedPct !== null && q.usedPct >= 100 && q.observedAt !== null && !weekOver;
     if (isOut) {
       const newlyOut = out !== null && !latched && !next.has(poolKey);
-      next.set(poolKey, resetsAt);
+      next.set(poolKey, q.resetsAt);
       if (newlyOut) {
         const providerLabel = PROVIDER_LABEL[q.provider] ?? q.provider;
         const baseName = q.label ?? `${providerLabel} account`;
         const poolLabel = q.pool ? (QUOTA_POOL_LABEL[q.pool] ?? q.pool) : null;
         const name = poolLabel ? `${baseName} (${poolLabel})` : baseName;
-        const resets = resetsAt !== null ? ` · resets in ${fmtResetsIn(resetsAt - now)}` : "";
+        const resets = q.resetsAt !== null ? ` · resets in ${fmtResetsIn(q.resetsAt - now)}` : "";
         alerts.push({
           key: `q:${poolKey}:${now}`,
           category: "quota",
           title: `Quota out · ${name}`,
-          body: clip(`${providerLabel} ${month ? "monthly" : "weekly"} quota used up${resets}`),
+          body: clip(`${providerLabel} weekly quota used up${resets}`),
         });
       }
-    } else if (latched && !over && !(usedPct !== null && usedPct <= QUOTA_REARM_PCT)) {
+    } else if (latched && !weekOver && !(q.usedPct !== null && q.usedPct <= QUOTA_REARM_PCT)) {
       next.set(poolKey, latchedReset);
     }
   }

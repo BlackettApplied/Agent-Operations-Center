@@ -1,7 +1,7 @@
 import type { Provider, QuotaProvider } from "@aoc/protocol";
 
 export const SESSION_PROVIDERS: readonly Provider[] = ["claude_code", "codex", "grok"];
-export const isProvider = (value: unknown): value is Provider => SESSION_PROVIDERS.some(p => p === value);
+export const VALID_PROVIDERS = new Set<string>(SESSION_PROVIDERS);
 
 export const PROVIDER_LABEL: Record<QuotaProvider, string> = {
   claude_code: "Claude Code",

@@ -1,25 +1,19 @@
-import type { AccountQuota, Collector, QuotaProvider, ShortQuota } from "@aoc/protocol";
+import type { AccountQuota, Collector, Provider, QuotaProvider } from "@aoc/protocol";
 import { createContext, useContext } from "react";
 import { fmtAge, PROVIDER_LABEL, quotaPoolLabel, quotaPoolRank, quotaProviderLabel } from "../lib/format";
-
-export type WallQuota = AccountQuota & { month?: ShortQuota };
-
-function monthly(q: WallQuota) {
-  return q.provider === "grok" && q.usedPct === null ? q.month : undefined;
-}
 
 /** A reading older than this is shown dimmed: the account may have been used since. */
 const STALE_MS = 6 * 3600_000;
 
 /** Quotas on the wall, for rows to find their own account's. */
-export const QuotaContext = createContext<{ quotas: WallQuota[]; now: number }>({ quotas: [], now: 0 });
+export const QuotaContext = createContext<{ quotas: AccountQuota[]; now: number }>({ quotas: [], now: 0 });
 
 /** Choose the signed-in pool with the least quota left. Keep a reset or unread
  *  account for its label when no pool has a figure. */
-export function useQuotaFor(provider: QuotaProvider, machineId: string | undefined): WallQuota | undefined {
+export function useQuotaFor(provider: QuotaProvider, machineId: string | undefined): AccountQuota | undefined {
   const { quotas, now } = useContext(QuotaContext);
   if (!machineId) return undefined;
-  let lowest: WallQuota | undefined;
+  let lowest: AccountQuota | undefined;
   for (const q of quotas) {
     if (q.provider !== provider || !q.machineIds.includes(machineId)) continue;
     if (!lowest || (left(q, now).pct ?? Infinity) < (left(lowest, now).pct ?? Infinity)) lowest = q;
@@ -29,8 +23,8 @@ export function useQuotaFor(provider: QuotaProvider, machineId: string | undefin
 
 /** One card per account, in the order given; an account with several pools (Antigravity's
  *  Gemini and Claude + GPT) keeps them together on its card, in pool order. */
-function byAccount(quotas: WallQuota[]): WallQuota[][] {
-  const cards = new Map<string, WallQuota[]>();
+function byAccount(quotas: AccountQuota[]): AccountQuota[][] {
+  const cards = new Map<string, AccountQuota[]>();
   for (const q of quotas) {
     const k = `${q.provider}:${q.account}`;
     const card = cards.get(k);
@@ -43,20 +37,19 @@ function byAccount(quotas: WallQuota[]): WallQuota[][] {
 }
 
 interface Left {
-  /** Share of the week or month left; `null` with no figure yet (just signed in). */
+  /** Share of the week left; `null` with no figure yet (just signed in). */
   pct: number | null;
   /** Too old to trust: the account may have been used since. */
   stale: boolean;
-  /** The quota reset after the figure was read. */
+  /** The week reset after the figure was read. */
   reset: boolean;
 }
 
-/** Weekly or monthly share left (unknown after a reset until a new figure arrives). */
-function left(q: WallQuota, now: number): Left {
-  const { usedPct, resetsAt } = monthly(q) ?? q;
-  if (usedPct === null || q.observedAt === null) return { pct: null, stale: true, reset: false };
-  if (resetsAt !== null && resetsAt <= now) return { pct: null, stale: true, reset: true };
-  return { pct: Math.max(0, 100 - usedPct), stale: now - q.observedAt > STALE_MS, reset: false };
+/** Weekly share left (unknown after a reset until a new figure arrives). */
+function left(q: AccountQuota, now: number): Left {
+  if (q.usedPct === null || q.observedAt === null) return { pct: null, stale: true, reset: false };
+  if (q.resetsAt !== null && q.resetsAt <= now) return { pct: null, stale: true, reset: true };
+  return { pct: Math.max(0, 100 - q.usedPct), stale: now - q.observedAt > STALE_MS, reset: false };
 }
 
 /** What is left of the plan's short limit, e.g. "5h 48% left". Nothing until it is in use, or once it has reset. */
@@ -81,29 +74,18 @@ export function fmtResets(at: number | null, now: number): string | null {
   return `resets ${d.toLocaleDateString([], { weekday: "short" })} ${d.toLocaleTimeString([], { hour: "numeric" })}`;
 }
 
-function quotaResets(q: WallQuota, now: number): string | null {
-  const month = monthly(q);
-  if (!month) return fmtResets(q.resetsAt, now);
-  if (month.resetsAt === null || month.resetsAt - now < 7 * 86_400_000) return fmtResets(month.resetsAt, now);
-  const d = new Date(month.resetsAt);
-  return `resets ${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${d.toLocaleTimeString([], { hour: "numeric" })}`;
-}
-
-export function quotaTitle(q: WallQuota | undefined, now: number): string {
+export function quotaTitle(q: AccountQuota | undefined, now: number): string {
   if (!q) return "No weekly quota reported";
   const l = left(q, now);
   // A pool's title says whose pool it is in full (its tag may be cut short on the card).
   const name = q.label ?? `${PROVIDER_LABEL[q.provider]} account`;
   const who = q.pool == null ? name : `${name} (${quotaProviderLabel(q.provider, q.pool)})`;
-  const month = monthly(q);
-  const period = month ? "monthly" : "weekly";
-  const { usedPct } = month ?? q;
-  if (l.reset) return `${who}: ${period} quota reset; no reading since`;
-  if (l.pct === null || usedPct === null || q.observedAt === null) {
-    return `${who}: ${q.machineIds.length > 0 ? "signed in; " : ""}no ${period} quota reading yet`;
+  if (l.reset) return `${who}: weekly quota reset; no reading since`;
+  if (l.pct === null || q.usedPct === null || q.observedAt === null) {
+    return `${who}: ${q.machineIds.length > 0 ? "signed in; " : ""}no weekly quota reading yet`;
   }
-  const parts = [`${who}: ${Math.round(l.pct)}% of the ${period} quota left (${usedPct}% used)`];
-  const r = quotaResets(q, now);
+  const parts = [`${who}: ${Math.round(l.pct)}% of the weekly quota left (${q.usedPct}% used)`];
+  const r = fmtResets(q.resetsAt, now);
   if (r) parts.push(r);
   const s = shortLeft(q, now);
   if (s) parts.push([s.text, s.resets].filter(Boolean).join(", "));
@@ -111,13 +93,13 @@ export function quotaTitle(q: WallQuota | undefined, now: number): string {
   return parts.join(" · ");
 }
 
-/** A ring that drains as the week's or month's quota is used. */
+/** A ring that drains as the week's quota is used. */
 export function QuotaRing({
   quota,
   now,
   size = "sm",
 }: {
-  quota: WallQuota | undefined;
+  quota: AccountQuota | undefined;
   now: number;
   size?: "sm" | "lg";
 }) {
@@ -158,12 +140,12 @@ const PROVIDER_SHORT_NAME: Record<QuotaProvider, string> = {
   grok: "Grok",
 };
 
-export function barTitle(provider: QuotaProvider, q: WallQuota | undefined, now: number): string {
+export function barTitle(provider: QuotaProvider, q: AccountQuota | undefined, now: number): string {
   if (!q) return `${PROVIDER_LABEL[provider]}: no account on this machine`;
   return `${PROVIDER_LABEL[provider]} · ${quotaTitle(q, now)}`;
 }
 
-/** A machine's accounts as bars that drain as each quota is used. A slot with no
+/** A machine's accounts as bars that drain as each week is used. A slot with no
  *  account keeps a faint track so the order holds; no accounts at all shows nothing. */
 export function QuotaBars({
   machineId,
@@ -186,12 +168,12 @@ export function QuotaBars({
   if (!quotas.some(Boolean)) return null;
   const providers = METER_PROVIDERS.filter((p, i) => p !== "grok" || quotas[i]);
   const titles = providers.map((p, i) => barTitle(p, quotas[i], at));
-  // On hover, only the share left per agent; the full detail stays for screen readers.
+  // On hover, only the week left per agent; the full detail stays for screen readers.
   const short = providers.map((p, i) => {
     const q = quotas[i];
     const l = q && left(q, at);
     const pct = !l ? "–" : l.reset ? "reset" : l.pct === null ? "no reading" : `${Math.round(l.pct)}%`;
-    return `${PROVIDER_SHORT_NAME[p]}${q && monthly(q) ? " monthly" : ""} ${pct}`;
+    return `${PROVIDER_SHORT_NAME[p]} ${pct}`;
   });
   return (
     <span className={`q-bars q-${size}`} role="img" aria-label={titles.join("; ")} title={short.join("\n")}>
@@ -243,7 +225,7 @@ export function AccountStrip({
   boardNow,
   onOpenAccount,
 }: {
-  quotas: WallQuota[];
+  quotas: AccountQuota[];
   collectors?: Collector[];
   boardNow: number;
   /** Open this account's value on the Metrics page. */
@@ -251,7 +233,7 @@ export function AccountStrip({
 }) {
   if (quotas.length === 0) return null;
   const cards = byAccount(quotas);
-  const isLow = (pools: WallQuota[]) => pools.every((q) => level(left(q, boardNow).pct) === "low");
+  const isLow = (pools: AccountQuota[]) => pools.every((q) => level(left(q, boardNow).pct) === "low");
   const lowCount = cards.filter(isLow).length;
   return (
     <section className="machine-strip account-strip" aria-label="Agent accounts">
@@ -272,7 +254,7 @@ export function AccountStrip({
           const warnings = collectorWarnings(q, collectors, boardNow);
           const idle = pools.every((p) => p.machineIds.length === 0);
           const l = left(q, boardNow);
-          const resets = quotaResets(q, boardNow);
+          const resets = fmtResets(q.resetsAt, boardNow);
           const short = shortLeft(q, boardNow);
           return (
             <button
@@ -295,13 +277,13 @@ export function AccountStrip({
               <div className="ms-open">
                 <div className="ms-top">
                   <span className="ms-name">{q.label ?? q.account}</span>
-                  <span className="acct-prov" data-provider={q.provider}>{PROVIDER_LABEL[q.provider] ?? q.provider}{monthly(q) && " · Monthly"}</span>
+                  <span className="acct-prov">{PROVIDER_LABEL[q.provider] ?? q.provider}</span>
                 </div>
                 <div className="ms-stats">
                   {pooled ? (
                     pools.map((p, i) => {
                       const pl = left(p, boardNow);
-                      const pr = quotaResets(p, boardNow);
+                      const pr = fmtResets(p.resetsAt, boardNow);
                       return (
                         <span key={p.pool ?? ""} className="acct-pool-stat">
                           {i > 0 && <span className="sepdot">·</span>}

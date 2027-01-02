@@ -618,14 +618,14 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
 
   // 4. Coverage gaps (from latest snapshots and recent observer.gap events)
   const coverageDtos: CoverageGap[] = [];
-  for (const m of machineDtos) {
-    const machine = machineById.get(m.machineId)!;
-    const sinceMs = (machine.lastSnapshotAt ?? machine.createdAt).getTime();
-    for (const cov of m.coverage) {
+  for (const { machineId, coverage } of machineDtos) {
+    const m = machineById.get(machineId)!;
+    const sinceMs = (m.lastSnapshotAt ?? m.createdAt).getTime();
+    for (const cov of coverage) {
       if (!cov.hooksInstalled) {
         coverageDtos.push({
-          id: `cg-hooks-${m.machineId}-${cov.provider}`,
-          machineId: m.machineId,
+          id: `cg-hooks-${m.id}-${cov.provider}`,
+          machineId: m.id,
           provider: cov.provider,
           sessionId: null,
           text: `${PROVIDER_LABEL[cov.provider]} hooks not installed`,
@@ -633,8 +633,8 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
         });
       } else if (cov.inboxDropped > 0) {
         coverageDtos.push({
-          id: `cg-inbox-${m.machineId}-${cov.provider}`,
-          machineId: m.machineId,
+          id: `cg-inbox-${m.id}-${cov.provider}`,
+          machineId: m.id,
           provider: cov.provider,
           sessionId: null,
           text: `${cov.inboxDropped} ${PROVIDER_LABEL[cov.provider]} events dropped`,
@@ -643,11 +643,11 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       }
     }
 
-    const gap = runtime.getObserverGap(m.machineId, serverTime);
+    const gap = runtime.getObserverGap(m.id, serverTime);
     if (gap && gap.droppedCount > 0) {
       coverageDtos.push({
-        id: `cg-gap-${m.machineId}`,
-        machineId: m.machineId,
+        id: `cg-gap-${m.id}`,
+        machineId: m.id,
         provider: null,
         sessionId: null,
         text: `${gap.droppedCount} events dropped`,
