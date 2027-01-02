@@ -24,7 +24,7 @@ docker exec -it aoc-collector aoc collect list
 docker exec -it aoc-collector aoc collect reauth claude-1
 ```
 
-Wait for approval and an enabled quota policy from the server. Follow the provider's link in the terminal within 15 minutes. Use the folder from `list` for reauth and choose the same account. The wall warns three days before expiry when the provider reports it. Codex and Grok report no expiry, so watch for “Sign in again”. Setting `AOC_QUOTA=off` on the server pauses provider calls.
+Wait for approval and an enabled quota policy from the server. Follow the provider's link in the terminal within 15 minutes. Use the folder from `list` for reauth and choose the same account. Expect to sign in again about monthly for Claude. The wall warns three days before expiry when the provider reports it. Codex and Grok report no expiry, so watch for “Sign in again”. Setting `AOC_QUOTA=off` on the server pauses provider calls.
 
 Grok 2.0.31 uses `grok login --device-auth` with a separate `GROK_HOME` in each `grok-<number>` folder. Allow about 380 MB per Grok home. Only Grok renews that login. Use `aoc collect reauth grok-1` or `aoc collect remove grok-1` inside the container.
 
