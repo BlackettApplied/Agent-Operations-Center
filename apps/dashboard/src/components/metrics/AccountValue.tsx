@@ -542,6 +542,7 @@ function HistoryCell({
 function Band({
   name,
   tag,
+  provider,
   when,
   windows,
   slots,
@@ -554,6 +555,7 @@ function Band({
   month: UsageSpan;
   name: string;
   tag: string;
+  provider?: Provider;
   /** How this band's weeks are cut. */
   when: string | null;
   windows: readonly AccountUsageWindow[];
@@ -583,7 +585,7 @@ function Band({
         <span className="av-name" title={name}>
           {name}
         </span>
-        <span className="av-tag">{tag}</span>
+        <span className="av-tag" data-provider={provider}>{tag}</span>
         {when && <span className="av-when">{when}</span>}
         <MonthFig span={month} />
       </div>
@@ -659,6 +661,7 @@ export function AccountValue({
             key={`${a.provider}:${a.account}`}
             id={accountBandId(a.provider, a.account)}
             name={a.label ?? a.account}
+            provider={a.provider}
             tag={`${PROVIDER_LABEL[a.provider] ?? a.provider}${plan}`}
             when={
               rated
@@ -688,8 +691,7 @@ export function AccountValue({
           {`API-equivalent is what the same tokens cost at public API list prices${prices}. It is a yardstick for what a plan delivers, not a bill.`}
         </p>
         <p>
-          Only the fleet's machines are counted. Chats on claude.ai, the phone apps and Codex cloud tasks
-          spend quota too, so heavy use outside the fleet makes an account look like worse value.
+          Only the fleet's machines are counted. Using the same quota elsewhere can lower the value shown here.
         </p>
         {dashed && (
           <p>

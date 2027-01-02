@@ -5,11 +5,13 @@ import { Fragment, type ReactNode } from "react";
 export const PROVIDER_LABEL: Record<QuotaProvider, string> = {
   claude_code: "Claude Code",
   codex: "Codex",
+  grok: "Grok",
   antigravity: "Antigravity",
 };
 
-/** Antigravity's weekly quota pools, by key; another key is shown as it is. */
+/** Quota history series, by key; another key is shown as it is. */
 const QUOTA_POOL_LABEL: Record<string, string> = {
+  month: "Monthly",
   gemini: "Gemini",
   "3p": "Claude + GPT",
 };
@@ -31,11 +33,7 @@ export function quotaProviderLabel(provider: QuotaProvider, pool: string | null)
   return pool == null ? name : `${name} · ${quotaPoolLabel(pool)}`;
 }
 
-export const PROVIDER_SHORT_LABEL: Record<QuotaProvider, string> = {
-  claude_code: "Claude",
-  codex: "Codex",
-  antigravity: "Anti-G",
-};
+export const PROVIDER_SHORT_LABEL = { ...PROVIDER_LABEL, claude_code: "Claude" };
 
 export const OS_LABEL: Record<Os, string> = {
   windows: "Windows",
@@ -177,9 +175,10 @@ export function fmtRustdeskId(id: string): string {
   return id.replace(/(\d{3})(?=\d)/g, "$1 ");
 }
 
-export function formatMetaLine(provider: Provider, branch: string | null): string {
-  const label = PROVIDER_LABEL[provider] ?? provider;
-  return branch ? `${label} · ${branch}` : label;
+export function ProviderName({ provider }: { provider: Provider }) {
+  const name = PROVIDER_LABEL[provider] ?? provider;
+  const reason = provider !== "claude_code" ? `${name} threads cannot receive AOC messages yet` : undefined;
+  return <span data-provider={provider} title={reason}>{name}</span>;
 }
 
 /**

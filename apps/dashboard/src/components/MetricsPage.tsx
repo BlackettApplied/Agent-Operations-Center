@@ -156,9 +156,7 @@ function FleetAgents({ fleet }: { fleet: FleetMetrics }) {
   );
 }
 
-/** Weekly quota used per account (a series per pool, for an account with several) over the
- *  range, on the fleet chart's time axis. A drop is a weekly reset (or a switch to a fresh
- *  account's figures). */
+/** Quota used per account and pool, on the fleet chart's time axis. */
 function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHistory }) {
   const domain = useMemo<TimeDomain>(
     () => ({ from: fleet.from, to: fleet.to, stepMs: quotas.stepSec * 1000 }),
@@ -182,7 +180,7 @@ function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHist
   const at = scrub.hover && scrub.hover.index >= 0 ? times[scrub.hover.index] : null;
 
   return (
-    <div className="mx-strips mxp-quotas" role="group" aria-label="Weekly quota by account" {...scrub.bind}>
+    <div className="mx-strips mxp-quotas" role="group" aria-label="Quota by account" {...scrub.bind}>
       {series.map(({ a, samples }) => {
         const last = samples.length > 0 ? samples[samples.length - 1] : null;
         const hovered = at === null ? null : (samples.find((p) => p.t === at) ?? null);
@@ -192,7 +190,7 @@ function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHist
           <Strip
             key={`${a.provider}:${a.account}:${a.pool ?? ""}`}
             name={a.label ?? a.account}
-            note={quotaProviderLabel(a.provider, a.pool)}
+            note={<span data-provider={a.provider}>{quotaProviderLabel(a.provider, a.pool)}</span>}
             stat={samples.length > 0 && `${fleet.range} peak ${Math.round(peak)}% used`}
             readout={
               shown && shown.avg !== null ? (
@@ -481,9 +479,9 @@ export function MetricsPage({
             {quotas && quotas.range === fleet.range && quotas.accounts.length > 0 && (
               <section className="mxp-sec" id="mxp-quota">
                 <h2>
-                  Weekly quota
+                  {quotas.accounts.some(a => a.pool === "month") ? "Account quota" : "Weekly quota"}
                   <span className="n">{quotas.accounts.length}</span>
-                  <span className="hint">share of each account's week used; a drop is a reset</span>
+                  <span className="hint">share used by account · a drop is a reset</span>
                 </h2>
                 <QuotaTrends fleet={fleet} quotas={quotas} />
               </section>
@@ -495,7 +493,7 @@ export function MetricsPage({
                   Account value
                   <span className="n">{usage.accounts.length}</span>
                   <span className="hint">
-                    {`what each quota week bought, at API list prices · last ${usage.weeks} weeks`}
+                    {`weekly usage at API list prices · last ${usage.weeks} weeks`}
                   </span>
                   <span className="av-total" title="Every account, plus usage with no account">
                     {"all accounts "}

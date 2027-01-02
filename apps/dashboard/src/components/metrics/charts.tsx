@@ -458,7 +458,7 @@ export function Strip({
   short,
 }: {
   name: string;
-  note?: string | null;
+  note?: ReactNode;
   stat?: ReactNode;
   readout: ReactNode;
   scale: readonly AxisMark[];
