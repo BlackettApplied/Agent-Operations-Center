@@ -93,6 +93,9 @@ struct QuotaGate {
     policy: AtomicU8,
     cache: Mutex<Option<(Option<i64>, QuotaPass)>>,
     grok: Mutex<Option<QuotaPass>>,
+    grok_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    stop: AtomicBool,
+    cancel_grok: AtomicBool,
     logins: std::sync::OnceLock<PathBuf>,
     collector_policy: std::sync::OnceLock<std::sync::Arc<collector::Policy>>,
     wake: (Mutex<u64>, Condvar),
@@ -107,6 +110,9 @@ impl QuotaGate {
             policy: AtomicU8::new(POLICY_UNKNOWN),
             cache: Mutex::new(None),
             grok: Mutex::new(None),
+            grok_worker: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            cancel_grok: AtomicBool::new(false),
             logins: std::sync::OnceLock::new(),
             collector_policy: std::sync::OnceLock::new(),
             wake: (Mutex::new(0), Condvar::new()),
@@ -120,7 +126,8 @@ impl QuotaGate {
     }
 
     fn is_enabled(&self) -> bool {
-        self.policy() == QuotaPolicy::Enabled
+        !self.stop.load(Ordering::Acquire)
+            && self.policy() == QuotaPolicy::Enabled
             && self.collector_policy.get().is_none_or(|p| p.enabled())
     }
 
@@ -174,6 +181,7 @@ impl QuotaGate {
             };
             let prev = self.policy.swap(next, Ordering::AcqRel);
             if !enabled {
+                self.cancel_grok.store(true, Ordering::Release);
                 self.clear_readings();
             }
             // A fresh heartbeat can also renew an expired collector policy.
@@ -273,23 +281,48 @@ impl QuotaGate {
     }
 
     fn spawn_grok(&'static self, mut collect: impl FnMut() -> Result<QuotaPass, PassAborted> + Send + 'static) {
-        std::thread::spawn(move || {
-            while let Some(generation) = self.wait_until_enabled(&NEVER_STOP) {
+        let mut worker = self.grok_worker.lock().unwrap();
+        match std::thread::Builder::new().name("grok-quota".into()).spawn(move || {
+            while let Some(generation) = self.wait_until_enabled() {
                 let start = Instant::now();
                 self.poll_grok(&mut collect);
-                self.wait_refresh(generation, REFRESH.saturating_sub(start.elapsed()), &NEVER_STOP);
+                self.wait_refresh(generation, REFRESH.saturating_sub(start.elapsed()));
             }
-        });
+        }) {
+            Ok(handle) => *worker = Some(handle),
+            Err(err) => tracing::warn!(%err, "could not start Grok quota worker"),
+        }
     }
 
-    fn wait_until_enabled(&self, stop: &AtomicBool) -> Option<u64> {
+    fn shutdown(&self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        self.stop.store(true, Ordering::Release);
+        loop {
+            if let (Ok(_generation), Ok(mut slot)) = (self.wake.0.try_lock(), self.grok_worker.try_lock()) {
+                self.wake.1.notify_all();
+                if let Some(worker) = slot.take_if(|worker| worker.is_finished()) {
+                    let _ = worker.join();
+                }
+                if slot.is_none() {
+                    return;
+                }
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                tracing::warn!("timed out stopping Grok quota worker");
+                return;
+            };
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    }
+
+    fn wait_until_enabled(&self) -> Option<u64> {
         let (lock, cvar) = &self.wake;
         let mut guard = match lock.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         loop {
-            if stop.load(Ordering::Acquire) {
+            if self.stop.load(Ordering::Acquire) {
                 return None;
             }
             if self.is_enabled() {
@@ -301,7 +334,7 @@ impl QuotaGate {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if stop.load(Ordering::Acquire) {
+            if self.stop.load(Ordering::Acquire) {
                 return None;
             }
             if self.is_enabled() {
@@ -314,14 +347,14 @@ impl QuotaGate {
         }
     }
 
-    fn wait_refresh(&self, seen_gen: u64, interval: Duration, stop: &AtomicBool) {
+    fn wait_refresh(&self, seen_gen: u64, interval: Duration) {
         let deadline = Instant::now() + interval;
         let (lock, cvar) = &self.wake;
         let mut guard = match lock.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        while *guard == seen_gen && !stop.load(Ordering::Acquire) {
+        while *guard == seen_gen && !self.stop.load(Ordering::Acquire) {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
@@ -343,21 +376,20 @@ impl QuotaGate {
     fn run_loop(
         &self,
         refresh: Duration,
-        stop: &AtomicBool,
         mut collect: impl FnMut() -> Result<Vec<QuotaReading>, PassAborted>,
     ) {
-        loop {
-            let Some(seen_gen) = self.wait_until_enabled(stop) else {
-                return;
-            };
+        while let Some(seen_gen) = self.wait_until_enabled() {
             self.poll_once(&mut collect);
-            self.wait_refresh(seen_gen, refresh, stop);
+            self.wait_refresh(seen_gen, refresh);
         }
     }
 }
 
 static GATE: QuotaGate = QuotaGate::new();
-static NEVER_STOP: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn shutdown() {
+    GATE.shutdown();
+}
 
 /// Cached Claude account key paired with the `(size, mtime)` stamp of `~/.claude.json` and
 /// `.credentials.json` at the time it was resolved. When `.credentials.json` changes while quota
@@ -457,13 +489,16 @@ fn collect_providers(
 }
 
 fn spawn_quota_thread() {
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("quota".into())
         .spawn(|| {
             let mut claude = ClaudeLive::default();
             let mut agy = AgyLive;
-            GATE.run_loop(REFRESH, &NEVER_STOP, || collect_providers(&GATE, &mut claude, &mut agy));
-        });
+            GATE.run_loop(REFRESH, || collect_providers(&GATE, &mut claude, &mut agy));
+        })
+    {
+        tracing::warn!(%err, "could not start quota worker");
+    }
     let mut grok = grok::Live::default();
     GATE.spawn_grok(move || Ok(QuotaPass {
         readings: grok.machine(&GATE)?.into_iter().collect(),
@@ -2112,14 +2147,12 @@ mod tests {
         use std::sync::Arc;
 
         let gate = Arc::new(QuotaGate::new());
-        let stop = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(AtomicUsize::new(0));
 
         let g = Arc::clone(&gate);
-        let s = Arc::clone(&stop);
         let c = Arc::clone(&calls);
         let handle = std::thread::spawn(move || {
-            g.run_loop(Duration::from_secs(60), &s, move || {
+            g.run_loop(Duration::from_secs(60), move || {
                 c.fetch_add(1, Ordering::SeqCst);
                 let who = Identity { id: "u1".into(), email: None, plan: None, plan_at: None };
                 Ok(vec![reading(QuotaProvider::Codex, &who, None, None)])
@@ -2151,13 +2184,7 @@ mod tests {
         assert!(gate.readings().is_empty());
 
         // Clean shutdown of test thread.
-        stop.store(true, Ordering::Release);
-        {
-            let (lock, cvar) = &gate.wake;
-            let mut generation = lock.lock().unwrap();
-            *generation = generation.wrapping_add(1);
-            cvar.notify_all();
-        }
+        gate.shutdown();
         handle.join().unwrap();
     }
 
@@ -2167,7 +2194,6 @@ mod tests {
         use std::sync::Arc;
 
         let gate = Arc::new(QuotaGate::new());
-        let stop = Arc::new(AtomicBool::new(false));
         let calls = Arc::new(AtomicUsize::new(0));
         let mut handle: Option<std::thread::JoinHandle<()>> = None;
 
@@ -2176,10 +2202,9 @@ mod tests {
         // the worker must sleep for the full 60s cadence instead of polling a second time.
         gate.set_enabled(true, || {
             let g = Arc::clone(&gate);
-            let s = Arc::clone(&stop);
             let c = Arc::clone(&calls);
             handle = Some(std::thread::spawn(move || {
-                g.run_loop(Duration::from_secs(60), &s, move || {
+                g.run_loop(Duration::from_secs(60), move || {
                     c.fetch_add(1, Ordering::SeqCst);
                     let who = Identity { id: "u1".into(), email: None, plan: None, plan_at: None };
                     Ok(vec![reading(QuotaProvider::Codex, &who, None, None)])
@@ -2218,13 +2243,7 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2, "re-enable must wake once");
         assert_eq!(gate.readings().len(), 1);
 
-        stop.store(true, Ordering::Release);
-        {
-            let (lock, cvar) = &gate.wake;
-            let mut generation = lock.lock().unwrap();
-            *generation = generation.wrapping_add(1);
-            cvar.notify_all();
-        }
+        gate.shutdown();
         handle.expect("worker spawned").join().unwrap();
     }
 

@@ -20,7 +20,7 @@ use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    read_capped, PassAborted, QuotaGate, QuotaPass, BACKOFF, GATE, MAX_SMALL, NEVER_STOP, REFRESH,
+    read_capped, PassAborted, QuotaGate, QuotaPass, BACKOFF, GATE, MAX_SMALL, REFRESH,
 };
 use crate::core::{identity, run_as, RunArgs};
 use crate::outbox::api::default_data_dir;
@@ -142,7 +142,7 @@ impl Account {
                 } else if super::now_ms().saturating_sub(self.status_at)
                     >= super::grok::INTERVAL.as_millis() as i64
                 {
-                    let r = grok.read(gate, path, || Some(Provider::Grok.command(path)))?;
+                    let r = grok.read(gate, path, true)?;
                     if grok.signed_out {
                         self.logged_out = true;
                     } else if let Some(r) = r {
@@ -184,19 +184,17 @@ pub(crate) fn set_enabled(data_dir: &Path, registration: Option<&str>) {
         let grok_root = root.clone();
         let mut grok = Worker { grok_only: true, ..Worker::default() };
         GATE.spawn_grok(move || grok.pass(&grok_root, &GATE));
-        std::thread::spawn(move || {
+        if let Err(err) = std::thread::Builder::new().name("collector".into()).spawn(move || {
             let mut worker = Worker::default();
-            while let Some(generation) = GATE.wait_until_enabled(&NEVER_STOP) {
+            while let Some(generation) = GATE.wait_until_enabled() {
                 let start = Instant::now();
                 GATE.poll_scan(|| worker.pass(&root, &GATE));
                 // Staggering and requests are part of the minute, not added to it.
-                GATE.wait_refresh(
-                    generation,
-                    REFRESH.saturating_sub(start.elapsed()),
-                    &NEVER_STOP,
-                );
+                GATE.wait_refresh(generation, REFRESH.saturating_sub(start.elapsed()));
             }
-        });
+        }) {
+            tracing::warn!(%err, "could not start collector quota worker");
+        }
     });
 }
 
@@ -309,7 +307,6 @@ impl Collect {
             Self::Run(mut args) => {
                 args.data_dir = Some(dir);
                 let result = run_as(args, ObserverRole::Collector);
-                GATE.set_enabled(false, || {});
                 drop(RENEWAL.lock());
                 result
             }

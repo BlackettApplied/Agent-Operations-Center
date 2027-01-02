@@ -112,7 +112,9 @@ fn run_as(args: RunArgs, role: ObserverRole) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("failed to start tokio runtime: {e}"))?;
-    rt.block_on(run_async(args, role))
+    let result = rt.block_on(run_async(args, role));
+    quota::shutdown();
+    result
 }
 
 pub fn status(args: StatusArgs) -> Result<(), String> {
