@@ -4,4 +4,4 @@
  * Agent accounts whose usage quota is reported. A superset of [`Provider`]: Antigravity reports
  * a quota but no sessions. Same wire names as `Provider` for the agents both cover.
  */
-export type QuotaProvider = "claude_code" | "codex" | "antigravity";
+export type QuotaProvider = "claude_code" | "codex" | "antigravity" | "grok";

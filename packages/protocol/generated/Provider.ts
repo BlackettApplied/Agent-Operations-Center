@@ -3,4 +3,4 @@
 /**
  * Supported AI coding agent providers.
  */
-export type Provider = "claude_code" | "codex";
+export type Provider = "claude_code" | "codex" | "grok";

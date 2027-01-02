@@ -21,6 +21,7 @@ pub enum ObserverRole {
 pub enum Provider {
     ClaudeCode,
     Codex,
+    Grok,
 }
 
 /// Agent accounts whose usage quota is reported. A superset of [`Provider`]: Antigravity reports
@@ -33,15 +34,17 @@ pub enum QuotaProvider {
     ClaudeCode,
     Codex,
     Antigravity,
+    Grok,
 }
 
 impl QuotaProvider {
-    /// The wire name (`claude_code`, `codex`, `antigravity`).
+    /// The wire name (`claude_code`, `codex`, `antigravity`, `grok`).
     pub fn as_str(self) -> &'static str {
         match self {
             QuotaProvider::ClaudeCode => "claude_code",
             QuotaProvider::Codex => "codex",
             QuotaProvider::Antigravity => "antigravity",
+            QuotaProvider::Grok => "grok",
         }
     }
 }
@@ -51,6 +54,7 @@ impl From<Provider> for QuotaProvider {
         match p {
             Provider::ClaudeCode => QuotaProvider::ClaudeCode,
             Provider::Codex => QuotaProvider::Codex,
+            Provider::Grok => QuotaProvider::Grok,
         }
     }
 }
