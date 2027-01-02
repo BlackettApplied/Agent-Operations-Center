@@ -229,21 +229,29 @@ pub(crate) struct AgentAncestry {
 enum AncestorKind {
     /// `gui`: the main executable of a desktop app bundle, never a launcher.
     Agent { provider: &'static str, gui: bool },
+    VersionedClaude,
     Shell,
     Other,
 }
 
 // A shell can exec a different agent. Without the shell, require the outer
 // session id as well, since desktop apps also launch CLIs directly.
-fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>, env: &dyn Env) -> AgentAncestry {
+fn scan_ancestry(chain: impl AsRef<[AncestorKind]>, env: &dyn Env) -> AgentAncestry {
+    let chain = chain.as_ref();
+    let grok = chain.iter().rposition(|k| matches!(k, AncestorKind::Agent { provider: "grok", .. }));
     let mut out = AgentAncestry::default();
     let mut shell_since_nearest = false;
-    for kind in chain {
+    for (i, &kind) in chain.iter().enumerate() {
+        let kind = match kind {
+            AncestorKind::VersionedClaude if grok.is_some_and(|parent| parent > i) =>
+                AncestorKind::Agent { provider: "claude_code", gui: false },
+            other => other,
+        };
         match (out.nearest, kind) {
             (None, AncestorKind::Agent { provider, .. }) => out.nearest = Some(provider),
             (Some(_), AncestorKind::Shell) => shell_since_nearest = true,
             (Some(inner), AncestorKind::Agent { provider, gui: false })
-                if shell_since_nearest || (inner != provider && session_id(provider, env).is_some()) => {
+                if shell_since_nearest || (grok.is_some() && inner != provider && session_id(provider, env).is_some()) => {
                 out.launcher = Some(provider);
                 break;
             }
@@ -276,22 +284,24 @@ pub(crate) fn agent_ancestry() -> AgentAncestry {
         let Some(parent) = sys.process(parent_pid) else {
             break;
         };
-        chain.push(ancestor_kind(parent));
+        let name = parent.name().to_string_lossy().to_ascii_lowercase();
+        let gui = parent.exe().is_some_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS/"));
+        chain.push(ancestor_kind(&name, parent.cmd(), gui));
         cur_pid = parent_pid;
     }
     scan_ancestry(chain, &EnvLookup)
 }
 
-fn ancestor_kind(proc_info: &sysinfo::Process) -> AncestorKind {
-    if let Some(provider) = classify_process(proc_info) {
-        let gui = proc_info
-            .exe()
-            .map(|e| e.to_string_lossy().contains(".app/Contents/MacOS/"))
-            .unwrap_or(false);
+fn ancestor_kind(name: &str, args: &[std::ffi::OsString], gui: bool) -> AncestorKind {
+    if let Some(provider) = classify_argv(name, args) {
         return AncestorKind::Agent { provider, gui };
     }
-    let name_raw = proc_info.name().to_string_lossy().to_ascii_lowercase();
-    let name = name_raw.strip_suffix(".exe").unwrap_or(&name_raw);
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    if name.contains('.') && name.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && args.first().is_some_and(|a| program_base(&a.to_string_lossy()) == "claude")
+    {
+        return AncestorKind::VersionedClaude;
+    }
     let name = name.strip_prefix('-').unwrap_or(name); // login shells: `-zsh`
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     if matches!(
@@ -313,10 +323,6 @@ fn provider_label(provider: &str) -> &'static str {
         "antigravity" => "Antigravity",
         _ => "another agent",
     }
-}
-
-fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
-    classify_argv(&proc_info.name().to_string_lossy().to_ascii_lowercase(), proc_info.cmd())
 }
 
 fn classify_argv(name: &str, args: &[std::ffi::OsString]) -> Option<&'static str> {
@@ -352,7 +358,7 @@ fn classify_argv(name: &str, args: &[std::ffi::OsString]) -> Option<&'static str
             if base == "claude" || base == "claude-code" || a.contains("@anthropic-ai/claude-code") {
                 return Some("claude_code");
             }
-            if i == 1 && base == "grok" {
+            if i == 1 && !a.starts_with('-') && base == "grok" {
                 return Some("grok");
             }
             if base == "codex" || base == "codex-cli" || a.contains("@openai/codex") {
@@ -1000,6 +1006,7 @@ mod hook_fallback_tests {
             "tool_input":{"command":"aoc signal --needs review 'check the diff'"}});
         for (name, argv, expected) in [
             ("node.exe", vec!["node", "script.js", "grok"], None),
+            ("node", vec!["node", "--redirect-warnings=./grok", "script.cjs"], None),
             ("node", vec!["node", "script.js", "grok.js"], None),
             ("node", vec!["node", "/bin/grok.js"], Some("grok")),
             ("node", vec!["node", "@openai/codex/bin/codex.js"], Some("codex")),
@@ -1022,6 +1029,23 @@ mod hook_fallback_tests {
         let direct = headless_launcher("codex", Some("child"), Some(false), |key| mixed.get(key));
         assert_eq!(nearest_parent(Some(("grok", "g".into())), direct, || Some("codex")),
             Some(("codex", "x".into())));
+    }
+
+    #[test]
+    fn versioned_claude_uses_argv_only_below_grok() {
+        use AncestorKind::*;
+        let vars = FakeEnv(vec![("CLAUDE_CODE_SESSION_ID", "child"), ("GROK_SESSION_ID", "parent")]);
+        let grok = Agent { provider: "grok", gui: false };
+        let codex = Agent { provider: "codex", gui: false };
+        for (name, bin) in [("2.1.337", "claude"), ("2.1.337.exe", r"C:\bin\Claude.exe")] {
+            let child = ancestor_kind(name, &[bin.into()], false);
+            let tree = scan_ancestry([Shell, child, Shell, grok], &vars);
+            assert_eq!(resolve_session(&tree, &vars).session_id.as_deref(), Some("child"));
+            assert_eq!(tree.launcher, Some("grok"));
+            assert_eq!(scan_ancestry([child, codex], &vars).nearest, Some("codex"));
+            assert_eq!(scan_ancestry([grok, Shell, child], &vars).launcher, None);
+        }
+        assert_eq!(ancestor_kind("2.1.337", &["rg".into()], false), Other);
     }
 
     #[test]
@@ -1050,7 +1074,8 @@ mod hook_fallback_tests {
                     );
                 } else {
                     let exec = [agent(inner), agent(outer)];
-                    assert_eq!(scan_ancestry(exec, &shell).launcher, Some(outer));
+                    let direct = (inner == "grok" || outer == "grok").then_some(outer);
+                    assert_eq!(scan_ancestry(exec, &shell).launcher, direct);
                     assert_eq!(scan_ancestry(exec, &FakeEnv(vec![])).launcher, None);
                     assert_eq!(parent_session_with_env(inner, Some("child"), &shell), expected);
                     assert_eq!(
