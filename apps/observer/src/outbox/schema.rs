@@ -19,7 +19,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 
 /// Current local SQLite schema version.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Default SQLite busy timeout in milliseconds.
 /// Callers with stricter latency budgets (such as `aoc emit`) can use `open_db_with_timeout`.
@@ -214,7 +214,7 @@ pub fn open_db_with_timeout(
         }
     }
 
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     conn.busy_timeout(busy_timeout)?;
 
     let user_version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -222,15 +222,23 @@ pub fn open_db_with_timeout(
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Concurrent hooks may have migrated the database while we waited for the writer.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let user_version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if user_version < 1 {
-            conn.execute_batch(MIGRATION_V1)?;
+            tx.execute_batch(MIGRATION_V1)?;
         }
         if user_version < 2 {
-            conn.execute_batch(MIGRATION_V2)?;
+            tx.execute_batch(MIGRATION_V2)?;
         }
         if user_version < 3 {
-            conn.execute_batch(MIGRATION_V3)?;
+            tx.execute_batch(MIGRATION_V3)?;
         }
+        if user_version < 4 {
+            tx.execute_batch("ALTER TABLE token_dedupe_keys ADD COLUMN requests INTEGER NOT NULL DEFAULT 1;
+                              PRAGMA user_version = 4;")?;
+        }
+        tx.commit()?;
     } else {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;

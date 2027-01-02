@@ -270,7 +270,7 @@ fn scan_pass_with_max_line(
         discover_files(dir, Provider::Codex, cutoff_ms, &mut files);
     }
     let grok_account = cfg.grok_home.as_deref().and_then(quota::grok::account);
-    if let Some(home) = &cfg.grok_home {
+    if let (Some(home), Some(_)) = (&cfg.grok_home, &grok_account) {
         discover_files(&home.join("agent-host/sessions"), Provider::Grok, cutoff_ms, &mut files);
     }
     // Scan newest files first so live activity reports on pass 1 while backfill catches up.
@@ -357,7 +357,7 @@ fn scan_pass_with_max_line(
                     continue;
                 }
                 let account = match rec.provider {
-                    Provider::Grok => grok_account.as_deref().unwrap_or(""),
+                    Provider::Grok => grok_account.as_deref().expect("only signed-in Grok homes are scanned"),
                     Provider::ClaudeCode => claude_acct,
                     Provider::Codex => rec.account.as_deref().unwrap_or(codex_fallback),
                 };
@@ -552,7 +552,9 @@ fn read_and_parse_file(
             return FileReadResult::Skipped;
         }
         *remaining_budget -= bytes.len() as u64;
-        let records = parse_grok_usage(&bytes);
+        let Some(records) = parse_grok_usage(&bytes) else {
+            return FileReadResult::Skipped;
+        };
         let cursor = FileCursor {
             path: path_key(&file.path), provider: file.provider, byte_offset: current_size,
             file_size: current_size, mtime_ms: current_mtime, head_hash: None, head_len: 0,
@@ -964,7 +966,9 @@ pub struct TokenChannels {
 /// count and a later line for the same key supplies `ephemeral_1h_input_tokens`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RawTokenCounts {
-    pub uncached_input: u64,
+    pub requests: u32,
+    /// The ledger's uncached_input column holds total input for Grok until after merging.
+    pub input: u64,
     pub cache_read: u64,
     pub cache_creation_total: u64,
     pub cache_creation_1h: u64,
@@ -975,7 +979,8 @@ pub struct RawTokenCounts {
 impl RawTokenCounts {
     fn max_with(self, other: Self) -> Self {
         Self {
-            uncached_input: self.uncached_input.max(other.uncached_input),
+            requests: self.requests.max(other.requests),
+            input: self.input.max(other.input),
             cache_read: self.cache_read.max(other.cache_read),
             cache_creation_total: self.cache_creation_total.max(other.cache_creation_total),
             cache_creation_1h: self.cache_creation_1h.max(other.cache_creation_1h),
@@ -984,11 +989,15 @@ impl RawTokenCounts {
         }
     }
 
-    pub fn to_channels(self) -> TokenChannels {
+    pub fn to_channels(self, provider: Provider) -> TokenChannels {
         let cache_write_1h = self.cache_creation_1h.min(self.cache_creation_total);
         let cache_write_5m = self.cache_creation_total.saturating_sub(cache_write_1h);
         TokenChannels {
-            uncached_input: self.uncached_input,
+            uncached_input: if provider == Provider::Grok {
+                self.input.saturating_sub(self.cache_read).saturating_sub(self.cache_creation_total)
+            } else {
+                self.input
+            },
             cache_read: self.cache_read,
             cache_write_5m,
             cache_write_1h,
@@ -1051,7 +1060,6 @@ pub struct ParsedRecord {
     pub account: Option<String>,
     pub raw: RawTokenCounts,
     pub dedupe_key: Option<String>,
-    pub requests: u32,
 }
 
 /// Floor an epoch-millisecond timestamp to the start of its UTC minute.
@@ -1152,12 +1160,10 @@ fn parse_digits(part: &str, len: usize) -> Option<i64> {
 
 // ---------------------------------------------------------------------------
 // Grok repeats the original turn ids in forks and resumed sessions.
-fn parse_grok_usage(bytes: &[u8]) -> Vec<ParsedRecord> {
-    let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
-        return vec![];
-    };
+fn parse_grok_usage(bytes: &[u8]) -> Option<Vec<ParsedRecord>> {
+    let doc: Value = serde_json::from_slice(bytes).ok()?;
     let mut out = Vec::new();
-    for turn in doc["turns"].as_array().into_iter().flatten() {
+    for turn in doc["turns"].as_array()? {
         let (Some(id), Some(timestamp_ms), Some(models)) = (
             turn["turnId"].as_str().filter(|id| !id.is_empty()),
             turn["endedAt"].as_str().and_then(parse_rfc3339_ms),
@@ -1182,11 +1188,9 @@ fn parse_grok_usage(bytes: &[u8]) -> Vec<ParsedRecord> {
                 speed: UsageSpeed::Standard,
                 account: None,
                 dedupe_key: Some(format!("grok:{}:{id}:{model}", id.len())),
-                requests,
                 raw: RawTokenCounts {
-                    uncached_input: token_count(usage.get("inputTokens"))
-                        .saturating_sub(read)
-                        .saturating_sub(created),
+                    requests,
+                    input: token_count(usage.get("inputTokens")),
                     cache_read: read,
                     cache_creation_total: created,
                     cache_creation_1h: 0,
@@ -1196,7 +1200,7 @@ fn parse_grok_usage(bytes: &[u8]) -> Vec<ParsedRecord> {
             });
         }
     }
-    out
+    Some(out)
 }
 
 // Claude Code parser (rules ported from T3 Code's claudeUsage.ts, MIT)
@@ -1264,14 +1268,14 @@ pub fn parse_claude_line(line: &str) -> Vec<ParsedRecord> {
 
     let (cache_creation_total, cache_creation_1h) = claude_raw_cache_creation(usage);
     let executor = ParsedRecord {
-        requests: 1,
         provider: Provider::ClaudeCode,
         timestamp_ms,
         model: model.to_string(),
         speed,
         account: None,
         raw: RawTokenCounts {
-            uncached_input: token_count(usage.get("input_tokens")),
+            requests: 1,
+            input: token_count(usage.get("input_tokens")),
             cache_read: token_count(usage.get("cache_read_input_tokens")),
             cache_creation_total,
             cache_creation_1h,
@@ -1299,14 +1303,14 @@ pub fn parse_claude_line(line: &str) -> Vec<ParsedRecord> {
             }
             let (adv_total, adv_1h) = claude_raw_cache_creation(advisor);
             records.push(ParsedRecord {
-                requests: 1,
                 provider: Provider::ClaudeCode,
                 timestamp_ms,
                 model: advisor_model.to_string(),
                 speed,
                 account: None,
                 raw: RawTokenCounts {
-                    uncached_input: token_count(advisor.get("input_tokens")),
+                    requests: 1,
+                    input: token_count(advisor.get("input_tokens")),
                     cache_read: token_count(advisor.get("cache_read_input_tokens")),
                     cache_creation_total: adv_total,
                     cache_creation_1h: adv_1h,
@@ -1418,7 +1422,8 @@ impl CodexTokenUsage {
         // Codex reports `input_tokens` inclusive of cached and cache-write tokens.
         // Reasoning tokens are already inside `output_tokens` and kept informational only.
         RawTokenCounts {
-            uncached_input: self
+            requests: 1,
+            input: self
                 .input_tokens
                 .saturating_sub(self.cached_input_tokens)
                 .saturating_sub(self.cache_write_input_tokens),
@@ -1665,7 +1670,6 @@ fn codex_record(
     dedupe_key: Option<String>,
 ) -> ParsedRecord {
     ParsedRecord {
-        requests: 1,
         provider: Provider::Codex,
         timestamp_ms,
         model,
@@ -2149,7 +2153,7 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                 .query_row(
                     "SELECT bucket_at_ms, provider, account, model, speed, \
                             uncached_input, cache_read, cache_creation_total, cache_creation_1h, \
-                            output, reasoning, seen_at_ms \
+                            output, reasoning, seen_at_ms, requests \
                      FROM token_dedupe_keys WHERE dedupe_key = ?1",
                     params![key],
                     |row| {
@@ -2160,7 +2164,8 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                             row.get::<_, String>(3)?,
                             row.get::<_, String>(4)?,
                             RawTokenCounts {
-                                uncached_input: row.get::<_, i64>(5)?.max(0) as u64,
+                                requests: row.get(12)?,
+                                input: row.get::<_, i64>(5)?.max(0) as u64,
                                 cache_read: row.get::<_, i64>(6)?.max(0) as u64,
                                 cache_creation_total: row.get::<_, i64>(7)?.max(0) as u64,
                                 cache_creation_1h: row.get::<_, i64>(8)?.max(0) as u64,
@@ -2180,8 +2185,8 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                         "INSERT INTO token_dedupe_keys \
                          (dedupe_key, bucket_at_ms, provider, account, model, speed, \
                           uncached_input, cache_read, cache_creation_total, cache_creation_1h, \
-                          output, reasoning, seen_at_ms) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                          output, reasoning, seen_at_ms, requests) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                         params![
                             key,
                             default_bucket_at_ms,
@@ -2189,13 +2194,14 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                             account,
                             rec.model,
                             default_speed,
-                            rec.raw.uncached_input as i64,
+                            rec.raw.input as i64,
                             rec.raw.cache_read as i64,
                             rec.raw.cache_creation_total as i64,
                             rec.raw.cache_creation_1h as i64,
                             rec.raw.output as i64,
                             rec.raw.reasoning as i64,
                             rec.timestamp_ms,
+                            rec.raw.requests,
                         ],
                     )
                     .map_err(|e| format!("dedupe insert failed: {e}"))?;
@@ -2205,8 +2211,8 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                         account.to_string(),
                         rec.model.clone(),
                         default_speed,
-                        SignedChannelDelta::from_channels(rec.raw.to_channels()),
-                        i64::from(rec.requests),
+                        SignedChannelDelta::from_channels(rec.raw.to_channels(rec.provider)),
+                        i64::from(rec.raw.requests),
                     )
                 }
                 Some((
@@ -2225,8 +2231,9 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                         return Ok(false);
                     }
                     let delta =
-                        SignedChannelDelta::diff(next_raw.to_channels(), prev_raw.to_channels());
-                    if delta.is_zero() {
+                        SignedChannelDelta::diff(next_raw.to_channels(rec.provider), prev_raw.to_channels(rec.provider));
+                    let requests = next_raw.requests - prev_raw.requests;
+                    if delta.is_zero() && requests == 0 {
                         return Ok(false);
                     }
                     // Growth for a previously counted key updates ONLY its existing original
@@ -2242,6 +2249,7 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                                cache_write_1h = MAX(0, cache_write_1h + ?9), \
                                output = MAX(0, output + ?10), \
                                reasoning = MAX(0, reasoning + ?11), \
+                               requests = requests + ?12, \
                                dirty = 1, \
                                revision = revision + 1 \
                              WHERE bucket_at_ms = ?1 AND provider = ?2 AND account = ?3 \
@@ -2258,6 +2266,7 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                                 delta.cache_write_1h,
                                 delta.output,
                                 delta.reasoning,
+                                requests,
                             ],
                         )
                         .map_err(|e| format!("bucket growth update failed: {e}"))?;
@@ -2267,17 +2276,18 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                     conn.execute(
                         "UPDATE token_dedupe_keys SET \
                            uncached_input = ?2, cache_read = ?3, cache_creation_total = ?4, \
-                           cache_creation_1h = ?5, output = ?6, reasoning = ?7, seen_at_ms = ?8 \
+                           cache_creation_1h = ?5, output = ?6, reasoning = ?7, seen_at_ms = ?8, requests = ?9 \
                          WHERE dedupe_key = ?1",
                         params![
                             key,
-                            next_raw.uncached_input as i64,
+                            next_raw.input as i64,
                             next_raw.cache_read as i64,
                             next_raw.cache_creation_total as i64,
                             next_raw.cache_creation_1h as i64,
                             next_raw.output as i64,
                             next_raw.reasoning as i64,
                             prev_seen.max(rec.timestamp_ms),
+                            next_raw.requests,
                         ],
                     )
                     .map_err(|e| format!("dedupe update failed: {e}"))?;
@@ -2291,8 +2301,8 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                 account.to_string(),
                 rec.model.clone(),
                 default_speed,
-                SignedChannelDelta::from_channels(rec.raw.to_channels()),
-                i64::from(rec.requests),
+                SignedChannelDelta::from_channels(rec.raw.to_channels(rec.provider)),
+                i64::from(rec.raw.requests),
             )
         };
 
@@ -2564,7 +2574,7 @@ mod tests {
         let b = root.join("fork/usage.json");
         std::fs::create_dir_all(a.parent().unwrap()).unwrap();
         std::fs::create_dir_all(b.parent().unwrap()).unwrap();
-        std::fs::write(home.join("auth.json"), r#"{"issuer":{"user_id":"fixture"}}"#).unwrap();
+        let auth = home.join("auth.json");
         let turn = json!({
             "turnId":"one","endedAt":"2027-01-02T04:22:54.621355+00:00",
             "modelUsage":{
@@ -2603,6 +2613,15 @@ mod tests {
             byte_budget: std::fs::metadata(&a).unwrap().len(),
             enqueue_outbox: true,
         };
+        assert_eq!(scan_pass(&conn, &cfg).unwrap().files_scanned, 0);
+        std::fs::write(&auth, r#"{"issuer":{"user_id":"fixture"}}"#).unwrap();
+        // A partial rewrite must not commit a cursor, even if size and mtime stay the same.
+        let original = std::fs::read(&b).unwrap();
+        std::fs::write(&b, vec![b' '; original.len()]).unwrap();
+        touch(&b);
+        assert_eq!(scan_pass(&conn, &cfg).unwrap().files_scanned, 0);
+        std::fs::write(&b, original).unwrap();
+        touch(&b);
         let first = scan_pass(&conn, &cfg).unwrap();
         assert_eq!(first.records_accepted, 2);
         assert!(first.more_remaining);
@@ -2621,12 +2640,29 @@ mod tests {
             (13326, 29056, 264, 208, 2)
         );
         assert_eq!((buckets[1].uncached_input, buckets[1].cache_write_5m), (10, 11));
+        let mut turn = turn;
+        turn["endedAt"] = json!("2027-01-02T04:45:01Z");
+        let rewrite = |turn: &Value| {
+            std::fs::write(&a, json!({"turns":[turn]}).to_string()).unwrap();
+            touch(&a);
+            assert_eq!(scan_pass(&conn, &cfg).unwrap().records_accepted, 1);
+        };
+        turn["modelUsage"]["grok-4.7"]["cachedReadTokens"] = json!(30000);
+        turn["modelUsage"]["grok-4.7"]["modelCalls"] = json!(3);
+        rewrite(&turn);
+        let corrected = &read_buckets(&conn)[0];
+        assert_eq!(corrected.bucket_at, m.bucket_at);
+        assert_eq!((corrected.uncached_input, corrected.cache_read, corrected.requests), (12382, 30000, 3));
+        turn["modelUsage"]["grok-4.7"]["modelCalls"] = json!(10);
+        rewrite(&turn);
+        assert_eq!(read_buckets(&conn)[0].requests, 10);
         let mut next = turn.clone();
+        next["endedAt"] = json!("2027-01-02T04:22:10Z");
         next["turnId"] = json!("two");
         std::fs::write(&a, json!({"turns":[turn,next]}).to_string()).unwrap();
         touch(&a);
         assert_eq!(scan_pass(&conn, &cfg).unwrap().records_accepted, 2);
-        assert_eq!(read_buckets(&conn)[0].requests, 4);
+        assert_eq!(read_buckets(&conn)[0].requests, 20);
         assert_eq!(scan_pass(&conn, &cfg).unwrap().files_scanned, 0);
         conn.execute(
             "UPDATE token_usage_buckets SET dirty=0, in_flight_event_id=NULL",
@@ -2636,7 +2672,19 @@ mod tests {
         cfg.now_ms += RETENTION_WINDOW_MS + 60_000;
         scan_pass(&conn, &cfg).unwrap();
         assert!(read_buckets(&conn).is_empty());
-        assert!(parse_grok_usage(b"{").is_empty());
+    }
+
+    #[test]
+    fn upgrading_the_ledger_preserves_single_request_keys() {
+        let dir = TempDir::new("v3");
+        let path = dir.path().join("aoc.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(crate::outbox::schema::MIGRATION_V3).unwrap();
+        conn.execute("INSERT INTO token_dedupe_keys VALUES ('key',0,'codex','a','m','standard',1,0,0,0,0,0,0)", []).unwrap();
+        drop(conn);
+        let conn = open_db(&path).unwrap();
+        let calls: u32 = conn.query_row("SELECT requests FROM token_dedupe_keys", [], |r| r.get(0)).unwrap();
+        assert_eq!(calls, 1);
     }
 
     fn read_buckets(conn: &Connection) -> Vec<TokenUsageBucket> {
