@@ -225,6 +225,11 @@ pub fn detect_claude_hooks_installed() -> bool {
     }
 }
 
+pub fn grok_home() -> Option<PathBuf> {
+    env::var_os("GROK_HOME").filter(|p| !p.is_empty()).map(PathBuf::from)
+        .or_else(|| user_home_dir().map(|home| home.join(".grok")))
+}
+
 pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {

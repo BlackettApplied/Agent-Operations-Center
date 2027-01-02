@@ -384,7 +384,7 @@ fn render_launchd_plist(label: &str, bin: &Path, data_dir: &Path, log_path: &Pat
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>{path_env}</string>
+    <string>{path_env}</string>{grok_home}
   </dict>
 </dict>
 </plist>
@@ -394,6 +394,10 @@ fn render_launchd_plist(label: &str, bin: &Path, data_dir: &Path, log_path: &Pat
         data_dir = xml_escape(&data_dir.to_string_lossy()),
         log_path = xml_escape(&log_path.to_string_lossy()),
         path_env = xml_escape(&path_env),
+        grok_home = std::env::var("GROK_HOME").ok()
+            .filter(|p| Path::new(p).is_absolute())
+            .map(|p| format!("\n    <key>GROK_HOME</key>\n    <string>{}</string>", xml_escape(&p)))
+            .unwrap_or_default(),
     )
 }
 

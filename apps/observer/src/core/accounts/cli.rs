@@ -210,7 +210,7 @@ impl Native<'_> {
         dir: &Path,
         device: bool,
     ) -> Result<Command> {
-        provider
+        provider.collector()
             .configure(dir)
             .map_err(|_| "Cannot prepare the private sign-in folder.")?;
         let mut cmd = command(Command::new(program), provider, dir, None);
@@ -235,7 +235,7 @@ impl Native<'_> {
         dir: &Path,
         live: Option<&Home>,
     ) -> Result<Value> {
-        provider
+        provider.collector()
             .configure(dir)
             .map_err(|_| "Cannot prepare the private sign-in folder.")?;
         let run = |kind| {

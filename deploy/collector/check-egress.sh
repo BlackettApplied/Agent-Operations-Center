@@ -66,15 +66,21 @@ check() {
   local before hosts
   before=$(docker logs "$dns" | wc -l | tr -d ' ')
   local opts=(-u 10001)
-  if [[ "$1" == login ]]; then opts+=(-t); fi
+  if [[ "$1" == *login ]]; then opts+=(-t); fi
   docker exec "${opts[@]}" "$box" sh -ec '
     export AOC_DATA_DIR=$(mktemp -d /data/test-XXXXXX)
-    case "$1" in app-server|login) provider=codex ;; *) provider=claude ;; esac
+    case "$1" in app-server|login) provider=codex ;; grok-*) provider=grok ;; *) provider=claude ;; esac
     export HOME="$AOC_DATA_DIR/accounts/$provider-1"
     mkdir -p "$HOME"
     cd "$HOME"
     export CODEX_HOME="$HOME" CLAUDE_CONFIG_DIR="$HOME"
     case "$1" in
+      grok-login)
+        export GROK_HOME="$HOME"
+        timeout -k 2 15 grok login --device-auth ;;
+      grok-usage)
+        echo "telemetry = true" >config.toml
+        printf "%s" "{\"issuer\":{\"user_id\":\"fixture\"}}" >auth.json ;;
       login) timeout -k 2 10 codex --disable plugins -c analytics.enabled=false -c check_for_update_on_startup=false login --device-auth ;;
       status) CLAUDE_CODE_SAFE_MODE=1 timeout -k 2 20 claude --setting-sources user auth status --json </dev/null ;;
       app-server)
@@ -85,24 +91,25 @@ check() {
         printf "%s" "$3" >.claude.json
         echo "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://quota.example.test\"}}" >settings.json ;;
     esac
-    case "$1" in login|status) exit ;; esac
+    case "$1" in *login|status) exit ;; esac
     aoc collect run --server http://127.0.0.1:3001 &
     pid=$!
     for i in $(seq 1 450); do test ! -f .aoc-account.json || break; sleep .1; done
     kill -TERM "$pid"
     wait "$pid"
     test -s .aoc-account.json || exit 2
+    if test "$1" = grok-usage; then grep -q "telemetry = false" config.toml || exit 2; fi
     ! grep -qs example.test config.toml settings.json
   ' check "$1" "$claude" "$profile" "$codex" >/dev/null 2>&1 || {
-    case "$1:$?" in login:1|login:124|status:1) ;; *) echo "$1 could not run" >&2; exit 1;; esac
+    case "$1:$?" in *login:1|*login:124|status:1) ;; *) echo "$1 could not run" >&2; exit 1;; esac
   }
   hosts=$(docker logs "$dns" | tail -n "+$((before + 1))" | sort -u)
   echo "$1 ${hosts:-no DNS queries}"
-  if [[ -n "$hosts" ]] && grep -Ev "^([a-zA-Z0-9-]+[.])*($2)[.]com$" <<<"$hosts"; then
+  if [[ -n "$hosts" ]] && grep -Ev "^([a-zA-Z0-9-]+[.])*($2)$" <<<"$hosts"; then
     echo "Unexpected DNS lookup during $1" >&2
     exit 1
   fi
-  if [[ "$1" != status && -z "$hosts" ]]; then
+  if [[ "$1" != status && "$1" != grok-usage && -z "$hosts" ]]; then
     echo "No $1 DNS lookup observed" >&2
     exit 1
   fi
@@ -114,10 +121,12 @@ profile='{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"fixture"}
 claims='{"email":"fixture@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"fixture","chatgpt_plan_type":"pro","chatgpt_user_id":"user-fixture"}}'
 encoded=$(printf '%s' "$claims" | base64 | tr -d '=[:space:]' | tr '/+' '_-')
 codex='{"auth_mode":"chatgpt","tokens":{"id_token":"fixture.'"$encoded"'.fixture","access_token":"fixture","refresh_token":"fixture","account_id":"fixture"},"last_refresh":"2020-01-01T00:00:00Z"}'
-check app-server 'openai|chatgpt'
-check login 'openai|chatgpt'
-check usage 'anthropic|claude'
-check status 'anthropic|claude'
+check app-server '(openai|chatgpt)[.]com'
+check login '(openai|chatgpt)[.]com'
+check usage '(anthropic|claude)[.]com'
+check status '(anthropic|claude)[.]com'
+check grok-login 'auth[.]x[.]ai'
+check grok-usage 'grok[.]com|x[.]ai'
 # Keep the network isolated for two process-lifetime regressions. Stand-ins
 # let us interrupt sign-in and hold a renewal open during a stalled heartbeat.
 run() {
@@ -140,10 +149,36 @@ echo "$CODEX_HOME" >/tmp/stage
 (sleep 2; touch /tmp/orphan) &
 wait
 END
-chmod +x /tmp/claude /tmp/codex
+cat >/tmp/grok <<'END'
+#!/bin/sh
+set -eu
+test "$HOME" = "$GROK_HOME"
+test "$GROK_DISABLE_EXPERIMENTS" = 1
+test "$GROK_TELEMETRY_ENABLED" = false
+case "$*" in
+  "login --device-auth")
+    test -t 0
+    printf '{"issuer":{"user_id":"%s"}}' "$(cat /tmp/account)" >"$GROK_HOME/auth.json" ;;
+  "help whoami") exit 0 ;;
+  "whoami --format json") echo '{"isAuthenticated":true,"userInfo":{"email":"fixture"}}' ;;
+  "usage --json") echo '{"status":"ok","plan":"Ultra","period":"weekly","usedPercent":5}' ;;
+  *) exit 1 ;;
+esac
+END
+chmod +x /tmp/claude /tmp/codex /tmp/grok
 SETUP
 run -d "$box" sh -c 'echo $$ >/tmp/daemon; exec aoc collect run --server http://127.0.0.1:3001/slow'
 run "$box" timeout 15 sh -c 'until test -e /tmp/renewing; do sleep .1; done'
+run -t "$box" sh -ec '
+  echo first >/tmp/account
+  aoc collect add grok
+  aoc collect list | grep -q "grok-1.*Grok.*fixture.*Ultra"
+  echo second >/tmp/account
+  if aoc collect reauth grok-1 >/dev/null 2>&1; then exit 1; fi
+  echo first >/tmp/account
+  aoc collect reauth grok-1
+  aoc collect remove grok-1
+  test ! -d /data/lifecycle/accounts/grok-1'
 run -t "$box" sh -c 'echo $$ >/tmp/launcher; exec aoc collect add codex' >/dev/null 2>&1 &
 login=$!
 run "$box" timeout 5 sh -c 'until test -s /tmp/stage; do sleep .1; done; kill -KILL "$(cat /tmp/launcher)"'

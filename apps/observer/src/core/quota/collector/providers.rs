@@ -33,6 +33,8 @@ impl Provider {
     // so an endpoint override, plugin or hook cannot survive into a CLI call.
     pub(in crate::core) fn configure(self, path: &Path) -> std::io::Result<()> {
         match self {
+            Self::Grok => super::homes::save(path, "config.toml",
+                b"[cli]\nauto_update = false\n[features]\ntelemetry = false\nremote_fetch = false\n[diagnostics]\nerror_reporting = false\n[telemetry]\ntrace_upload = false\n[experiments]\nenabled = false\n"),
             Self::Codex => super::homes::save(path, "config.toml",
                 b"check_for_update_on_startup = false\n[analytics]\nenabled = false\n[features]\nplugins = false\n"),
             Self::Claude => {
@@ -55,6 +57,10 @@ impl Provider {
             }
         }
         match self {
+            Self::Grok => {
+                super::super::grok::private(&mut cmd, path);
+                cmd.current_dir("/")
+            }
             Self::Claude => cmd
                 .env("CLAUDE_CONFIG_DIR", path)
                 .envs(PRIVACY.map(|key| (key, "1")))
@@ -825,6 +831,7 @@ mod tests {
         let tmp = Temp::new();
         for (provider, var) in [
             (Provider::Codex, "CODEX_HOME"),
+            (Provider::Grok, "GROK_HOME"),
             (Provider::Claude, "CLAUDE_CONFIG_DIR"),
         ] {
             let cmd = provider.command(&tmp.0);
@@ -838,6 +845,18 @@ mod tests {
                     assert!(cmd
                         .get_envs()
                         .any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new("1"))));
+                }
+            }
+            if provider == Provider::Grok {
+                for (key, value) in [
+                    ("GROK_TELEMETRY_ENABLED", "false"),
+                    ("GROK_TELEMETRY_TRACE_UPLOAD", "false"),
+                    ("GROK_ERROR_REPORTING", "false"),
+                    ("GROK_EXTERNAL_OTEL", "false"),
+                    ("GROK_DISABLE_AUTOUPDATER", "1"),
+                    ("GROK_DISABLE_EXPERIMENTS", "1"),
+                ] {
+                    assert!(cmd.get_envs().any(|(k, v)| k == key && v == Some(std::ffi::OsStr::new(value))));
                 }
             }
             if provider == Provider::Codex {

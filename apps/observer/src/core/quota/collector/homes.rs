@@ -105,6 +105,7 @@ fn parse(name: &str) -> Option<Provider> {
     match prefix {
         "claude" => Some(Provider::Claude),
         "codex" => Some(Provider::Codex),
+        "grok" => Some(Provider::Grok),
         _ => None,
     }
 }

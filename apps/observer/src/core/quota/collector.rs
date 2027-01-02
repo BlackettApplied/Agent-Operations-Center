@@ -51,6 +51,7 @@ pub enum Collect {
 pub enum Provider {
     Claude,
     Codex,
+    Grok,
 }
 
 impl Provider {
@@ -58,6 +59,7 @@ impl Provider {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Grok => "grok",
         }
     }
 }
@@ -126,12 +128,35 @@ impl Account {
         &mut self,
         folder: &Folder,
         claude: &mut providers::Claude,
+        grok: &mut super::grok::Live,
         gate: &QuotaGate,
     ) -> Result<bool, PassAborted> {
         gate.ensure_enabled()?;
         let limited = match folder.provider {
             Provider::Claude => claude.read(gate, &folder.path, self)?,
             Provider::Codex => providers::codex(gate, &folder.path, self)?,
+            Provider::Grok => {
+                let path = &folder.path;
+                if !path.join("auth.json").is_file() {
+                    self.logged_out = true;
+                } else if super::now_ms().saturating_sub(self.status_at)
+                    >= super::grok::INTERVAL.as_millis() as i64
+                {
+                    let r = grok.read(gate, path, || Some(Provider::Grok.command(path)))?;
+                    if grok.signed_out {
+                        self.logged_out = true;
+                    } else if let Some(r) = r {
+                        self.logged_out = false;
+                        self.status_at = r
+                            .observed_at
+                            .as_deref()
+                            .and_then(crate::outbox::time::rfc3339_to_ms)
+                            .unwrap_or_default();
+                        self.accept(r);
+                    }
+                }
+                false
+            }
         };
         gate.ensure_enabled()?;
         self.save(&folder.path).map_err(|_| {
@@ -175,6 +200,7 @@ pub(crate) fn set_enabled(data_dir: &Path, registration: Option<&str>) {
 #[derive(Default)]
 struct Worker {
     claude: HashMap<PathBuf, providers::Claude>,
+    grok: HashMap<PathBuf, super::grok::Live>,
     /// Per account: one account's rate limit must not silence the others.
     quiet_until: HashMap<PathBuf, Instant>,
     /// Tests: never start provider commands; reuse each account's last answer.
@@ -204,6 +230,7 @@ impl Worker {
         folders.retain(|f| !f.name.starts_with(".previous-"));
         let mut complete = count == folders.len() && count <= MAX_ACCOUNTS;
         folders.truncate(MAX_ACCOUNTS);
+        self.grok.retain(|path, _| folders.iter().any(|f| f.path == *path));
         self.claude
             .retain(|path, _| folders.iter().any(|f| f.path == *path));
         let now = Instant::now();
@@ -233,7 +260,8 @@ impl Worker {
                 .map_err(|_| PassAborted)?;
             if !self.quiet(&folder.path) {
                 let cache = self.claude.entry(folder.path.clone()).or_default();
-                if account.refresh(folder, cache, gate)? {
+                let grok = self.grok.entry(folder.path.clone()).or_default();
+                if account.refresh(folder, cache, grok, gate)? {
                     self.quiet_until
                         .insert(folder.path.clone(), Instant::now() + BACKOFF);
                 }
@@ -283,11 +311,16 @@ impl Collect {
             Self::List => {
                 println!("Folder\tProvider\tAccount\tPlan\tLogin expires\tState");
                 for f in folders {
+                    let provider = match f.provider {
+                        Provider::Claude => "Claude Code",
+                        Provider::Codex => "Codex",
+                        Provider::Grok => "Grok",
+                    };
                     if let Some(active) = f.name.strip_prefix(".previous-") {
                         println!("Conflicting logins: {} and {active}. Inspect both before removing either.", f.name);
                     }
                     let Ok(account) = Account::load(&f.path) else {
-                        println!("{}\t{}\t-\t-\t-\tunreadable", f.name, f.provider.name());
+                        println!("{}\t{}\t-\t-\t-\tunreadable", f.name, provider);
                         continue;
                     };
                     let r = account.last.as_ref();
@@ -305,7 +338,7 @@ impl Collect {
                     println!(
                         "{}\t{}\t{}\t{}\t{}\t{}",
                         f.name,
-                        f.provider.name(),
+                        provider,
                         label,
                         plan,
                         account.expires.as_deref().unwrap_or("-"),
@@ -389,7 +422,7 @@ fn login(
     let mut cmd = providers::login_command(folder.provider, &folder.path, locks);
     match folder.provider {
         Provider::Claude => cmd.args(["auth", "login"]),
-        Provider::Codex => cmd.args(["login", "--device-auth"]),
+        Provider::Codex | Provider::Grok => cmd.args(["login", "--device-auth"]),
     };
     cmd.stdin(terminal.try_clone().map_err(|e| e.to_string())?)
         .stdout(terminal.try_clone().map_err(|e| e.to_string())?)
@@ -399,9 +432,14 @@ fn login(
     }
     let mut account = Account::default();
     let mut claude = providers::Claude::default();
+    let mut grok = super::grok::Live::default();
     account
-        .refresh(folder, &mut claude, gate)
+        .refresh(folder, &mut claude, &mut grok, gate)
         .map_err(|_| PAUSED)?;
+    if folder.provider == Provider::Grok && account.last.is_none() && !account.logged_out {
+        account.accept(grok.login_identity().ok_or("could not verify the signed-in Grok account")?);
+        account.save(&folder.path).map_err(|e| e.to_string())?;
+    }
     if folder.provider == Provider::Claude && !claude.verified() {
         return Err("could not verify the signed-in Claude profile".into());
     }

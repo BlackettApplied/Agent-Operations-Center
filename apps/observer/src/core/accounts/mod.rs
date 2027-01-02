@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::quota::{
     self,
-    collector::{homes, providers, Provider},
+    collector::{homes, providers, Provider as Collector},
 };
 use crate::outbox::{
     api::default_data_dir,
@@ -32,6 +32,27 @@ use crate::outbox::{
 use login::{Home, Identity, Login, Storage};
 use switch::Generation;
 pub(crate) use switch::CODEX_JOURNAL;
+
+// Only providers with machine-local switching have slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    fn collector(self) -> Collector {
+        match self {
+            Self::Claude => Collector::Claude,
+            Self::Codex => Collector::Codex,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        self.collector().name()
+    }
+}
 
 type Result<T> = std::result::Result<T, &'static str>;
 const CHANGED: &str = "The login changed. Check the provider account before retrying.";

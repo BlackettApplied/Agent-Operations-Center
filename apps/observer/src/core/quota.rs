@@ -18,10 +18,12 @@
 //!   (`gemini`, and `3p` for Claude and GPT models); both are reported. Only that loopback hub is
 //!   ever asked, and its token is never stored or reported. Nothing is reported while no `agy` is
 //!   running (the server keeps the last figure).
+//! - **Grok**: the signed-in account's plan limits from `grok usage --json`.
 //!
-//! A background thread reads all three on its own schedule; snapshots take the cached answer.
+//! Snapshots take the background thread's cached readings.
 
 pub mod collector;
+pub(crate) mod grok;
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -405,6 +407,7 @@ fn collect_providers(
     gate: &QuotaGate,
     claude: &mut ClaudeLive,
     agy: &mut AgyLive,
+    grok: &mut grok::Live,
 ) -> Result<Vec<QuotaReading>, PassAborted> {
     let mut out = Vec::new();
     gate.ensure_enabled()?;
@@ -417,6 +420,9 @@ fn collect_providers(
     }
     gate.ensure_enabled()?;
     out.extend(agy.read(gate)?);
+    if let Some(r) = grok.machine(gate)? {
+        out.push(r);
+    }
     gate.ensure_enabled()?;
     Ok(out)
 }
@@ -427,7 +433,8 @@ fn spawn_quota_thread() {
         .spawn(|| {
             let mut claude = ClaudeLive::default();
             let mut agy = AgyLive;
-            GATE.run_loop(REFRESH, &NEVER_STOP, || collect_providers(&GATE, &mut claude, &mut agy));
+            let mut grok = grok::Live::default();
+            GATE.run_loop(REFRESH, &NEVER_STOP, || collect_providers(&GATE, &mut claude, &mut agy, &mut grok));
         });
 }
 

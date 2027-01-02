@@ -372,7 +372,7 @@ fn imported_claude_home_rebuilds_missing_state_without_login() {
     let gate = QuotaGate::new();
     gate.set_enabled(true, || {});
     account
-        .refresh(f, &mut providers::Claude::default(), &gate)
+        .refresh(f, &mut providers::Claude::default(), &mut Default::default(), &gate)
         .unwrap();
     assert_eq!(
         known_key(f).unwrap(),
@@ -610,4 +610,44 @@ fn a_rate_limited_account_does_not_quiet_the_others() {
     assert!(worker.quiet(&limited));
     assert!(!worker.quiet(Path::new("claude-2")));
     assert!(!worker.quiet(Path::new("codex-1")));
+}
+
+#[test]
+fn grok_staging_checks_the_account_and_uses_a_private_home() {
+    let tmp = Temp::new();
+    let provider = Provider::Grok;
+    let signed_in = |f: &Folder, id: &str| {
+        assert_eq!(f.provider, provider);
+        provider.configure(&f.path).unwrap();
+        let config = fs::read_to_string(f.path.join("config.toml")).unwrap();
+        for setting in [
+            "auto_update",
+            "telemetry",
+            "error_reporting",
+            "trace_upload",
+            "enabled",
+        ] {
+            assert!(config.contains(&format!("{setting} = false")));
+        }
+        let mut r = sample(id);
+        r.provider = QuotaProvider::Grok;
+        r.account = account_key("grok", id);
+        let mut a = Account::default();
+        a.accept(r.clone());
+        a.save(&f.path).unwrap();
+        Ok(r)
+    };
+    staged_login(&tmp.0, provider, None, |f, _| signed_in(f, "first")).unwrap();
+    let folders = inventory(&tmp.0).unwrap();
+    let f = &folders[0];
+    assert_eq!(f.name, "grok-1");
+    assert!(staged_login(&tmp.0, provider, None, |f, _| signed_in(f, "first")).is_err());
+    assert!(staged_login(&tmp.0, provider, Some(f), |stage, _| signed_in(stage, "other")).is_err());
+    assert_eq!(known_key(f).unwrap(), account_key("grok", "first"));
+    let mut a = Account::load(&f.path).unwrap();
+    let gate = QuotaGate::new();
+    gate.set_enabled(true, || {});
+    a.refresh(f, &mut Default::default(), &mut Default::default(), &gate)
+        .unwrap();
+    assert!(a.reading().unwrap().signed_out);
 }
