@@ -79,7 +79,12 @@ pub fn write(db_path: &Path, rec: &InboxRecord) -> Result<(), String> {
         nanos,
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed),
-        if rec.provider == "codex" { "codex" } else { "claude_code" }
+        match rec.provider.as_str() {
+            "claude" | "claude_code" => "claude_code",
+            "codex" => "codex",
+            "grok" => "grok",
+            _ => "other",
+        }
     );
     let tmp = dir.join(format!("{stem}.tmp"));
     let dst = dir.join(format!("{stem}.json"));
@@ -90,11 +95,11 @@ pub fn write(db_path: &Path, rec: &InboxRecord) -> Result<(), String> {
     })
 }
 
-/// Spooled events older than a minute, per provider `(claude_code, codex)`: the daemon is
+/// Spooled events older than a minute, per provider `(claude_code, codex, grok)`: the daemon is
 /// not draining the spool. Zero when healthy, and back to zero as soon as it drains.
-pub fn backlog(db_path: &Path) -> (u64, u64) {
+pub fn backlog(db_path: &Path) -> (u64, u64, u64) {
     let cutoff = crate::outbox::time::now_ms().saturating_sub(BACKLOG_AFTER_MS);
-    let (mut claude, mut codex) = (0, 0);
+    let (mut claude, mut codex, mut grok) = (0, 0, 0);
     for path in pending_files(&spool_dir(db_path)) {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
         let mut parts = stem.split('-');
@@ -104,10 +109,12 @@ pub fn backlog(db_path: &Path) -> (u64, u64) {
         }
         match parts.nth(3) {
             Some("codex") => codex += 1,
-            _ => claude += 1,
+            Some("grok") => grok += 1,
+            Some("claude_code") => claude += 1,
+            _ => {}
         }
     }
-    (claude, codex)
+    (claude, codex, grok)
 }
 
 /// Move spooled events into `hook_inbox`, oldest first. Returns how many were moved.
@@ -192,9 +199,11 @@ mod tests {
         let mut claude = rec(now - 90_000, "Stop");
         claude.provider = "claude_code".into();
         write(&db_path, &claude).unwrap();
-        assert_eq!(backlog(&db_path), (1, 1));
+        claude.provider = "grok".into();
+        write(&db_path, &claude).unwrap();
+        assert_eq!(backlog(&db_path), (1, 1, 1));
         drain(&conn, &db_path).unwrap();
-        assert_eq!(backlog(&db_path), (0, 0));
+        assert_eq!(backlog(&db_path), (0, 0, 0));
         let _ = fs::remove_dir_all(&dir);
     }
 }

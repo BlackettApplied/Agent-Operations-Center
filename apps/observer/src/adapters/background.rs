@@ -66,6 +66,7 @@ static SCAN_SOON: AtomicBool = AtomicBool::new(false);
 const AGENT_BINS: &[&str] = &[
     "agy",
     "codex",
+    "grok",
     "claude",
     "gemini",
     "cursor-agent",
@@ -164,6 +165,7 @@ pub fn wants_agent_pid(event: &str) -> bool {
             | "UserPromptSubmit"
             | "Stop"
             | "Interrupt"
+            | "StopCancelled"
             | "StopFailure"
             | "SubagentStart"
             | "SubagentStop"
@@ -271,6 +273,14 @@ fn refresh_context(provider: &str, session_id: &str, st: &mut BgState, budget: u
             }
             let Some(p) = st.transcript_path.clone() else { return 0 };
             (std::path::PathBuf::from(p), Format::Claude { session_id }, None)
+        }
+        "grok" => {
+            let Some(home) = crate::core::platform::grok_home() else { return 0 };
+            if let Some((title, bytes)) = super::context::grok_title(&home, session_id, budget) {
+                st.title = Some(title);
+                return bytes;
+            }
+            return 0;
         }
         "codex" => match super::context::codex_thread(session_id) {
             Some((title, Some(rollout))) => (rollout, Format::Codex, title),
@@ -397,6 +407,7 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     let provider = match row.record.provider.as_str() {
         "claude_code" | "claude" => "claude_code",
         "codex" => "codex",
+        "grok" => "grok",
         _ => return Ok(()),
     };
     let fields: AllowlistedHookFields =
@@ -468,6 +479,11 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
         }
         "SubagentStop" => {
             if let Some(id) = fields.agent_id.as_deref() {
+                if provider == "grok" {
+                    if let Some(inv) = st.inventory.as_mut() {
+                        changed |= inv.tasks.remove(id).is_some();
+                    }
+                }
                 if st.subagents.remove(id).is_some() {
                     changed = true;
                 }
@@ -522,7 +538,7 @@ pub fn observe_row(conn: &Connection, row: &InboxRow) -> Result<(), String> {
     }
 
     match event {
-        "Stop" | "StopFailure" => TURN_ENDED.store(true, Ordering::Release),
+        "Stop" | "StopFailure" | "StopCancelled" => TURN_ENDED.store(true, Ordering::Release),
         "SubagentStop" | "SessionStart" | "UserPromptSubmit" => SCAN_SOON.store(true, Ordering::Release),
         _ => {}
     }
@@ -711,6 +727,12 @@ fn agent_kind_argv(name: &str, argv: &[String]) -> Option<String> {
         }
     }
     let kind = kind?;
+    if kind == "grok" && matches!(
+        argv.get(sub_index).map(String::as_str),
+        Some("host-server" | "usage" | "login" | "whoami" | "help" | "--version")
+    ) {
+        return None;
+    }
 
     // Long-lived helpers are not background work: Electron helper processes, MCP servers,
     // and app servers.
@@ -825,7 +847,7 @@ fn adopt_claude_sessions_in(
         };
         // Announce before keeping any state: a session's context is only ever queued behind
         // its start, so there must be no state (and no context) if the start never got queued.
-        if !claude_announced(conn, session_id) {
+        if !announced(conn, "claude_code", session_id) {
             announce_registry_session(conn, &v, session_id, pid_u32, pid_start)?;
         }
         if st.root_pid.is_none()
@@ -884,12 +906,12 @@ fn finish_process_exit(
         "codex" => {
             super::codex::end_if_headless(&tx, &entry.session_id, process, meta)?;
         }
-        "claude_code" => {
+        "claude_code" | "grok" => {
             // Headless runs end with `process_gone`. Any other Claude session whose process is
             // gone never ended either (killed, crashed, terminal closed): it gets the synthetic
             // SessionEnd it always has, so it doesn't stay Working on the wall.
             if !super::claude::end_if_headless(&tx, &entry.session_id, process, meta)? {
-                end_exited_claude_session(&tx, &entry.session_id, now_ms)?;
+                end_exited_session(&tx, &entry.provider, &entry.session_id, now_ms)?;
             }
         }
         _ => {}
@@ -899,8 +921,8 @@ fn finish_process_exit(
 }
 
 /// Queue a synthetic `SessionEnd` for a Claude session whose process exited without one.
-fn end_exited_claude_session(conn: &Connection, session_id: &str, now_ms: i64) -> Result<(), String> {
-    if !claude_announced(conn, session_id) {
+fn end_exited_session(conn: &Connection, provider: &str, session_id: &str, now_ms: i64) -> Result<(), String> {
+    if !announced(conn, provider, session_id) {
         return Ok(());
     }
     let fields = AllowlistedHookFields {
@@ -909,8 +931,8 @@ fn end_exited_claude_session(conn: &Connection, session_id: &str, now_ms: i64) -
         reason: Some("process_exited".into()),
         ..Default::default()
     };
-    insert_inbox(conn, "SessionEnd", &fields, now_ms)?;
-    tracing::info!(session_id, "Claude process exited without SessionEnd; ending the session");
+    insert_inbox(conn, provider, "SessionEnd", &fields, now_ms)?;
+    tracing::info!(session_id, provider, "agent process exited without SessionEnd; ending the session");
     Ok(())
 }
 
@@ -951,8 +973,8 @@ pub(super) fn enqueue_process_end(
 }
 
 /// Whether the Claude adapter has already announced this session (sent `session.started`).
-fn claude_announced(conn: &Connection, session_id: &str) -> bool {
-    store::adapter_state_get(conn, "claude_code", session_id)
+fn announced(conn: &Connection, provider: &str, session_id: &str) -> bool {
+    store::adapter_state_get(conn, provider, session_id)
         .ok()
         .flatten()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
@@ -1005,21 +1027,21 @@ fn announce_registry_session(
         agent_pid_start: Some(pid_start),
         ..Default::default()
     };
-    insert_inbox(conn, "SessionStart", &fields, now)?;
+    insert_inbox(conn, "claude_code", "SessionStart", &fields, now)?;
     if busy {
         fields.hook_event_name = Some("UserPromptSubmit".into());
         fields.source = None;
-        insert_inbox(conn, "UserPromptSubmit", &fields, now)?;
+        insert_inbox(conn, "claude_code", "UserPromptSubmit", &fields, now)?;
     }
     tracing::info!(session_id, project = ?fields.project, busy, "announced a running Claude session from its registry file");
     Ok(())
 }
 
-fn insert_inbox(conn: &Connection, event: &str, fields: &AllowlistedHookFields, now_ms: i64) -> Result<(), String> {
+fn insert_inbox(conn: &Connection, provider: &str, event: &str, fields: &AllowlistedHookFields, now_ms: i64) -> Result<(), String> {
     let json = serde_json::to_string(fields).map_err(|e| format!("serialize fields: {e}"))?;
     conn.execute(
-        "INSERT INTO hook_inbox (received_at, provider, event, fields_json, corr_hash) VALUES (?1, 'claude_code', ?2, ?3, NULL)",
-        params![now_ms.to_string(), event, json],
+        "INSERT INTO hook_inbox (received_at, provider, event, fields_json, corr_hash) VALUES (?1, ?2, ?3, ?4, NULL)",
+        params![now_ms.to_string(), provider, event, json],
     )
     .map_err(|e| format!("insert synthetic {event}: {e}"))?;
     Ok(())
@@ -1196,6 +1218,7 @@ impl BackgroundScanner {
         let mut matched_orphans: Vec<(usize, Pid)> = Vec::new();
         {
             let mut claude_live: HashMap<&str, usize> = HashMap::new();
+            let mut grok_live = HashMap::new();
             let mut codex_live: HashMap<&str, usize> = HashMap::new();
             for (i, e) in entries.iter().enumerate() {
                 if roots[i].is_none() {
@@ -1205,13 +1228,16 @@ impl BackgroundScanner {
                     "claude_code" => {
                         claude_live.insert(e.session_id.as_str(), i);
                     }
+                    "grok" => {
+                        grok_live.insert(e.session_id.as_str(), i);
+                    }
                     "codex" => {
                         codex_live.insert(e.session_id.as_str(), i);
                     }
                     _ => {}
                 }
             }
-            if !claude_live.is_empty() || !codex_live.is_empty() {
+            if !claude_live.is_empty() || !codex_live.is_empty() || !grok_live.is_empty() {
                 let mut candidates: Vec<Pid> = Vec::new();
                 for (&pid, p) in self.sys.processes() {
                     if from_roots.contains(&pid) || matches!(p.status(), ProcessStatus::Zombie) {
@@ -1272,6 +1298,8 @@ impl BackgroundScanner {
                             [
                                 env_value(env, "CLAUDE_CODE_SESSION_ID")
                                     .and_then(|sid| claude_live.get(sid).copied()),
+                                env_value(env, "GROK_SESSION_ID")
+                                    .and_then(|sid| grok_live.get(sid).copied()),
                                 env_value(env, "CODEX_THREAD_ID")
                                     .and_then(|sid| codex_live.get(sid).copied()),
                             ]
@@ -1365,7 +1393,11 @@ impl BackgroundScanner {
                 false,
                 ProcessRefreshKind::nothing().with_environ(UpdateKind::Always),
             );
-            let var = if claude_root { "CLAUDE_CODE_SESSION_ID" } else { "CODEX_THREAD_ID" };
+            let var = match entries[i].provider.as_str() {
+                "claude_code" => "CLAUDE_CODE_SESSION_ID",
+                "grok" => "GROK_SESSION_ID",
+                _ => "CODEX_THREAD_ID",
+            };
             for (kind, start, pid) in &t.found {
                 let sid = self.sys.process(*pid).and_then(|p| env_value(p.environ(), var));
                 let target = sid
@@ -1466,7 +1498,7 @@ impl BackgroundScanner {
             if e.state.inventory.as_ref().is_some_and(|inv| now_ms - inv.at_ms > SUBAGENT_EXPIRY_MS) {
                 e.state.inventory = None;
             }
-            // Claude's own inventory adds what the walk can't see (in-process background
+            // The hook inventory adds what the walk can't see (in-process background
             // agents, workflows, scheduled wakeups), and stands in for the walk when the
             // agent process is unknown.
             if let (false, Some(inv)) = (root_dead, e.state.inventory.as_ref()) {
@@ -1475,7 +1507,7 @@ impl BackgroundScanner {
                     *counts.entry(kind.as_str()).or_default() += 1;
                 }
                 for (kind, n) in counts {
-                    if root.is_some() && walk_visible(kind) {
+                    if e.provider != "grok" && root.is_some() && walk_visible(kind) {
                         if kind == "shell" {
                             tally.corroborate_shells(n, inv.at_ms);
                         }
@@ -2106,7 +2138,7 @@ mod tests {
 
     #[test]
     fn dead_headless_process_ends_once_and_can_resume() {
-        for provider in ["codex", "claude_code"] {
+        for provider in ["codex", "claude_code", "grok"] {
             let fields = hook_fields(Some(false), Some(GONE_PROCESS));
             let conn = start_turn(provider, &fields);
             let mut tool = fields.clone();
@@ -2367,6 +2399,8 @@ mod tests {
 
     #[test]
     fn wants_pid_only_on_low_frequency_events() {
+        assert_eq!(agent_kind_argv("grok", &["Grok.exe".into(), "-p".into()]).as_deref(), Some("grok"));
+        assert!(agent_kind_argv("grok", &["grok".into(), "usage".into()]).is_none());
         assert!(wants_agent_pid("Stop"));
         assert!(wants_agent_pid("UserPromptSubmit"));
         assert!(!wants_agent_pid("PreToolUse"));

@@ -12,10 +12,10 @@ use super::emit as emit_impl;
 use super::hooks as hooks_impl;
 use super::signal as signal_impl;
 
-/// Arguments for `aoc emit --provider claude_code|codex --event <HookEvent>`.
+/// Arguments for `aoc emit --provider claude_code|codex|grok --event <HookEvent>`.
 #[derive(Debug, Clone, Args)]
 pub struct EmitArgs {
-    /// Agent provider: `claude_code` (alias: `claude`) or `codex`.
+    /// Agent provider: `claude_code` (alias: `claude`), `codex` or `grok`.
     #[arg(long)]
     pub provider: String,
     /// Raw hook event name (e.g. `PreToolUse`, `PermissionRequest`, `SessionStart`, `Stop`).
@@ -43,10 +43,10 @@ pub enum HooksAction {
 
 #[derive(Debug, Clone, Args)]
 pub struct HooksTargetArgs {
-    /// Agent provider: `claude_code` (alias: `claude`) or `codex`.
+    /// Agent provider: `claude_code` (alias: `claude`), `codex` or `grok`.
     #[arg(long, default_value = "claude_code")]
     pub provider: String,
-    /// Optional override path to the provider settings file (Claude `settings.json` or Codex `hooks.json`).
+    /// Optional override path to the provider settings or hooks file.
     #[arg(long)]
     pub settings: Option<PathBuf>,
     /// Optional override for the `aoc` binary path written into hook commands.

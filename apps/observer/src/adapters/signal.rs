@@ -180,47 +180,35 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
 }
 
 /// Resolve the calling agent session per `plans/protocol-v0.md` §6:
-/// 1. Walk process ancestry to the nearest `claude`/`codex` process.
-/// 2. Use ONLY that provider's session env var (`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`/`CODEX_SESSION_ID`).
-/// 3. If no ancestor matches, only accept env vars when unambiguous (never pick when both are present).
-/// 4. Otherwise fall back to machine-scoped (`session: null`).
+/// Use the nearest agent's session variable. Without a visible agent process, only
+/// one provider's session id can be present for the result to be unambiguous.
 pub fn resolve_calling_session() -> ResolvedSession {
     resolve_with_ancestry(&agent_ancestry())
 }
 
 fn resolve_with_ancestry(ancestry: &AgentAncestry) -> ResolvedSession {
-    let claude_env = read_nonempty_env("CLAUDE_CODE_SESSION_ID");
-    let codex_env =
-        read_nonempty_env("CODEX_THREAD_ID").or_else(|| read_nonempty_env("CODEX_SESSION_ID"));
+    resolve_session(ancestry, &EnvLookup)
+}
 
-    if let Some(nearest) = ancestry.nearest {
-        return match nearest {
-            "claude_code" => match claude_env {
-                Some(id) => ResolvedSession {
-                    provider: Some("claude_code".to_string()),
-                    session_id: Some(id),
-                },
-                None => machine_scoped(),
-            },
-            "codex" => match codex_env {
-                Some(id) => ResolvedSession {
-                    provider: Some("codex".to_string()),
-                    session_id: Some(id),
-                },
-                None => machine_scoped(),
-            },
-            _ => machine_scoped(),
-        };
+const AGENTS: [&str; 3] = ["claude_code", "codex", "grok"];
+
+fn session_id(provider: &str, env: &dyn Env) -> Option<String> {
+    match provider {
+        "claude_code" => env.get("CLAUDE_CODE_SESSION_ID"),
+        "codex" => env.get("CODEX_THREAD_ID").or_else(|| env.get("CODEX_SESSION_ID")),
+        "grok" => env.get("GROK_SESSION_ID"),
+        _ => None,
     }
+}
 
-    // No agent process in ancestry: only use env var when unambiguous (protocol-v0 §6 rule 3).
-    match (claude_env, codex_env) {
-        (Some(id), None) => ResolvedSession {
-            provider: Some("claude_code".to_string()),
-            session_id: Some(id),
-        },
-        (None, Some(id)) => ResolvedSession {
-            provider: Some("codex".to_string()),
+fn resolve_session(ancestry: &AgentAncestry, env: &dyn Env) -> ResolvedSession {
+    let mut ids = AGENTS
+        .into_iter()
+        .filter(|p| ancestry.nearest.is_none_or(|nearest| *p == nearest))
+        .filter_map(|p| session_id(p, env).map(|id| (p, id)));
+    match (ids.next(), ids.next()) {
+        (Some((p, id)), None) => ResolvedSession {
+            provider: Some(p.into()),
             session_id: Some(id),
         },
         _ => machine_scoped(),
@@ -230,7 +218,7 @@ fn resolve_with_ancestry(ancestry: &AgentAncestry) -> ResolvedSession {
 /// What the process tree says about who is running this command.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AgentAncestry {
-    /// Nearest agent process above us (`claude_code`, `codex`, `antigravity`).
+    /// Nearest agent process above us (`claude_code`, `codex`, `grok`, `antigravity`).
     pub nearest: Option<&'static str>,
     /// An agent further up that started the nearest one from its shell (`claude -p` run by
     /// agy run by Claude, `codex exec` from Claude, ...). Its run reports to that agent.
@@ -245,9 +233,8 @@ enum AncestorKind {
     Other,
 }
 
-/// Nearest agent, then the first agent above it with a shell in between. Agents nest through
-/// their shell tool; a wrapper (`node codex` -> native `codex`, an app-server daemon pair) or an
-/// app spawning its CLI sits directly above, so it is never mistaken for a launcher.
+/// A shell can exec another agent directly. Require a shell between two processes of
+/// the same provider to distinguish nested runs from wrappers and app-server pairs.
 fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>) -> AgentAncestry {
     let mut out = AgentAncestry::default();
     let mut shell_since_nearest = false;
@@ -255,7 +242,8 @@ fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>) -> AgentAncestry
         match (out.nearest, kind) {
             (None, AncestorKind::Agent { provider, .. }) => out.nearest = Some(provider),
             (Some(_), AncestorKind::Shell) => shell_since_nearest = true,
-            (Some(_), AncestorKind::Agent { provider, gui: false }) if shell_since_nearest => {
+            (Some(inner), AncestorKind::Agent { provider, gui: false })
+                if shell_since_nearest || inner != provider => {
                 out.launcher = Some(provider);
                 break;
             }
@@ -321,6 +309,7 @@ fn provider_label(provider: &str) -> &'static str {
     match provider {
         "claude_code" => "Claude Code",
         "codex" => "Codex",
+        "grok" => "Grok",
         "antigravity" => "Antigravity",
         _ => "another agent",
     }
@@ -330,13 +319,17 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
     let name_raw = proc_info.name().to_string_lossy().to_ascii_lowercase();
     let name = name_raw.strip_suffix(".exe").unwrap_or(&name_raw);
 
-    if name == "claude" || name == "claude-code" || name.starts_with("claude-") {
+    let argv0 = proc_info.cmd().first().map(|arg| program_base(&arg.to_string_lossy()));
+    if argv0.as_deref() == Some("claude") || name == "claude" || name == "claude-code" || name.starts_with("claude-") {
         return Some("claude_code");
+    }
+    if argv0.as_deref() == Some("grok") || name == "grok" || name.starts_with("grok-") {
+        return Some("grok");
     }
     if name == "agy" {
         return Some("antigravity");
     }
-    if name == "codex"
+    if argv0.as_deref() == Some("codex") || name == "codex"
         || name == "codex-cli"
         || name.starts_with("codex-")
         || name.starts_with("codex ")
@@ -357,6 +350,9 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
             let base = base.strip_suffix(".cjs").unwrap_or(base);
             if base == "claude" || base == "claude-code" || a.contains("@anthropic-ai/claude-code") {
                 return Some("claude_code");
+            }
+            if base == "grok" {
+                return Some("grok");
             }
             if base == "codex" || base == "codex-cli" || a.contains("@openai/codex") {
                 return Some("codex");
@@ -560,20 +556,15 @@ impl Env for EnvLookup {
 /// started by another session of the same agent (only checkable where the own id is known
 /// independently, i.e. in hooks).
 fn parent_agent(provider: &str, own_session_id: Option<&str>, env: &dyn Env) -> Option<&'static str> {
-    let claude_parent_id = env.get("CLAUDE_CODE_SESSION_ID");
-    let claude_marker = env.get("CLAUDECODE").as_deref() == Some("1") || claude_parent_id.is_some();
-    let codex_parent_id = env.get("CODEX_THREAD_ID").or_else(|| env.get("CODEX_SESSION_ID"));
-    let differs = |inherited: &Option<String>| match (inherited, own_session_id) {
-        (Some(inh), Some(own)) => inh != own,
-        _ => false,
-    };
-    match provider {
-        "codex" if claude_marker => Some("Claude Code"),
-        "codex" if differs(&codex_parent_id) => Some("another Codex session"),
-        "claude_code" if codex_parent_id.is_some() => Some("Codex"),
-        "claude_code" if differs(&claude_parent_id) => Some("another Claude Code session"),
-        _ => None,
+    if let Some((parent, _)) = parent_session_with_env(provider, own_session_id, env) {
+        return Some(match parent {
+            "claude_code" if provider == parent => "another Claude Code session",
+            "codex" if provider == parent => "another Codex session",
+            "grok" if provider == parent => "another Grok session",
+            _ => provider_label(parent),
+        });
     }
+    (provider != "claude_code" && env.get("CLAUDECODE").as_deref() == Some("1")).then_some("Claude Code")
 }
 
 /// The session that launched this run, from inherited agent env: `(provider, session id)`.
@@ -597,18 +588,25 @@ pub(crate) fn nearest_parent(
     }
 }
 
-/// The session that launched a headless Claude run from another Claude session. Claude gives its
+/// A same-provider parent can disappear from the hook environment when the agent gives its
 /// hooks its own session id, so the launcher's is only left in what the run was started with.
 /// Interactive sessions don't count: an editor opened from an agent's shell passes that shell's
 /// environment to every session in it.
-pub(crate) fn claude_launcher(
+pub(crate) fn headless_launcher(
+    provider: &str,
     own_session_id: Option<&str>,
     attended: Option<bool>,
     started_with: impl FnOnce(&str) -> Option<String>,
 ) -> Option<Parent> {
     let own = own_session_id.filter(|_| attended == Some(false))?;
-    let id = started_with("CLAUDE_CODE_SESSION_ID")?;
-    (id != own).then_some(("claude_code", id))
+    let (provider, name) = match provider {
+        "claude_code" => ("claude_code", "CLAUDE_CODE_SESSION_ID"),
+        "grok" => ("grok", "GROK_SESSION_ID"),
+        "codex" => ("codex", "CODEX_THREAD_ID"),
+        _ => return None,
+    };
+    let id = started_with(name)?;
+    (id != own).then_some((provider, id))
 }
 
 fn parent_session_with_env(
@@ -616,23 +614,22 @@ fn parent_session_with_env(
     own_session_id: Option<&str>,
     env: &dyn Env,
 ) -> Option<(&'static str, String)> {
-    let claude_parent_id = env.get("CLAUDE_CODE_SESSION_ID");
-    let codex_parent_id = env.get("CODEX_THREAD_ID").or_else(|| env.get("CODEX_SESSION_ID"));
-    let differs = |inh: &str| own_session_id.is_some_and(|own| own != inh);
-    match provider {
-        "codex" => nearest_parent(
-            claude_parent_id.map(|id| ("claude_code", id)),
-            codex_parent_id.filter(|id| differs(id)).map(|id| ("codex", id)),
-            || env.launcher_agent(),
-        ),
-        "claude_code" => {
-            if let Some(id) = codex_parent_id {
-                return Some(("codex", id));
-            }
-            claude_parent_id.filter(|id| differs(id)).map(|id| ("claude_code", id))
-        }
-        _ => None,
+    if !AGENTS.contains(&provider) {
+        return None;
     }
+    let mut candidates = AGENTS.into_iter().filter_map(|p| {
+        let id = session_id(p, env)?;
+        (provider != p || own_session_id.is_some_and(|own| own != id)).then_some((p, id))
+    });
+    let first = candidates.next()?;
+    let Some(second) = candidates.next() else {
+        return Some(first);
+    };
+    let launcher = env.launcher_agent()?;
+    [first, second]
+        .into_iter()
+        .chain(candidates)
+        .find(|(p, _)| *p == launcher)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -653,6 +650,7 @@ const SHELL_TOOL_NAMES: &[&str] = &[
     "powershell",
     "shell",
     "exec_command",
+    "run_terminal_command",
     "local_shell",
     "shell_command",
 ];
@@ -928,7 +926,7 @@ mod hook_fallback_tests {
     }
 
     #[test]
-    fn launcher_needs_a_shell_between_agents() {
+    fn launcher_skips_wrappers_and_desktop_apps() {
         use AncestorKind::*;
         let agent = |provider| Agent { provider, gui: false };
         // The incident: aoc <- zsh <- claude -p <- bash (agy's script) <- agy <- zsh <- claude.
@@ -978,6 +976,75 @@ mod hook_fallback_tests {
     }
 
     #[test]
+    fn nested_agents_use_the_inner_shell_and_direct_parent() {
+        use AncestorKind::*;
+        let agent = |provider| Agent { provider, gui: false };
+        let vars = [
+            ("claude_code", "CLAUDE_CODE_SESSION_ID"),
+            ("codex", "CODEX_THREAD_ID"),
+            ("grok", "GROK_SESSION_ID"),
+        ];
+        for (inner, own) in vars {
+            for (outer, parent) in vars {
+                let tree = scan_ancestry([Shell, agent(inner), Shell, agent(outer)]);
+                assert_eq!(tree.launcher, Some(outer));
+                let shell = FakeEnv(vec![(own, "child"), (parent, "parent")]);
+                let current = resolve_session(&tree, &shell);
+                assert_eq!(current.provider.as_deref(), Some(inner));
+                assert_eq!(current.session_id.as_deref(), Some("child"));
+                let expected = Some((outer, "parent".into()));
+                if inner == outer {
+                    assert_eq!(
+                        headless_launcher(inner, Some("child"), Some(false), |name| (name == parent)
+                            .then(|| "parent".into())),
+                        expected
+                    );
+                } else {
+                    assert_eq!(scan_ancestry([agent(inner), agent(outer)]).launcher, Some(outer));
+                    assert_eq!(parent_session_with_env(inner, Some("child"), &shell), expected);
+                    assert_eq!(
+                        parent_agent(inner, Some("child"), &shell),
+                        Some(provider_label(outer))
+                    );
+                    assert!(resolve_session(&AgentAncestry::default(), &shell)
+                        .provider
+                        .is_none());
+                    assert!(resolve_session(&tree, &FakeEnv(vec![(parent, "parent")]))
+                        .provider
+                        .is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_agents_follow_the_launcher_not_environment_order() {
+        struct Mixed(&'static str);
+        impl Env for Mixed {
+            fn get(&self, var: &str) -> Option<String> {
+                Some(var.into())
+            }
+            fn launcher_agent(&self) -> Option<&'static str> {
+                Some(self.0)
+            }
+        }
+        for inner in AGENTS {
+            for outer in AGENTS.into_iter().filter(|p| *p != inner) {
+                let env = Mixed(outer);
+                let id = session_id(inner, &env);
+                assert_eq!(
+                    parent_session_with_env(inner, id.as_deref(), &env),
+                    Some((outer, session_id(outer, &env).unwrap()))
+                );
+            }
+        }
+        let cmd = json!({"session_id":"child","tool_name":"run_terminal_command",
+            "tool_input":{"command":"aoc signal --clear"}});
+        let rec = fallback_no_env("grok", "PostToolUse", cmd.as_object().unwrap(), 1).unwrap();
+        assert!(rec.fields_json.contains("grok"));
+    }
+
+    #[test]
     fn nested_runs_are_detected() {
         let from_claude = FakeEnv(vec![("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "c1")]);
         assert_eq!(parent_agent("codex", Some("x1"), &from_claude), Some("Claude Code"));
@@ -1024,12 +1091,12 @@ mod hook_fallback_tests {
             move |name: &str| id.filter(|_| name == "CLAUDE_CODE_SESSION_ID")
         };
         let lead = Some(("claude_code", "lead".to_string()));
-        assert_eq!(claude_launcher(Some("run"), Some(false), with(Some("lead"))), lead);
-        assert_eq!(claude_launcher(Some("run"), Some(false), with(Some("run"))), None);
-        assert_eq!(claude_launcher(Some("run"), Some(false), with(None)), None);
-        assert_eq!(claude_launcher(None, Some(false), with(Some("lead"))), None);
+        assert_eq!(headless_launcher("claude_code", Some("run"), Some(false), with(Some("lead"))), lead);
+        assert_eq!(headless_launcher("claude_code", Some("run"), Some(false), with(Some("run"))), None);
+        assert_eq!(headless_launcher("claude_code", Some("run"), Some(false), with(None)), None);
+        assert_eq!(headless_launcher("claude_code", None, Some(false), with(Some("lead"))), None);
         for attended in [Some(true), None] {
-            assert_eq!(claude_launcher(Some("run"), attended, with(Some("lead"))), None);
+            assert_eq!(headless_launcher("claude_code", Some("run"), attended, with(Some("lead"))), None);
         }
     }
 

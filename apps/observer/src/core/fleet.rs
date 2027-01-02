@@ -164,6 +164,7 @@ fn caller() -> Option<SessionRef> {
     let provider = match session.provider?.as_str() {
         "claude_code" => Provider::ClaudeCode,
         "codex" => Provider::Codex,
+        "grok" => Provider::Grok,
         _ => return None,
     };
     Some(SessionRef { provider, id: session.session_id? })
@@ -362,6 +363,7 @@ fn resume(f: &FleetFound) -> Option<String> {
     (f.thread.state == "closed").then(|| match f.session.provider {
         Provider::ClaudeCode => format!("claude --resume {id}"),
         Provider::Codex => format!("codex resume {id}"),
+        Provider::Grok => format!("grok --resume {id}"),
     })
 }
 
@@ -471,6 +473,9 @@ mod tests {
             excerpt: Some("the cache was stale".into()),
             excerpt_age_s: Some(4 * 86_400),
         };
+        let mut grok = found("closed");
+        grok.session.provider = Provider::Grok;
+        assert_eq!(resume(&grok).as_deref(), Some("grok --resume s-1"));
         assert_eq!(
             show_found(&FleetFindResponse { found: vec![found("closed"), found("idle")], more: 2 }),
             "a1b2c3d4 \"Fix the loader\" | Loader: cache | closed | desktop | app (dev) | 3d ago\n    \

@@ -27,7 +27,6 @@ use sha2::{Digest, Sha256};
 use super::emit::AllowlistedHookFields;
 use super::store::{self, EnqueueMeta, InboxRow};
 
-const PROVIDER_CLAUDE: &str = "claude_code";
 const MAX_PENDING_TOOLS: usize = 64;
 const MAX_OPEN_PERMISSIONS: usize = 64;
 
@@ -55,16 +54,16 @@ struct ClaudeSessionState {
 }
 
 impl ClaudeSessionState {
-    fn load(conn: &Connection, session_id: &str) -> Result<Self, String> {
-        Ok(store::adapter_state_get(conn, PROVIDER_CLAUDE, session_id)?
+    fn load(conn: &Connection, provider: &str, session_id: &str) -> Result<Self, String> {
+        Ok(store::adapter_state_get(conn, provider, session_id)?
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default())
     }
 
-    fn save(&self, conn: &Connection, session_id: &str) -> Result<(), String> {
+    fn save(&self, conn: &Connection, provider: &str, session_id: &str) -> Result<(), String> {
         let json = serde_json::to_string(self)
             .map_err(|e| format!("serialize ClaudeSessionState: {e}"))?;
-        store::adapter_state_put(conn, PROVIDER_CLAUDE, session_id, &json)
+        store::adapter_state_put(conn, provider, session_id, &json)
     }
 
     fn clear_turn(&mut self) -> Option<String> {
@@ -81,7 +80,8 @@ pub(super) fn end_if_headless(
     process: (u32, u64),
     meta: EnqueueMeta,
 ) -> Result<bool, String> {
-    let mut state = ClaudeSessionState::load(conn, session_id)?;
+    let Some(provider) = meta.provider.clone() else { return Ok(false) };
+    let mut state = ClaudeSessionState::load(conn, &provider, session_id)?;
     if !state.announced
         || state.attended != Some(false)
         || state.ended_process.is_some_and(|ended| super::background::same_process(ended, process))
@@ -93,7 +93,7 @@ pub(super) fn end_if_headless(
     state.announced = false;
     state.ended_process = Some(process);
     super::background::enqueue_process_end(conn, meta, turn_id)?;
-    state.save(conn, session_id)?;
+    state.save(conn, &provider, session_id)?;
     Ok(true)
 }
 
@@ -119,24 +119,66 @@ struct OpenPermission {
     request_id: String,
 }
 
-/// Normalize one Claude Code inbox row and enqueue any resulting wire event(s).
+/// Normalize one Claude Code or Grok inbox row and enqueue any resulting wire event(s).
 pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize, String> {
-    let fields: AllowlistedHookFields =
+    let mut fields: AllowlistedHookFields =
         serde_json::from_str(&row.record.fields_json).unwrap_or_default();
 
     let Some(session_id) = fields.session_id.clone().filter(|s| !s.is_empty()) else {
         tracing::debug!(
             row_id = row.id,
             event = %row.record.event,
-            "skipping Claude hook row without session_id"
+            "skipping hook row without session_id"
         );
         return Ok(0);
     };
 
-    let mut state = ClaudeSessionState::load(conn, &session_id)?;
+    let grok = row.record.provider == "grok";
+    let provider = if grok { "grok" } else { "claude_code" };
+    let mut state = ClaudeSessionState::load(conn, provider, &session_id)?;
 
     let mut state_dirty = false;
-    let event_name = row.record.event.as_str();
+    let mut event_name = row.record.event.as_str();
+    if grok {
+        if matches!(event_name, "Stop" | "StopFailure" | "StopCancelled")
+            && fields.prompt_id.as_ref().zip(state.current_turn_id.as_ref()).is_some_and(|(end, current)| end != current)
+        {
+            return Ok(0);
+        }
+        if event_name == "Notification" {
+            if fields.notification_type.as_deref() != Some("permission_prompt") {
+                return Ok(0);
+            }
+            event_name = "PermissionRequest";
+        }
+        if event_name == "PermissionDenied" {
+            event_name = "PostToolUseFailure";
+        }
+        // Grok can notify without an id. Use the pending call, never the notification prose.
+        if matches!(event_name, "PermissionRequest" | "PostToolUseFailure") && fields.tool_use_id.is_none() {
+            if let [tool] = state.pending_tools.as_slice() {
+                fields.tool_use_id = Some(tool.tool_use_id.clone());
+                fields.tool_name = Some(tool.tool_name.clone());
+            } else if event_name == "PostToolUseFailure" {
+                if let [open] = state.open_permissions.as_slice() {
+                    fields.tool_use_id = Some(open.tool_use_id.clone().unwrap_or_else(|| open.request_id.clone()));
+                }
+            }
+        }
+        if let Some(name) = fields.tool_name.as_mut() {
+            *name = match name.as_str() {
+                "run_terminal_command" => "Shell",
+                "read_file" => "Read",
+                "write_file" => "Write",
+                "search_replace" => "Edit",
+                "grep" => "Grep",
+                "list_dir" => "List",
+                "web_search" => "WebSearch",
+                "spawn_subagent" => "Agent",
+                other => other,
+            }.into();
+        }
+    }
     let mut emitted: Vec<(WireEvent, Option<String>)> = Vec::new();
 
     let process = fields.agent_pid.zip(fields.agent_pid_start);
@@ -237,6 +279,12 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             ));
         }
 
+        "StopCancelled" if grok => {
+            let turn_id = fields.prompt_id.or(state.clear_turn());
+            state_dirty = true;
+            emitted.push((WireEvent::TurnInterrupted(aoc_protocol::wire::EmptyPayload {}), turn_id));
+        }
+
         "StopFailure" => {
             let turn_id = fields.prompt_id.or_else(|| state.current_turn_id.clone());
             state.current_turn_id = None;
@@ -312,7 +360,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             ));
         }
 
-        "PostToolUse" => {
+        "PostToolUse" | "PostToolUseFailure" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(tool_use_id) = fields.tool_use_id {
                 let (fallback_dur, resolved_request_id) = resolve_terminal_tool(
@@ -321,40 +369,20 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                     turn_id.as_deref(),
                     row.record.corr_hash.as_deref(),
                     row.record.received_at_ms,
+                    grok,
                 );
                 state_dirty = true;
-
-                emitted.push((
+                let duration_ms = fields.duration_ms.or(fallback_dur);
+                let event = if event_name == "PostToolUse" {
                     WireEvent::ToolCompleted(ToolCompletedPayload {
-                        tool_use_id,
-                        duration_ms: fields.duration_ms.or(fallback_dur),
-                        resolved_request_id,
-                    }),
-                    turn_id,
-                ));
-            }
-        }
-
-        "PostToolUseFailure" => {
-            let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
-            if let Some(tool_use_id) = fields.tool_use_id {
-                let (fallback_dur, resolved_request_id) = resolve_terminal_tool(
-                    &mut state,
-                    &tool_use_id,
-                    turn_id.as_deref(),
-                    row.record.corr_hash.as_deref(),
-                    row.record.received_at_ms,
-                );
-                state_dirty = true;
-
-                emitted.push((
+                        tool_use_id, duration_ms, resolved_request_id,
+                    })
+                } else {
                     WireEvent::ToolFailed(ToolFailedPayload {
-                        tool_use_id,
-                        duration_ms: fields.duration_ms.or(fallback_dur),
-                        resolved_request_id,
-                    }),
-                    turn_id,
-                ));
+                        tool_use_id, duration_ms, resolved_request_id,
+                    })
+                };
+                emitted.push((event, turn_id));
             }
         }
 
@@ -374,6 +402,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                         turn_id.as_deref(),
                         hash_by_id.get(id.as_str()).copied(),
                         row.record.received_at_ms,
+                        false,
                     );
                     if let Some(rid) = req_id {
                         if !resolved_request_ids.contains(&rid) {
@@ -448,7 +477,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             tracing::debug!(
                 row_id = row.id,
                 event = other,
-                "ignoring unmapped Claude hook event in v0"
+                "ignoring unmapped hook event in v0"
             );
         }
     }
@@ -458,14 +487,14 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     }
     let tx = store::begin_write(conn).map_err(|e| format!("begin Claude hook: {e}"))?;
     if state_dirty {
-        state.save(&tx, &session_id)?;
+        state.save(&tx, provider, &session_id)?;
     }
 
     let mut count = 0;
     for (wire_event, turn_id) in emitted {
         let meta = EnqueueMeta {
             source_kind: "agent_hook".to_string(),
-            provider: Some(PROVIDER_CLAUDE.to_string()),
+            provider: Some(provider.to_string()),
             provider_version: fields.provider_version.clone(),
             session_id: Some(session_id.clone()),
             turn_id,
@@ -477,6 +506,12 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     tx.commit().map_err(|e| format!("commit Claude hook: {e}"))?;
 
     Ok(count)
+}
+
+// A notification can precede PreToolUse, or arrive while several tools are in flight.
+fn take_prompt(state: &mut ClaudeSessionState) -> Option<String> {
+    let pos = state.open_permissions.iter().position(|p| p.tool_use_id.is_none())?;
+    Some(state.open_permissions.remove(pos).request_id)
 }
 
 fn resolve_turn_id(
@@ -634,6 +669,7 @@ fn resolve_terminal_tool(
     turn_id: Option<&str>,
     corr_hash: Option<&str>,
     completed_at_ms: i64,
+    grok: bool,
 ) -> (Option<u64>, Option<String>) {
     let mut duration_ms = None;
     let mut effective_hash = corr_hash.map(String::from);
@@ -662,6 +698,9 @@ fn resolve_terminal_tool(
         return (duration_ms, None);
     }
 
+    if grok {
+        return (duration_ms, take_prompt(state));
+    }
     // BL #6: attempt unambiguous late binding by (turn_id, corr_hash).
     if let Some(hash) = effective_hash.as_deref() {
         let other_pending_same_hash = state

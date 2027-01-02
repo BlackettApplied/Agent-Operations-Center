@@ -28,7 +28,7 @@ use crate::outbox::time::{ms_to_rfc3339_utc, new_uuid_v7, now_ms, now_rfc3339_ut
 /// One allowlisted hook record written by `aoc emit` (protocol-v0 §1, §9 `hook_inbox`).
 #[derive(Debug, Clone)]
 pub struct InboxRecord {
-    /// "claude_code" | "codex"
+    /// "claude_code" | "codex" | "grok"
     pub provider: String,
     /// Raw hook event name, e.g. "PreToolUse".
     pub event: String,
@@ -89,7 +89,7 @@ pub fn record_dropped(db_path: &std::path::Path, reason: &str) {
     // the provider that lost it, and lets it age out.
     if let Some(provider) = reason
         .strip_prefix("inbox_busy:")
-        .filter(|p| matches!(*p, "claude_code" | "codex"))
+        .filter(|p| matches!(*p, "claude_code" | "codex" | "grok"))
     {
         let _ = meta_increment(&conn, &format!("inbox_dropped_{provider}"), 1);
         let _ = crate::outbox::store::meta_set(
@@ -248,7 +248,7 @@ pub fn outbox_enqueue(
 #[derive(Debug, Clone)]
 pub struct EnqueueMeta {
     pub source_kind: String, // "agent_hook" | "observer" | "signal" | "system"
-    pub provider: Option<String>, // "claude_code" | "codex"
+    pub provider: Option<String>, // "claude_code" | "codex" | "grok"
     pub provider_version: Option<String>,
     pub session_id: Option<String>, // provider session id
     pub turn_id: Option<String>,
@@ -327,6 +327,7 @@ fn parse_provider(raw: Option<&str>) -> Result<Option<Provider>, String> {
         None | Some("") => Ok(None),
         Some("claude_code") | Some("claude") => Ok(Some(Provider::ClaudeCode)),
         Some("codex") => Ok(Some(Provider::Codex)),
+        Some("grok") => Ok(Some(Provider::Grok)),
         Some(other) => Err(format!("unknown provider: {other}")),
     }
 }

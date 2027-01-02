@@ -289,6 +289,9 @@ fn deliver_batch(data_dir: &Path, messages: Vec<SessionMessage>, done: &mut VecD
 
 /// The error is for the agent that sent the message.
 fn deliver(data_dir: &Path, message: &SessionMessage) -> Result<(), String> {
+    if message.session.provider == Provider::Grok {
+        return Err("Grok threads cannot receive messages yet".into());
+    }
     if message.session.provider != Provider::ClaudeCode {
         return Err("only Claude threads can receive messages".into());
     }
@@ -439,6 +442,19 @@ mod tests {
             assert_eq!(fs::read_to_string(&settings).unwrap(), before);
         }
         assert!(!turn_off(&dir.0).unwrap());
+    }
+
+    #[test]
+    fn grok_cannot_receive_even_with_a_claude_inbox() {
+        let message = SessionMessage {
+            id: "test".into(),
+            session: aoc_protocol::wire::SessionRef {
+                provider: Provider::Grok,
+                id: "session".into(),
+            },
+            text: "test".into(),
+        };
+        assert!(deliver(Path::new(""), &message).unwrap_err().contains("Grok"));
     }
 
     #[cfg(unix)]

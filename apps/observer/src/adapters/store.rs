@@ -241,6 +241,7 @@ mod test_double {
         let provider = meta.provider.as_deref().and_then(|p| match p {
             "claude_code" | "claude" => Some(Provider::ClaudeCode),
             "codex" => Some(Provider::Codex),
+            "grok" => Some(Provider::Grok),
             _ => None,
         });
         let source_kind = match meta.source_kind.as_str() {

@@ -10,7 +10,9 @@
 //!   - Written as BOM-free UTF-8.
 //!   - Never writes trust hashes; leaves `notify` and `config.toml` untouched.
 //!
-//! For both providers:
+//! Grok runs its own file in $GROK_HOME/hooks/aoc.json.
+//!
+//! For Claude Code and Codex:
 //! - Append-only merge: one AOC-owned group per hook event.
 //! - Deduplicates by normalized command; idempotent across repeated runs.
 //! - Preserves every other key, group, ordering (via `serde_json` `preserve_order`),
@@ -42,6 +44,45 @@ pub const CLAUDE_HOOK_EVENTS: &[&str] = &[
     "SubagentStart",
     "SubagentStop",
 ];
+
+const GROK_HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "Stop",
+    "StopFailure",
+    "StopCancelled",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionDenied",
+    "Notification",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+    "PostCompact",
+];
+
+pub fn grok_hooks_path() -> Option<PathBuf> {
+    crate::core::platform::grok_home().map(|home| home.join("hooks/aoc.json"))
+}
+
+pub fn grok_status(data_dir: &Path) -> Option<ProviderHooksStatus> {
+    grok_status_in(&crate::core::platform::grok_home()?, data_dir)
+}
+
+fn grok_status_in(home: &Path, data_dir: &Path) -> Option<ProviderHooksStatus> {
+    home.is_dir()
+        .then(|| check_provider_hooks_status("grok", GROK_HOOK_EVENTS, home.join("hooks/aoc.json"), data_dir))
+}
+
+pub(super) fn grok_hook_installed(path: &Path, event: &str) -> bool {
+    let Ok((root, true)) = read_settings_json(path) else {
+        return false;
+    };
+    parse_hook(&root["hooks"][event][0]["hooks"][0])
+        .is_some_and(|cmd| cmd.provider == "grok" && cmd.event.as_deref() == Some(event))
+}
 
 /// All 9 Codex native hook events.
 pub const CODEX_HOOK_EVENTS: &[&str] = &[
@@ -122,6 +163,31 @@ fn install_hooks(target: HooksTargetArgs) -> Result<(), String> {
             }
             Ok(())
         }
+        "grok" => {
+            let path = target.settings.or_else(grok_hooks_path).ok_or("cannot locate Grok home")?;
+            let mut hooks = Map::new();
+            for &event in GROK_HOOK_EVENTS {
+                // Direct execution keeps paths literal under both PowerShell and sh.
+                let mut args = vec!["emit", "--provider", "grok", "--event", event]
+                    .into_iter().map(String::from).collect::<Vec<_>>();
+                if let Some(dir) = &bound_data_dir {
+                    args.extend(["--data-dir".into(), strip_unc_prefix(dir)]);
+                }
+                hooks.insert(event.into(), json!([{"hooks":[{
+                    "type":"command", "command":strip_unc_prefix(&aoc_bin), "args":args, "timeout":5
+                }]}]));
+            }
+            let root = json!({"hooks": hooks});
+            let (old, exists) = read_settings_json(&path)?;
+            if old != root {
+                if exists && !owns_grok_hooks(&old) {
+                    return Err(format!("{} contains other hooks", path.display()));
+                }
+                write_settings_with_backup(&path, &root, false)?;
+            }
+            println!("Installed AOC hooks for Grok in {}", path.display());
+            Ok(())
+        }
         "codex" => {
             let hooks_path = target.settings.unwrap_or_else(default_codex_hooks_path);
             let (mut root, existed) = read_settings_json(&hooks_path)?;
@@ -145,7 +211,7 @@ fn install_hooks(target: HooksTargetArgs) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!(
-            "unsupported provider '{}'; expected `claude_code` (or `claude`) or `codex`",
+            "unsupported provider '{}'; expected `claude_code` (or `claude`), `codex` or `grok`",
             target.provider
         )),
     }
@@ -160,13 +226,14 @@ fn remove_hooks(target: HooksTargetArgs) -> Result<(), String> {
                 .settings
                 .unwrap_or_else(default_claude_settings_path),
         ),
+        "grok" => ("grok", target.settings.or_else(grok_hooks_path).ok_or("cannot locate Grok home")?),
         "codex" => (
             "codex",
             target.settings.unwrap_or_else(default_codex_hooks_path),
         ),
         _ => {
             return Err(format!(
-                "unsupported provider '{}'; expected `claude_code` (or `claude`) or `codex`",
+                "unsupported provider '{}'; expected `claude_code` (or `claude`), `codex` or `grok`",
                 target.provider
             ));
         }
@@ -181,6 +248,14 @@ fn remove_hooks(target: HooksTargetArgs) -> Result<(), String> {
     }
 
     let (mut root, existed) = read_settings_json(&settings_path)?;
+    if canonical == "grok" {
+        if !owns_grok_hooks(&root) {
+            return Err(format!("{} contains other hooks", settings_path.display()));
+        }
+        fs::remove_file(&settings_path).map_err(|e| format!("remove Grok hooks: {e}"))?;
+        println!("Removed AOC hooks for Grok from {}", settings_path.display());
+        return Ok(());
+    }
     let mut removed = strip_provider_aoc_hooks(&mut root, canonical);
     if canonical == "claude_code" {
         removed += strip_claude_signal_allow_rules(&mut root);
@@ -224,6 +299,29 @@ pub fn check_codex_hooks_status(
         .map(Path::to_path_buf)
         .unwrap_or_else(default_codex_hooks_path);
     check_provider_hooks_status("codex", CODEX_HOOK_EVENTS, path, expected_data_dir)
+}
+
+fn owns_grok_hooks(root: &Value) -> bool {
+    root.as_object().is_some_and(|o| o.len() == 1)
+        && root.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
+            !hooks.is_empty() && hooks.values().all(|groups| {
+                groups.as_array().is_some_and(|groups| groups.iter().all(|group| {
+                    group.get("hooks").and_then(Value::as_array).is_some_and(|entries| {
+                        entries.iter().all(|entry| parse_hook(entry).is_some_and(|cmd| cmd.provider == "grok"))
+                    })
+                }))
+            })
+        })
+}
+
+fn parse_hook(entry: &Value) -> Option<ParsedAocCommand> {
+    let cmd = entry.get("command")?.as_str()?;
+    let Some(args) = entry.get("args") else { return parse_aoc_emit_command(cmd) };
+    let mut tokens = vec![cmd.to_string()];
+    for arg in args.as_array()? {
+        tokens.push(arg.as_str()?.to_string());
+    }
+    parse_emit_tokens(&tokens)
 }
 
 fn check_provider_hooks_status(
@@ -297,13 +395,9 @@ fn check_provider_hooks_status(
             for group in groups {
                 if let Some(entries) = group.get("hooks").and_then(Value::as_array) {
                     for entry in entries {
-                        if let Some(cmd) = entry.get("command").and_then(Value::as_str) {
-                            if let Some(parsed_cmd) = parse_aoc_emit_command(cmd) {
-                                if parsed_cmd.provider == provider
-                                    && parsed_cmd.event.as_deref() == Some(event)
-                                {
-                                    matched_for_event.push(parsed_cmd);
-                                }
+                        if let Some(cmd) = parse_hook(entry) {
+                            if cmd.provider == provider && cmd.event.as_deref() == Some(event) {
+                                matched_for_event.push(cmd);
                             }
                         }
                     }
@@ -782,7 +876,10 @@ pub struct ParsedAocCommand {
 
 /// Parse an `aoc emit ...` command (Unix, Git Bash, or PowerShell `& "..."` form).
 pub fn parse_aoc_emit_command(cmd: &str) -> Option<ParsedAocCommand> {
-    let tokens = split_shell_tokens(cmd);
+    parse_emit_tokens(&split_shell_tokens(cmd))
+}
+
+fn parse_emit_tokens(tokens: &[String]) -> Option<ParsedAocCommand> {
     let start = if tokens.first().map(String::as_str) == Some("&") {
         1
     } else {
@@ -834,7 +931,7 @@ pub fn parse_aoc_emit_command(cmd: &str) -> Option<ParsedAocCommand> {
     }
 
     let provider = provider?;
-    if provider != "claude_code" && provider != "codex" {
+    if provider != "claude_code" && provider != "codex" && provider != "grok" {
         return None;
     }
 
@@ -1021,4 +1118,51 @@ pub(crate) fn write_settings_using(
     write(serialized.as_bytes())
         .map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod grok_tests {
+    use super::*;
+
+    #[test]
+    fn install_update_and_remove_only_our_file() {
+        let dir = std::env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+        let path = dir.join("hooks/aoc.json");
+        let data = dir.join("data with spaces");
+        let target = || HooksTargetArgs {
+            provider: "grok".into(),
+            settings: Some(path.clone()),
+            aoc_bin: Some(dir.join("tool dir/aoc.exe")),
+            data_dir: Some(data.clone()),
+        };
+        install_hooks(target()).unwrap();
+        assert!(grok_status_in(&dir.join("missing"), &data).is_none());
+        assert!(grok_hook_installed(&path, "Stop"));
+        let check = |data: &Path| grok_status_in(&dir, data).unwrap();
+        assert!(check(&data).is_fully_wired());
+        assert!(!check(&dir).is_fully_wired());
+        let before = fs::read(&path).unwrap();
+        let hooks: Value = serde_json::from_slice(&before).unwrap();
+        let groups = &hooks["hooks"];
+        assert!(groups["PermissionRequest"].is_null() && groups["PostToolBatch"].is_null());
+        assert!(groups["StopCancelled"].is_array() && groups["Notification"].is_array());
+        let other = dir.join("hooks/other.json");
+        fs::write(&other, "{}").unwrap();
+        install_hooks(target()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        install_hooks(HooksTargetArgs {
+            data_dir: Some(dir.clone()),
+            ..target()
+        })
+        .unwrap();
+        assert!(check(&dir).is_fully_wired());
+        remove_hooks(target()).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "{}");
+        fs::write(&path, r#"{"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}"#).unwrap();
+        assert!(!grok_hook_installed(&path, "Stop"));
+        assert!(install_hooks(target()).is_err());
+        assert!(remove_hooks(target()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -1,4 +1,4 @@
-//! Agent adapters: `aoc emit`, Claude/Codex normalization, hooks installer, `aoc signal`,
+//! Agent adapters: `aoc emit`, Claude Code, Codex and Grok normalization, hooks installer, `aoc signal`,
 //! `aoc doctor`, and snapshot provider coverage (Lane D).
 //!
 //! Public entry points for Lane C's daemon & CLI:
@@ -28,60 +28,24 @@ use aoc_protocol::wire::ProviderCoverage;
 use aoc_protocol::Provider;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::outbox::schema::{META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX};
+use crate::outbox::schema::{META_LAST_EVENT_AT_CLAUDE, META_LAST_EVENT_AT_CODEX, META_LAST_EVENT_AT_GROK};
 
 const INBOX_BATCH_LIMIT: usize = 128;
 
 /// Compute per-provider hook coverage for periodic `TelemetrySnapshot.coverage[]`.
 ///
-/// Strictly read-only: checks Claude Code (`~/.claude/settings.json`) and Codex
-/// (`$CODEX_HOME/hooks.json` / `~/.codex/hooks.json`) against `data_dir` (so hooks
-/// pointing at a different inbox are never reported as wired for this observer), and
-/// reads `last_event_at_*` and `inbox_dropped` from `<data_dir>/aoc.db` if present.
+/// Only include Grok on machines where it has a home.
 pub fn provider_coverage(data_dir: &Path) -> Vec<ProviderCoverage> {
-    let claude_status = hooks::check_claude_hooks_status(None, data_dir);
-    let codex_status = hooks::check_codex_hooks_status(None, data_dir);
-
-    let (claude_last, codex_last, claude_dropped, codex_dropped) = read_coverage_meta_readonly(data_dir);
-    let (claude_backlog, codex_backlog) = spool::backlog(&data_dir.join("aoc.db"));
-
-    vec![
-        ProviderCoverage {
-            provider: Provider::ClaudeCode,
-            hooks_installed: claude_status.is_fully_wired(),
-            last_event_at: claude_last,
-            inbox_dropped: claude_dropped,
-            spool_backlog: claude_backlog,
-        },
-        ProviderCoverage {
-            provider: Provider::Codex,
-            hooks_installed: codex_status.is_fully_wired(),
-            last_event_at: codex_last,
-            inbox_dropped: codex_dropped,
-            spool_backlog: codex_backlog,
-        },
-    ]
-}
-
-/// Hook events a provider lost to a busy inbox, shown on the wall only while recent.
-const DROP_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-
-fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<String>, u64, u64) {
-    let db_path = data_dir.join("aoc.db");
-    if !db_path.exists() {
-        return (None, None, 0, 0);
+    let path = data_dir.join("aoc.db");
+    let (claude, codex, grok) = spool::backlog(&path);
+    let conn = Connection::open_with_flags(
+        &path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ).ok();
+    if let Some(db) = &conn {
+        let _ = db.busy_timeout(std::time::Duration::from_millis(100));
     }
-
-    let Ok(conn) = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
-        return (None, None, 0, 0);
-    };
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(100));
-
     let read_key = |key: &str| -> Option<String> {
-        conn.query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| {
+        conn.as_ref()?.query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| {
             r.get::<_, String>(0)
         })
         .optional()
@@ -91,8 +55,6 @@ fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<Strin
         .filter(|s| !s.is_empty())
     };
 
-    let claude_last = read_key(META_LAST_EVENT_AT_CLAUDE);
-    let codex_last = read_key(META_LAST_EVENT_AT_CODEX);
     // Per provider (`inbox_dropped_<provider>`), counted only if the latest drop is within
     // the window. Older machine-wide drops (`inbox_dropped`) aren't attributed and age out.
     let cutoff = crate::outbox::time::ms_to_rfc3339_utc(
@@ -108,11 +70,24 @@ fn read_coverage_meta_readonly(data_dir: &Path) -> (Option<String>, Option<Strin
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0)
     };
-    let claude_dropped = recent_drops("claude_code");
-    let codex_dropped = recent_drops("codex");
-
-    (claude_last, codex_last, claude_dropped, codex_dropped)
+    let coverage = |provider, status: hooks::ProviderHooksStatus, key, spool_backlog| ProviderCoverage {
+        provider,
+        hooks_installed: status.is_fully_wired(),
+        last_event_at: read_key(key),
+        inbox_dropped: recent_drops(status.provider),
+        spool_backlog,
+    };
+    let mut providers = vec![
+        coverage(Provider::ClaudeCode, hooks::check_claude_hooks_status(None, data_dir), META_LAST_EVENT_AT_CLAUDE, claude),
+        coverage(Provider::Codex, hooks::check_codex_hooks_status(None, data_dir), META_LAST_EVENT_AT_CODEX, codex),
+    ];
+    if let Some(status) = hooks::grok_status(data_dir) {
+        providers.push(coverage(Provider::Grok, status, META_LAST_EVENT_AT_GROK, grok));
+    }
+    providers
 }
+
+const DROP_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Daemon loop entry point: drain up to one batch of rows from `hook_inbox`, normalize each
 /// row into v0 wire event(s), enqueue via `outbox_enqueue`, and acknowledge processed rows
@@ -145,7 +120,7 @@ pub(crate) fn process_inbox_with_limits(
             tracing::debug!(row_id = row.id, error = %err, "background bookkeeping failed");
         }
         let res = match row.record.provider.as_str() {
-            "claude_code" | "claude" => claude::normalize_and_enqueue(conn, row),
+            "claude_code" | "claude" | "grok" => claude::normalize_and_enqueue(conn, row),
             "codex" => codex::normalize_and_enqueue(conn, row),
             signal::SIGNAL_PROVIDER_TAG => signal::normalize_and_enqueue(conn, row),
             background::CONTEXT_PROVIDER_TAG => background::normalize_context(conn, row),

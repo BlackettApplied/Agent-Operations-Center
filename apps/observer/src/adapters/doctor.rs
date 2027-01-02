@@ -21,7 +21,7 @@ use crate::core::identity::{key_fingerprint, load_existing_signing_key};
 use crate::outbox::schema::{
     META_ENROLLMENT_CODE, META_ENROLLMENT_EXPIRES_AT, META_ENROLLMENT_FINGERPRINT,
     META_ENROLLMENT_STATE, META_INBOX_DROPPED, META_INSTALLATION_ID, META_LAST_EVENT_AT_CLAUDE,
-    META_LAST_EVENT_AT_CODEX, META_LAST_SEND_AT, META_LAST_SNAPSHOT_AT, META_MACHINE_ID,
+    META_LAST_EVENT_AT_CODEX, META_LAST_EVENT_AT_GROK, META_LAST_SEND_AT, META_LAST_SNAPSHOT_AT, META_MACHINE_ID,
     META_NEXT_SEQ, META_OUTBOX_DROPPED, META_RECONCILED_THROUGH_SEQ, META_REGISTRATION_ID,
     META_STREAM_ID,
 };
@@ -44,6 +44,7 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     let claude_status = check_claude_hooks_status(args.claude_settings.as_deref(), &data_dir);
     let codex_status = check_codex_hooks_status(args.codex_hooks.as_deref(), &data_dir);
 
+    let grok = super::hooks::grok_status(&data_dir);
     let cfg = load_config(&data_dir).unwrap_or_default();
     let effective_server = args
         .server
@@ -66,13 +67,17 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     print_hooks_line("claude_code hooks", &claude_status);
     print_hooks_line("codex hooks      ", &codex_status);
 
+    if let Some(status) = &grok {
+        print_hooks_line("Grok hooks       ", status);
+    }
+
     // 2. Data dir, inbox match (BL #9), and identity key
     println!(
         "data dir          : {} ({})",
         data_dir.display(),
         if data_dir.exists() { "exists" } else { "missing" }
     );
-    print_inbox_match_line(&data_dir, &claude_status, &codex_status);
+    print_inbox_match_line(&data_dir, &claude_status, &codex_status, grok.as_ref());
     println!(
         "identity key      : {}",
         match (&key_path.exists(), &local_fingerprint) {
@@ -149,7 +154,8 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
         println!("registration      : not enrolled");
         println!("inbox / outbox    : inbox=0 outbox=0 quarantine=0");
         println!("dropped events    : inbox=0 outbox=0");
-        println!("last events       : claude_code=never codex=never");
+        let extra = if grok.is_some() { " Grok=never" } else { "" };
+        println!("last events       : claude_code=never codex=never{extra}");
         return Ok(());
     }
 
@@ -165,6 +171,7 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     let claude_last = get_meta(&stats.meta, META_LAST_EVENT_AT_CLAUDE).unwrap_or("never");
     let codex_last = get_meta(&stats.meta, META_LAST_EVENT_AT_CODEX).unwrap_or("never");
 
+    let grok_last = get_meta(&stats.meta, META_LAST_EVENT_AT_GROK).unwrap_or("never");
     println!("database          : {}", db_path.display());
     println!("registration      : {reg_state}");
     println!("stream / seq      : {stream_id} (next={next_seq}, reconciled={reconciled})");
@@ -174,7 +181,8 @@ pub fn run_doctor(args: DoctorArgs) -> Result<(), String> {
     );
     println!("dropped events    : inbox={inbox_dropped} outbox={outbox_dropped}");
     println!("last send / snap  : send={last_send} snapshot={last_snap}");
-    println!("last events       : claude_code={claude_last} codex={codex_last}");
+    let extra = grok.map(|_| format!(" Grok={grok_last}")).unwrap_or_default();
+    println!("last events       : claude_code={claude_last} codex={codex_last}{extra}");
 
     Ok(())
 }
@@ -224,12 +232,13 @@ fn print_inbox_match_line(
     expected_data_dir: &Path,
     claude: &ProviderHooksStatus,
     codex: &ProviderHooksStatus,
+    grok: Option<&ProviderHooksStatus>,
 ) {
     let mut parts: Vec<String> = Vec::new();
     let mut any_installed = false;
     let mut any_mismatch = false;
 
-    for st in [claude, codex] {
+    for st in [claude, codex].into_iter().chain(grok) {
         if st.installed_events == 0 {
             continue;
         }

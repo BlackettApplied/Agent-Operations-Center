@@ -121,6 +121,20 @@ pub struct LatestMessage {
     pub at_ms: Option<i64>,
 }
 
+pub(super) fn grok_title(home: &std::path::Path, id: &str, budget: u64) -> Option<(String, u64)> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return None;
+    }
+    let path = home.join("agent-host/sessions").join(id).join("meta.json");
+    let file = std::fs::File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size > budget.min(1024 * 1024) {
+        return None;
+    }
+    let meta: serde_json::Value = serde_json::from_reader(std::io::Read::take(file, size)).ok()?;
+    Some((title_line(meta.get("title")?.as_str()?)?, size))
+}
+
 /// A title as one capped line.
 pub fn title_line(title: &str) -> Option<String> {
     one_line(title, TITLE_MAX)
@@ -1372,4 +1386,16 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn grok_title_stays_in_the_session_folder_and_on_one_line() {
+    let dir = std::env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+    let session = dir.join("agent-host/sessions/s");
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("meta.json"), r#"{"title":"Run\ntests","workspacePaths":["project"]}"#).unwrap();
+    assert_eq!(grok_title(&dir, "s", 1024).unwrap().0, "Run tests");
+    assert!(grok_title(&dir, "s", 2).is_none());
+    assert!(grok_title(&dir, "../sessions/s", 1024).is_none());
+    std::fs::remove_dir_all(dir).unwrap();
 }

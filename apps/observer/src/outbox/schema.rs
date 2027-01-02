@@ -48,6 +48,7 @@ pub const META_ENROLLMENT_CODE: &str = "enrollment_verification_code";
 pub const META_ENROLLMENT_FINGERPRINT: &str = "enrollment_key_fingerprint";
 pub const META_ENROLLMENT_EXPIRES_AT: &str = "enrollment_expires_at";
 pub const META_LAST_EVENT_AT_CLAUDE: &str = "last_event_at_claude_code";
+pub const META_LAST_EVENT_AT_GROK: &str = "last_event_at_grok";
 pub const META_LAST_EVENT_AT_CODEX: &str = "last_event_at_codex";
 /// Server URL that owns the local token usage state (cursors, dedupe ledger, buckets, backfill).
 /// Cleared only when the configured server URL changes, not on same-server re-enrollment.

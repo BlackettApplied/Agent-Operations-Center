@@ -95,7 +95,7 @@ pub struct AllowlistedHookFields {
     /// for the agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_pid_start: Option<u64>,
-    /// Provider (`claude_code` | `codex`) of the session that launched this run, if any.
+    /// Provider of the session that launched this run, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_provider: Option<String>,
     /// Provider session id of the session that launched this run, if any.
@@ -130,6 +130,7 @@ pub fn parent_ref(
     let provider = match parent_provider.as_deref()? {
         "claude_code" => aoc_protocol::Provider::ClaudeCode,
         "codex" => aoc_protocol::Provider::Codex,
+        "grok" => aoc_protocol::Provider::Grok,
         _ => return None,
     };
     // An id and nothing else: this value came from an environment variable.
@@ -139,6 +140,14 @@ pub fn parent_ref(
     Some(aoc_protocol::wire::SessionRef { provider, id })
 }
 
+// Grok also runs Claude settings. Route before touching the inbox address or drop counters.
+fn hook_provider(provider: String, grok_event: bool, grok_file: impl FnOnce() -> bool) -> Option<String> {
+    if provider == "claude_code" && grok_event {
+        return (!grok_file()).then(|| "grok".into());
+    }
+    Some(provider)
+}
+
 /// Entry point for `aoc emit`. Always succeeds (fail-open) and never writes to stdout.
 pub fn run_emit(args: EmitArgs) {
     // Hooks time out, and one lost on a busy machine is gone for good.
@@ -146,7 +155,11 @@ pub fn run_emit(args: EmitArgs) {
     let data_dir = store::resolve_data_dir(args.data_dir);
     let db_path = data_dir.join("aoc.db");
 
-    let provider = normalize_provider_name(&args.provider);
+    let Some(provider) = hook_provider(
+        normalize_provider_name(&args.provider),
+        std::env::var_os("GROK_HOOK_EVENT").is_some(),
+        || super::hooks::grok_hooks_path().is_some_and(|p| super::hooks::grok_hook_installed(&p, &args.event)),
+    ) else { return };
     let mut raw = String::new();
     if io::stdin().read_to_string(&mut raw).is_err() {
         store::record_dropped(&db_path, &format!("inbox_busy:{provider}"));
@@ -197,6 +210,16 @@ fn emit_payload(
         return false;
     };
 
+    if provider == "grok" {
+        let event = hook_event(event_arg, obj);
+        if (event == "Stop" && get_str(obj, "reason").as_deref() != Some("end_turn"))
+            || (matches!(event.as_str(), "Stop" | "StopFailure" | "StopCancelled" | "SessionEnd")
+                && extract_agent_type(obj).is_some())
+            || (event == "Notification" && notification_type(obj).as_deref() != Some("permission_prompt"))
+        {
+            return true;
+        }
+    }
     if is_app_internal_codex_thread(provider, obj) {
         return true;
     }
@@ -287,6 +310,10 @@ fn hook_event(event_arg: &str, obj: &Map<String, Value>) -> String {
     }
 }
 
+fn notification_type(obj: &Map<String, Value>) -> Option<String> {
+    get_str(obj, "notification_type").or_else(|| get_str(obj, "notificationType"))
+}
+
 /// Construct an allowlisted `InboxRecord` from a parsed raw hook JSON object.
 pub fn build_inbox_record(
     provider: &str,
@@ -298,7 +325,8 @@ pub fn build_inbox_record(
     let hook_event_name = get_str(obj, "hook_event_name");
     let event = hook_event(event_arg, obj);
 
-    let cwd = get_str(obj, "cwd");
+    let is_grok = canonical_provider == "grok";
+    let cwd = get_str(obj, "cwd").or_else(|| get_str(obj, "workspaceRoot"));
     let git_info = if cwd.is_some() {
         Some(derive_git_info(cwd.as_deref()))
     } else {
@@ -323,9 +351,17 @@ pub fn build_inbox_record(
     };
 
     let (tool_use_ids, batch_tool_hashes) = extract_batch_tool_calls(obj);
-    let reason = get_str(obj, "reason").or_else(|| get_str(obj, "error_type"));
+    let reason = if is_grok && event == "StopFailure" {
+        get_str(obj, "error")
+    } else {
+        get_str(obj, "reason").or_else(|| get_str(obj, "error_type"))
+    };
     let (host_app, attended) = detect_host_app_and_attended(&canonical_provider, &event, obj);
-    let provider_version = detect_provider_version(&canonical_provider, obj);
+    let provider_version = detect_provider_version(&canonical_provider, obj).or_else(|| {
+        if is_grok && event == "SessionStart" {
+            crate::core::quota::grok::version()
+        } else { None }
+    });
     let agent_id = extract_agent_id(obj);
     let agent_type = extract_agent_type(obj);
     let (agent_pid, agent_pid_start) = if super::background::wants_agent_pid(&event) {
@@ -338,12 +374,14 @@ pub fn build_inbox_record(
     };
 
     let is_claude = canonical_provider == "claude_code";
-    let background_tasks = if is_claude && matches!(event.as_str(), "Stop" | "StopFailure") {
+    let background_tasks = if is_grok && matches!(event.as_str(), "Stop" | "StopFailure" | "StopCancelled") {
+        super::background::classify_inventory(obj.get("backgroundTasks"), obj.get("sessionCrons"))
+    } else if is_claude && matches!(event.as_str(), "Stop" | "StopFailure") {
         super::background::classify_inventory(obj.get("background_tasks"), obj.get("session_crons"))
     } else {
         None
     };
-    let finished_task_ids = if is_claude && event == "UserPromptSubmit" {
+    let finished_task_ids = if (is_claude || is_grok) && event == "UserPromptSubmit" {
         obj.get("prompt")
             .and_then(Value::as_str)
             .map(super::background::notification_task_ids)
@@ -364,7 +402,7 @@ pub fn build_inbox_record(
     } else {
         None
     };
-    let last_message = if matches!(event.as_str(), "Stop" | "StopFailure") {
+    let last_message = if matches!(event.as_str(), "Stop" | "StopFailure" | "StopCancelled") {
         obj.get("last_assistant_message")
             .and_then(Value::as_str)
             .and_then(super::context::message_preview)
@@ -379,8 +417,8 @@ pub fn build_inbox_record(
 
     let session_id = get_str(obj, "session_id");
     let inherited = super::signal::parent_session(&canonical_provider, session_id.as_deref());
-    let launcher = agent_pid.zip(agent_pid_start).filter(|_| is_claude).and_then(|process| {
-        super::signal::claude_launcher(session_id.as_deref(), attended, |name| {
+    let launcher = agent_pid.zip(agent_pid_start).and_then(|process| {
+        super::signal::headless_launcher(&canonical_provider, session_id.as_deref(), attended, |name| {
             super::background::started_with(process, name)
         })
     });
@@ -393,7 +431,7 @@ pub fn build_inbox_record(
 
     let fields = AllowlistedHookFields {
         session_id,
-        prompt_id: get_str(obj, "prompt_id"),
+        prompt_id: get_str(obj, if is_grok { "promptId" } else { "prompt_id" }),
         turn_id: get_str(obj, "turn_id"),
         hook_event_name,
         source: get_str(obj, "source"),
@@ -401,13 +439,17 @@ pub fn build_inbox_record(
         limit,
         permission_mode: get_str(obj, "permission_mode"),
         tool_name,
-        tool_use_id: get_str(obj, "tool_use_id"),
+        tool_use_id: get_str(obj, "tool_use_id").map(|id| {
+            if is_grok && id.contains(char::is_control) {
+                format!("grok-{:x}", Sha256::digest(id.as_bytes()))
+            } else { id }
+        }),
         duration_ms: obj.get("duration_ms").and_then(Value::as_u64),
         agent_id,
         agent_type,
         tool_use_ids,
         batch_tool_hashes,
-        notification_type: get_str(obj, "notification_type"),
+        notification_type: notification_type(obj),
         project: git_info.as_ref().map(|g| g.project.clone()),
         branch: git_info.and_then(|g| g.branch),
         org,
@@ -584,6 +626,7 @@ fn detect_host_app_and_attended(
     obj: &Map<String, Value>,
 ) -> (String, Option<bool>) {
     match provider {
+        "grok" => ("cli".into(), Some(read_lower_env("GROK_AGENT_HOST_RUN_KIND").as_deref() != Some("headless"))),
         "claude_code" => detect_claude_host_and_attended(),
         "codex" => detect_codex_host_and_attended(event, obj),
         _ => ("unknown".to_string(), None),
@@ -879,6 +922,7 @@ fn detect_provider_version(provider: &str, obj: &Map<String, Value>) -> Option<S
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
+        "grok" => read_lower_env("GROK_VERSION"),
         "codex" => std::env::var("CODEX_VERSION")
             .ok()
             .map(|s| s.trim().to_string())
@@ -978,5 +1022,147 @@ mod tests {
         for bad in ["", "/home/someone/secret", "a b", &"x".repeat(65)] {
             assert_eq!(send(bad), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod grok_tests {
+    use super::*;
+    use crate::adapters::{process_inbox_with_limits, store::adapter_state_get};
+    use crate::outbox::schema::open_db;
+    use serde_json::json;
+
+    #[test]
+    fn claude_compatibility_runs_are_dropped_or_routed_before_address_handling() {
+        for installed in [true, false] {
+            let route = |name: &str, hook| hook_provider(normalize_provider_name(name), hook, || installed);
+            assert_eq!(route("claude", true).as_deref(), (!installed).then_some("grok"));
+            assert_eq!(route("claude_code", false).as_deref(), Some("claude_code"));
+            assert_eq!(route("grok", true).as_deref(), Some("grok"));
+            assert_eq!(route("codex", true).as_deref(), Some("codex"));
+        }
+    }
+
+    #[test]
+    fn grok_turns_permissions_and_shutdown_are_isolated() {
+        let dir = std::env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+        let project = dir.join("sample");
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let db = dir.join("aoc.db");
+        let conn = open_db(&db).unwrap();
+        let mut now = 1_800_000_000_000;
+        let mut send = |event: &str, mut body: Value| {
+            body["session_id"] = json!("session");
+            body["hook_event_name"] = json!(event);
+            body["cwd"] = json!(project);
+            body["version"] = json!("2.0.31");
+            now += 100;
+            assert!(emit_payload_str(&db, "grok", event, &body.to_string(), now));
+        };
+        send("SessionStart", json!({"source":"new"}));
+        send(
+            "UserPromptSubmit",
+            json!({"promptId":"turn","prompt":"Run the tests"}),
+        );
+        let tool = json!({"tool_name":"run_terminal_command", "tool_use_id":"call-1\nfc_2",
+            "tool_input":{"command":"private-command"}, "tool_response":{"output":"private-result"}});
+        send("PreToolUse", tool.clone());
+        send(
+            "Notification",
+            json!({"notificationType":"permission_prompt","message":"private-prompt"}),
+        );
+        send("PostToolUse", tool.clone());
+        send(
+            "SubagentStart",
+            json!({"subagentId":"worker","subagentType":"reviewer"}),
+        );
+        send("SubagentStop", json!({"subagentId":"worker"}));
+        send("SessionEnd", json!({"subagentType":"reviewer"}));
+        send(
+            "Stop",
+            json!({"reason":"end_turn","promptId":"turn","last_assistant_message":"All done",
+            "backgroundTasks":[{"id":"job","type":"shell","command":"private-command"}]}),
+        );
+        send("Notification", json!({"notification_type":"idle_prompt"}));
+        send("Notification", json!({"notification_type":"task_complete"}));
+        let drain = || while process_inbox_with_limits(&conn, |_, _| panic!("Claude limit")).unwrap() > 0 {};
+        drain();
+        let bg = adapter_state_get(&conn, "bg:grok", "session").unwrap().unwrap();
+        assert!(bg.contains("job") && !bg.contains("private-"));
+        send("UserPromptSubmit", json!({"promptId":"second"}));
+        send("Notification", json!({"notification_type":"permission_prompt"}));
+        send("PermissionDenied", tool);
+        send(
+            "StopCancelled",
+            json!({"promptId":"second","reason":"user_interrupt"}),
+        );
+        send("UserPromptSubmit", json!({"promptId":"third"}));
+        send(
+            "StopFailure",
+            json!({"promptId":"third","error":"rate_limit","error_details":"private-error"}),
+        );
+        send("SessionEnd", json!({"reason":"shutdown"}));
+        send(
+            "Stop",
+            json!({"reason":"shutdown","last_assistant_message":"private-shutdown"}),
+        );
+        drain();
+        assert!(adapter_state_get(&conn, "claude_code", "session")
+            .unwrap()
+            .is_none());
+        let state = adapter_state_get(&conn, "grok", "session").unwrap().unwrap();
+        assert!(state.contains("\"open_permissions\":[]"));
+        let mut stmt = conn.prepare("SELECT body FROM outbox ORDER BY seq").unwrap();
+        let rows: Vec<Value> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+            .collect();
+        assert!(rows
+            .iter()
+            .all(|r| r["session"]["provider"] == "grok" && !r.to_string().contains("private-")));
+        let types: Vec<_> = rows.iter().map(|r| r["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            [
+                "session.started",
+                "turn.started",
+                "tool.started",
+                "permission.requested",
+                "tool.completed",
+                "subagent.started",
+                "subagent.completed",
+                "turn.completed",
+                "turn.started",
+                "permission.requested",
+                "tool.failed",
+                "turn.interrupted",
+                "turn.started",
+                "turn.failed",
+                "session.ended",
+                "session.context"
+            ]
+        );
+        assert_eq!(rows[0]["payload"]["host_app"], "cli");
+        assert_eq!(rows[0]["payload"]["project"], "sample");
+        assert_eq!(rows[0]["payload"]["branch"], "main");
+        assert_eq!(rows[0]["source"]["provider_version"], "2.0.31");
+        assert_eq!(rows[2]["turn_id"], "turn");
+        assert_eq!(rows[2]["payload"]["tool_label"], "Shell");
+        let id = &rows[2]["payload"]["tool_use_id"];
+        assert!(!id.as_str().unwrap().contains('\n'));
+        assert_eq!(&rows[3]["payload"]["tool_use_id"], id);
+        assert_eq!(&rows[4]["payload"]["tool_use_id"], id);
+        assert_eq!(rows[6]["payload"]["agent_type"], "reviewer");
+        assert_eq!(
+            rows[10]["payload"]["resolved_request_id"],
+            rows[9]["payload"]["request_id"]
+        );
+        assert_eq!(rows[11]["turn_id"], "second");
+        assert!(rows[15].to_string().contains("All done"));
+        drop(stmt);
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
