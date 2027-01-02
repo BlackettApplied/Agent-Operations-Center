@@ -90,7 +90,7 @@ export async function exchangeMessages(
   const due = await tx.select({
     id: messages.id, text: messages.text, provider: agentSessions.provider, session: agentSessions.providerSessionId,
   }).from(messages).innerJoin(agentSessions, eq(agentSessions.id, messages.toSessionId))
-    .where(and(eq(messages.toMachineId, machineId), eq(messages.status, "queued"), waiting))
+    .where(and(eq(messages.toMachineId, machineId), eq(messages.status, "queued"), eq(agentSessions.provider, "claude_code"), waiting))
     .orderBy(asc(messages.createdAt)).limit(PER_HEARTBEAT);
   if (due.length > 0) {
     await tx.update(messages).set({ sentAt: now }).where(inArray(messages.id, due.map((d) => d.id)));

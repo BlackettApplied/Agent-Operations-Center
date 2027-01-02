@@ -6,6 +6,14 @@
  * - the wall builder returns `fakeWall.snapshot` plus the real Exchange fields, as the real
  *   builder does (`...exchangeWallFields(serverTime)`).
  */
+import {
+  canonicalString,
+  encodeBase64Url,
+  HEADER_NONCE,
+  HEADER_REG,
+  HEADER_SIG,
+  HEADER_TS,
+} from "../src/auth/signature";
 import { mock } from "bun:test";
 import type { WallSnapshot } from "@aoc/protocol";
 import type { Context, MiddlewareHandler, Next } from "hono";
@@ -23,6 +31,37 @@ delete process.env.AOC_SERVICE_TOKEN_FILE;
 delete process.env.AOC_QUOTA;
 
 export const OWNER_COOKIE = "aoc_session=test-owner-session-cookie";
+
+export async function signTelemetryPost(params: {
+  regId: string;
+  privateKey: CryptoKey;
+  path: string;
+  audience: string;
+  body: string;
+}): Promise<Record<string, string>> {
+  const ts = Math.floor(Date.now() / 1000);
+  const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const canon = await canonicalString({
+    method: "POST",
+    path: params.path,
+    audience: params.audience,
+    ts,
+    nonce,
+    body: params.body,
+  });
+  const sigBuf = await crypto.subtle.sign(
+    { name: "Ed25519" },
+    params.privateKey,
+    new TextEncoder().encode(canon),
+  );
+  return {
+    "content-type": "application/json",
+    [HEADER_REG]: params.regId,
+    [HEADER_TS]: String(ts),
+    [HEADER_NONCE]: nonce,
+    [HEADER_SIG]: encodeBase64Url(new Uint8Array(sigBuf)),
+  };
+}
 
 export function emptyWall(now = Date.now()): WallSnapshot {
   return {

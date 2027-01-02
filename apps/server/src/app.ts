@@ -58,6 +58,7 @@ import {
   createBatchRuntimeScratch,
   dismissYourMove,
 } from "./projection/engine";
+import { isProvider } from "./providers";
 import { runtime } from "./state/runtime";
 import {
   agentCountsFor,
@@ -70,6 +71,7 @@ import {
 import { buildWallSnapshot } from "./wall/builder";
 import { accountPlan, cleanStatus, recordSwitch, switchLine, warnings, type StoredSnapshot } from "./quota/accounts";
 import { quotaEnabled } from "./quota/config";
+import { isSwitchProvider } from "./quota/ranking";
 import { noteReadings } from "./quota/planning";
 import { cleanReadings, quotaHistory, recordQuotas, retireMissingLogins } from "./quota/store";
 import {
@@ -145,8 +147,6 @@ const SESSION_REQUIRED_TYPES = new Set<string>([
   "session.background",
   "session.context",
 ]);
-
-const VALID_PROVIDERS = new Set<string>(["claude_code", "codex"]);
 
 async function resolveApprovedRegistration(
   regId: string,
@@ -238,8 +238,7 @@ function validateEventEnvelope(raw: unknown): {
     }
     const sess = ev.session as Record<string, unknown>;
     if (
-      typeof sess.provider !== "string" ||
-      !VALID_PROVIDERS.has(sess.provider) ||
+      !isProvider(sess.provider) ||
       typeof sess.id !== "string" ||
       !sess.id
     ) {
@@ -1103,8 +1102,8 @@ app.post("/api/v1/telemetry/snapshot", telemetryAuth, async (c) => {
     if (typeof previous === "string") {
       const legacy = machine.previous?.account_status;
       const move = legacy && "last_switch" in legacy ? legacy.last_switch : null;
-      last[move && typeof move === "object" && "provider" in move && move.provider === "codex"
-        ? "codex" : "claude_code"] = previous;
+      const provider = move && typeof move === "object" && "provider" in move ? move.provider : "claude_code";
+      if (isSwitchProvider(provider)) last[provider] = previous;
     }
     for (const { provider, last_switch } of status?.providers ?? []) {
       const line = switchLine(reg.machineId, last_switch, last[provider]);

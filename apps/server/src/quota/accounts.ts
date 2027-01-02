@@ -1,10 +1,11 @@
 import type {
-  AccountPlan, AccountQuota, AccountStatus, AccountSwitch, MachineAccount, ObserverRole, Provider,
+  AccountPlan, AccountQuota, AccountStatus, AccountSwitch, MachineAccount, ObserverRole,
   ProviderPlan, RecentSwitch, SwitchDeferred, TelemetrySnapshot,
 } from "@aoc/protocol";
 import { sql } from "drizzle-orm";
+import { SESSION_PROVIDERS } from "../providers";
 import type { DbTx } from "../projection/engine";
-import { FRESH_MS, MINUTE, PROVIDERS, type Assessment } from "./ranking";
+import { FRESH_MS, MINUTE, isSwitchProvider, type Assessment, type Provider } from "./ranking";
 import { currentPlan, hasFilled, type CurrentPlan } from "./planning";
 
 const key = (s: unknown) => typeof s === "string" && /^[0-9a-f]{16}$/.test(s);
@@ -13,11 +14,12 @@ const date = (s: unknown) => typeof s === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\
 
 // Rebuild the allowlist before putting a snapshot into latest_snapshot.
 export function cleanStatus(raw?: AccountStatus): AccountStatus | undefined {
-  if (!raw || !Array.isArray(raw.providers) || raw.providers.length > PROVIDERS.length ||
+  if (!raw || !Array.isArray(raw.providers) || raw.providers.length > SESSION_PROVIDERS.length ||
       !Array.isArray(raw.held) || raw.held.length > 64) return;
   const providers: AccountStatus["providers"] = [];
   for (const entry of raw.providers) {
-    if (!entry || !PROVIDERS.includes(entry.provider) || providers.some(p => p.provider === entry.provider)) return;
+    if (entry?.provider === "grok") continue;
+    if (!entry || !isSwitchProvider(entry.provider) || providers.some(p => p.provider === entry.provider)) return;
     const { provider, automation, deferred, last_switch: move } = entry;
     if (!["off", "on", "paused_by_hand"].includes(automation)) return;
     if (deferred !== null && !["busy", "login_changed", "no_login", "dwell", "hourly_cap",
@@ -33,7 +35,8 @@ export function cleanStatus(raw?: AccountStatus): AccountStatus | undefined {
   }
   const held: AccountStatus["held"] = [];
   for (const h of raw.held) {
-    if (!h || !PROVIDERS.includes(h.provider) || !key(h.account) ||
+    if (h?.provider === "grok") continue;
+    if (!h || !isSwitchProvider(h.provider) || !key(h.account) ||
         typeof h.usable !== "boolean" || typeof h.in_use !== "boolean" ||
         (h.login_expires_at !== null && !date(h.login_expires_at))) return;
     const { provider, account, usable, in_use, login_expires_at } = h;
@@ -59,7 +62,7 @@ export function accountPlan(
   const providers: ProviderPlan[] = [];
   let expires = now.getTime() + FRESH_MS;
   for (const { provider, automation, last_switch } of status.providers) {
-    if (automation !== "on") continue;
+    if (!isSwitchProvider(provider) || automation !== "on") continue;
     const plan = planOf(provider);
     const live = status.held.find(h => h.provider === provider && h.in_use)?.account;
     const order = plan?.order.get(machine);
@@ -102,7 +105,7 @@ export function warnings(
   if (!status) return;
   const result: NonNullable<StoredSnapshot["account_warnings"]> = {};
   for (const { provider, automation } of status.providers) {
-    if (automation !== "on") continue;
+    if (!isSwitchProvider(provider) || automation !== "on") continue;
     // The planner skips accounts this machine can't sign in to, so name the one it would miss first.
     const next = planOf(provider)?.ranking.find(r => !r.out)?.account;
     const held = status.held.filter(h => h.provider === provider);
@@ -148,7 +151,7 @@ export function machineAccounts(
     const known = quotas.filter(q => q.provider === provider);
     const account = status.held.find(h => h.provider === provider && h.in_use)?.account
       ?? known.find(q => q.machineIds.includes(id))?.account ?? null;
-    const warning = automation === "on" ? snapshot?.account_warnings?.[provider] : undefined;
+    const warning = automation === "on" && isSwitchProvider(provider) ? snapshot?.account_warnings?.[provider] : undefined;
     return {
       provider, account, automation, label: known.find(q => q.account === account)?.label ?? null,
       waiting: automation === "on" && deferred ? problems[deferred] ?? null : null,

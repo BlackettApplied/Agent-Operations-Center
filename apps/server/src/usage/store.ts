@@ -3,8 +3,7 @@
  * (`GET /api/v1/usage/accounts?weeks=N`).
  *
  * Contract: `packages/protocol/src/usage.ts`.
- * Scope: Claude Code (`claude_code`) and Codex (`codex`) only; Antigravity and pooled quota rows
- * (`pool != ''`) are ignored.
+ * Scope: session providers with unpooled quotas.
  */
 
 import type {
@@ -19,6 +18,7 @@ import type {
 } from "@aoc/protocol";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
+import { isProvider, SESSION_PROVIDERS } from "../providers";
 import { quotaEnabled } from "../quota/config";
 import { loadModelPrices, lookupModelPrice, priceBucketUsd, type PriceTable } from "./pricing";
 
@@ -36,7 +36,6 @@ export const MAX_PG_INT32 = 2_147_483_647;
 /** PostgreSQL `bigint` (signed 64-bit) max; JS safe integers (`2^53 - 1`) sit strictly below it. */
 export const MAX_CHANNEL_TOKENS = Number.MAX_SAFE_INTEGER;
 
-const VALID_PROVIDERS = new Set<Provider>(["claude_code", "codex"]);
 const VALID_SPEEDS = new Set<UsageSpeed>(["standard", "fast", "ultrafast"]);
 const HEX_ACCOUNT_RE = /^[0-9a-f]+$/;
 
@@ -94,8 +93,8 @@ export function validateUsageTokensPayload(payload: unknown): UsagePayloadValida
       return { ok: false, reason: `usage.tokens bucket[${i}] must be an object` };
     }
     const b = item as Record<string, unknown>;
-    const provider = b.provider as Provider;
-    if (!VALID_PROVIDERS.has(provider)) {
+    const provider = b.provider;
+    if (!isProvider(provider)) {
       return { ok: false, reason: `usage.tokens bucket[${i}] has invalid provider` };
     }
 
@@ -495,13 +494,13 @@ export function aggregateAccountsUsage(input: {
   // Ignore Antigravity and pooled quota rows (`pool != ''`).
   const quotaByKey = new Map<string, QuotaAccountRow>();
   for (const q of input.quotas) {
-    if (!VALID_PROVIDERS.has(q.provider as Provider) || q.pool !== "" || q.account === "") continue;
+    if (!isProvider(q.provider) || q.pool !== "" || q.account === "") continue;
     quotaByKey.set(`${q.provider}\0${q.account}`, q);
   }
 
   const quotaMinsByKey = new Map<string, QuotaMinuteRow[]>();
   for (const m of input.quotaMinutes) {
-    if (!VALID_PROVIDERS.has(m.provider as Provider) || m.pool !== "" || m.account === "") continue;
+    if (!isProvider(m.provider) || m.pool !== "" || m.account === "") continue;
     const key = `${m.provider}\0${m.account}`;
     let list = quotaMinsByKey.get(key);
     if (!list) {
@@ -514,7 +513,7 @@ export function aggregateAccountsUsage(input: {
   const tokensByKey = new Map<string, TokenUsageRow[]>();
   const unattributedRows: TokenUsageRow[] = [];
   for (const t of input.tokenRows) {
-    if (!VALID_PROVIDERS.has(t.provider as Provider)) continue;
+    if (!isProvider(t.provider)) continue;
     if (t.account === "") {
       unattributedRows.push(t);
       continue;
@@ -533,7 +532,7 @@ export function aggregateAccountsUsage(input: {
   if (!input.countedBeforeMonth) {
     let firstBucket: number | null = null;
     for (const t of input.tokenRows) {
-      if (!VALID_PROVIDERS.has(t.provider as Provider)) continue;
+      if (!isProvider(t.provider)) continue;
       if (firstBucket === null || t.bucketAtMs < firstBucket) firstBucket = t.bucketAtMs;
     }
     if (firstBucket !== null && firstBucket > monthStart) monthStart = firstBucket;
@@ -622,14 +621,14 @@ export async function getAccountsUsage(
         ? queryRows(sql`
             SELECT provider, account, pool, label, plan, resets_at
             FROM account_quotas
-            WHERE provider IN ('claude_code', 'codex') AND pool = ''
+            WHERE provider IN ${SESSION_PROVIDERS} AND pool = ''
           `)
         : Promise.resolve([] as RawRow[]),
       quotasOn
         ? queryRows(sql`
             SELECT provider, account, pool, bucket_at, used_pct_max
             FROM account_quota_minutes
-            WHERE provider IN ('claude_code', 'codex') AND pool = '' AND bucket_at >= ${lookbackIso}::timestamptz
+            WHERE provider IN ${SESSION_PROVIDERS} AND pool = '' AND bucket_at >= ${lookbackIso}::timestamptz
           `)
         : Promise.resolve([] as RawRow[]),
       queryRows(sql`
@@ -642,14 +641,14 @@ export async function getAccountsUsage(
           SUM(reasoning)::bigint AS reasoning,
           SUM(requests)::bigint AS requests
         FROM token_usage_minutes
-        WHERE provider IN ('claude_code', 'codex') AND bucket_at >= ${lookbackIso}::timestamptz
+        WHERE provider IN ${SESSION_PROVIDERS} AND bucket_at >= ${lookbackIso}::timestamptz
         GROUP BY provider, account, model, speed, bucket_at
       `),
       // Any usage at all before the monthly span, however long ago: stops at the first row found.
       queryRows(sql`
         SELECT EXISTS (
           SELECT 1 FROM token_usage_minutes
-          WHERE provider IN ('claude_code', 'codex') AND bucket_at < ${monthStartIso}::timestamptz
+          WHERE provider IN ${SESSION_PROVIDERS} AND bucket_at < ${monthStartIso}::timestamptz
         ) AS earlier
       `),
     ]);

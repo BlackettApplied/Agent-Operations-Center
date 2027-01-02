@@ -35,7 +35,8 @@ import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import type { DbTx } from "../projection/engine";
 import { quotaEnabled } from "./config";
-import { FRESH_MS } from "./ranking";
+import { PROVIDER_LABEL } from "../providers";
+import { FRESH_MS, isSwitchProvider } from "./ranking";
 
 /** A machine's account counts as signed in while its snapshots keep reporting it. */
 const SIGNED_IN_MS = 10 * 60_000;
@@ -45,7 +46,6 @@ export const FORGET_DAYS = 30;
 const SAME_WEEK = sql`interval '1 hour'`;
 const RETENTION_DAYS = 90;
 const BIN_ORIGIN = sql`TIMESTAMPTZ '2000-01-01 00:00:00+00'`;
-const PROVIDERS = new Set<QuotaProvider>(["claude_code", "codex", "antigravity"]);
 /** Readings per snapshot taken at most (Antigravity reports one per pool). */
 const MAX_READINGS = 64;
 const POOL_RE = /^[a-z0-9-]{1,32}$/;
@@ -149,7 +149,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
     const q = r as Record<string, unknown>;
     const provider = q.provider as QuotaProvider;
     const account = text(q.account, 64);
-    if (!PROVIDERS.has(provider) || !account || !/^[0-9a-f]+$/.test(account)) continue;
+    if (!Object.hasOwn(PROVIDER_LABEL, provider) || !account || !/^[0-9a-f]+$/.test(account)) continue;
     // No pool (absent, null or empty), or a short key.
     if (q.pool !== undefined && q.pool !== null && typeof q.pool !== "string") continue;
     const pool = poolOf(q.pool);
@@ -277,7 +277,7 @@ export async function recordQuotas(
       `);
     }
     // A later machine figure can win the wall while the collector still wins the planner.
-    const fresh = !pool && r.provider !== "antigravity" && !r.clamped && !r.signed_out && !!r.observed_at
+    const fresh = !pool && isSwitchProvider(r.provider) && !r.clamped && !r.signed_out && !!r.observed_at
       && Date.parse(r.observed_at) >= serverNow.getTime() - FRESH_MS;
     if (fresh && r.used_pct !== null) {
       const { used_pct, resets_at, limits, extra_usage } = r;

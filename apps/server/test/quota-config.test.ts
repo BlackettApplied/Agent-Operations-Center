@@ -2,14 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { QuotaHistory, SnapshotResponse } from "@aoc/protocol";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
-import {
-  canonicalString,
-  encodeBase64Url,
-  HEADER_NONCE,
-  HEADER_REG,
-  HEADER_SIG,
-  HEADER_TS,
-} from "../src/auth/signature";
+import { encodeBase64Url } from "../src/auth/signature";
 import { db } from "../src/db";
 import { quotaSamples } from "../src/db/schema";
 import type { StoredSnapshot } from "../src/quota/accounts";
@@ -18,41 +11,10 @@ import { currentPlan, plans, startPlanning } from "../src/quota/planning";
 import { rankAccounts } from "../src/quota/ranking";
 import { cleanReadings, pruneQuotas, recordQuotas, shortLimit, wallQuotas } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
-import { loadApp, OWNER_COOKIE } from "./helpers";
+import { loadApp, OWNER_COOKIE, signTelemetryPost } from "./helpers";
 
 const app = await loadApp();
 const pgDialect = new PgDialect();
-
-async function signTelemetryPost(params: {
-  regId: string;
-  privateKey: CryptoKey;
-  path: string;
-  audience: string;
-  body: string;
-}): Promise<Record<string, string>> {
-  const ts = Math.floor(Date.now() / 1000);
-  const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-  const canon = await canonicalString({
-    method: "POST",
-    path: params.path,
-    audience: params.audience,
-    ts,
-    nonce,
-    body: params.body,
-  });
-  const sigBuf = await crypto.subtle.sign(
-    { name: "Ed25519" },
-    params.privateKey,
-    new TextEncoder().encode(canon),
-  );
-  return {
-    "content-type": "application/json",
-    [HEADER_REG]: params.regId,
-    [HEADER_TS]: String(ts),
-    [HEADER_NONCE]: nonce,
-    [HEADER_SIG]: encodeBase64Url(new Uint8Array(sigBuf)),
-  };
-}
 
 function makeSnapshotBody(nowIso: string): string {
   return JSON.stringify({

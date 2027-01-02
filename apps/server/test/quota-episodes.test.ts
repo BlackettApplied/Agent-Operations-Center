@@ -127,6 +127,7 @@ test("billing follows reported use before signed-in fallback, never unknown usag
     machine("desk", b), machine("buildbox"), machine("air", a), machine("mini", c),
     { ...machine("asleep", a), connectivity: "unreachable" },
   ]);
+  expect(quotaAlerts([{ provider: "grok", state }], [], [])).toEqual([]);
   expect(alert.billingMachines).toEqual(["buildbox", "air"]);
   expect(allOutAlert(alert, now)).toMatchObject({
     title: "All Claude accounts are nearly out", category: "quota",
