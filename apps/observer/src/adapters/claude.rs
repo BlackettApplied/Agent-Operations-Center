@@ -35,6 +35,8 @@ const MAX_OPEN_PERMISSIONS: usize = 64;
 struct ClaudeSessionState {
     #[serde(default)]
     current_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grok_submitted_at_ms: Option<i64>,
     #[serde(default)]
     pending_tools: Vec<PendingTool>,
     #[serde(default)]
@@ -67,6 +69,7 @@ impl ClaudeSessionState {
     }
 
     fn clear_turn(&mut self) -> Option<String> {
+        self.grok_submitted_at_ms = None;
         self.pending_tools.clear();
         self.open_permissions.clear();
         self.current_turn_id.take()
@@ -139,11 +142,15 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
 
     let mut state_dirty = false;
     let mut event_name = row.record.event.as_str();
+    let predates_turn = grok && state.grok_submitted_at_ms.is_some_and(|t| row.record.received_at_ms < t);
     if grok {
         // Only root submissions set the turn. Late hooks must not even change context.
         if matches!(event_name, "Stop" | "StopFailure" | "StopCancelled" | "Notification" | "SessionEnd")
             && fields.prompt_id.is_some() && fields.prompt_id != state.current_turn_id
         {
+            return Ok(0);
+        }
+        if event_name == "Notification" && fields.prompt_id.is_none() && predates_turn {
             return Ok(0);
         }
         if event_name != "UserPromptSubmit" {
@@ -157,8 +164,6 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 return Ok(0);
             }
             event_name = match fields.notification_type.as_deref() {
-                Some("permission_prompt") if fields.tool_use_id.is_none()
-                    && state.open_permissions.iter().any(|p| p.tool_use_id.is_none()) => return Ok(0),
                 Some("permission_prompt") => "PermissionRequest",
                 Some("idle_prompt") => "Stop",
                 _ => return Ok(0),
@@ -168,15 +173,20 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             event_name = "PostToolUseFailure";
         }
         if matches!(event_name, "PermissionRequest" | "PostToolUseFailure") && fields.tool_use_id.is_none() {
-            if let [tool] = state.pending_tools.as_slice() {
-                fields.tool_use_id = Some(tool.tool_use_id.clone());
-                fields.tool_name = Some(tool.tool_name.clone());
-            } else if event_name == "PermissionRequest" {
+            let unbound = state.open_permissions.iter().any(|p| p.tool_use_id.is_none());
+            if event_name == "PermissionRequest" && (unbound || state.pending_tools.len() != 1) {
                 // One unbound permission covers the calls pending at the alert.
                 fields.tool_name = None;
                 for tool in &mut state.pending_tools {
                     tool.matched_permission = true;
                 }
+                if unbound {
+                    state.save(conn, provider, &session_id)?;
+                    return Ok(0);
+                }
+            } else if let [tool] = state.pending_tools.as_slice() {
+                fields.tool_use_id = Some(tool.tool_use_id.clone());
+                fields.tool_name = Some(tool.tool_name.clone());
             } else if state.pending_tools.is_empty() {
                 if let [open] = state.open_permissions.as_slice() {
                     fields.tool_use_id = Some(open.tool_use_id.clone().unwrap_or_else(|| open.request_id.clone()));
@@ -243,10 +253,10 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     match event_name {
         "SessionStart" => {
             state.announced = true;
-            state.current_turn_id = None;
-            state.pending_tools.clear();
-            state.open_permissions.clear();
-            state.active_subagents.clear();
+            if !predates_turn {
+                state.clear_turn();
+                state.active_subagents.clear();
+            }
             state_dirty = true;
 
             let payload = SessionStartedPayload {
@@ -278,6 +288,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "UserPromptSubmit" => {
             let turn_id = fields.prompt_id.clone();
             state.current_turn_id = turn_id.clone();
+            state.grok_submitted_at_ms = grok.then_some(row.record.received_at_ms);
             state.pending_tools.clear();
             state.open_permissions.clear();
             state_dirty = true;

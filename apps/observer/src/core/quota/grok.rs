@@ -143,13 +143,6 @@ fn parse_version(out: &[u8]) -> Option<&str> {
         .then_some(version)
 }
 
-pub(crate) fn version() -> Option<String> {
-    let mut cmd = machine_command(&grok_home()?)?;
-    cmd.arg("--version");
-    let out = output(cmd, Instant::now() + Duration::from_secs(1), None)?;
-    parse_version(&out).map(String::from)
-}
-
 fn usage(body: &Value, who: &mut Identity, now: i64) -> Option<QuotaReading> {
     let provider = QuotaProvider::Grok;
     match body["status"].as_str()? {

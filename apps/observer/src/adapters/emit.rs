@@ -157,6 +157,7 @@ fn hook_provider<'a>(
 
 /// Entry point for `aoc emit`. Always succeeds (fail-open) and never writes to stdout.
 pub fn run_emit(args: EmitArgs) {
+    let started_at_ms = now_epoch_ms();
     // Hooks time out, and one lost on a busy machine is gone for good.
     crate::core::platform::raise_process_priority();
     let data_dir = store::resolve_data_dir(args.data_dir);
@@ -168,7 +169,7 @@ pub fn run_emit(args: EmitArgs) {
         store::record_dropped(&db_path, &format!("inbox_busy:{provider}"));
         return;
     }
-    emit_payload_str(&db_path, &provider, &args.event, &raw, now_epoch_ms());
+    emit_payload_str(&db_path, &provider, &args.event, &raw, started_at_ms);
 }
 
 pub fn emit_payload_str(
@@ -176,8 +177,9 @@ pub fn emit_payload_str(
     provider: &str,
     event_arg: &str,
     raw_json: &str,
-    received_at_ms: i64,
+    started_at_ms: i64,
 ) -> bool {
+    let received_at_ms = now_epoch_ms();
     let cleaned = raw_json.trim().trim_start_matches('\u{feff}');
     let Ok(Value::Object(ref obj)) = serde_json::from_str(cleaned) else {
         store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
@@ -191,7 +193,8 @@ pub fn emit_payload_str(
     if let ("claude_code", Some(dir), Some(id)) = (provider, db_path.parent(), session) {
         inbox_address::note(dir, &hook_event(event_arg, obj), id, InboxAddress::from_env());
     }
-    emit_payload(db_path, provider, event_arg, obj, received_at_ms)
+    let at = if provider == "grok" { started_at_ms } else { received_at_ms };
+    emit_payload(db_path, provider, event_arg, obj, at)
 }
 
 fn emit_payload(
@@ -345,11 +348,7 @@ pub fn build_inbox_record(
         get_str(obj, "reason").or_else(|| get_str(obj, "error_type"))
     };
     let (host_app, attended) = detect_host_app_and_attended(&canonical_provider, &event, obj);
-    let provider_version = detect_provider_version(&canonical_provider, obj).or_else(|| {
-        if is_grok && event == "SessionStart" {
-            crate::core::quota::grok::version()
-        } else { None }
-    });
+    let provider_version = detect_provider_version(&canonical_provider, obj);
     let agent_id = extract_agent_id(obj);
     let agent_type = extract_agent_type(obj);
     let (agent_pid, agent_pid_start) = if super::background::wants_agent_pid(&event) {
@@ -1032,6 +1031,85 @@ mod grok_tests {
             assert_eq!(route("grok", Some("child")), Some("grok"));
             assert_eq!(route("grok", None), None);
             assert_eq!(route("codex", Some("child")), Some("codex"));
+        }
+    }
+
+    #[test]
+    fn older_grok_hooks_cannot_reset_or_complete_a_newer_turn() {
+        let conn = open_db(Path::new(":memory:")).unwrap();
+        let send = |provider: &str, at: i64, event: &str, mut fields: Value| {
+            fields["session_id"] = json!("s");
+            conn.execute("INSERT INTO hook_inbox (received_at, provider, event, fields_json)
+                VALUES (?1, ?2, ?3, ?4)", rusqlite::params![at, provider, event, fields.to_string()]).unwrap();
+            process_inbox_with_limits(&conn, |_, _| unreachable!()).unwrap();
+        };
+        let state = |provider| serde_json::from_str::<Value>(&adapter_state_get(&conn, provider, "s").unwrap().unwrap()).unwrap();
+        for provider in ["grok", "claude_code"] {
+            send(provider, 200, "UserPromptSubmit", json!({"prompt_id":"new"}));
+            send(provider, 201, "PreToolUse", json!({"tool_use_id":"a"}));
+            if provider == "grok" {
+                send(provider, 202, "Notification", json!({"notification_type":"permission_prompt"}));
+            } else {
+                send(provider, 202, "PermissionRequest", json!({"tool_use_id":"a"}));
+            }
+            send(provider, 100, "SessionStart", json!({}));
+        }
+        assert!(state("claude_code")["current_turn_id"].is_null());
+        let current = state("grok");
+        assert_eq!(current["current_turn_id"], "new");
+        assert_eq!(current["pending_tools"][0]["tool_use_id"], "a");
+        assert_eq!(current["open_permissions"][0]["tool_use_id"], "a");
+        let count = |kind: &str| conn.query_row(
+            "SELECT count(*) FROM outbox WHERE type=?1 AND json_extract(body,'$.session.provider')='grok'",
+            [kind], |r| r.get::<_, i64>(0),
+        ).unwrap();
+        assert_eq!(count("session.started"), 2);
+        send("grok", 203, "PostToolUse", json!({"tool_use_id":"a"}));
+        for kind in ["idle_prompt", "permission_prompt"] {
+            send("grok", 199, "Notification", json!({"notification_type":kind}));
+        }
+        assert_eq!(count("turn.completed"), 0);
+        assert_eq!(count("permission.requested"), 1);
+        send("grok", 204, "Notification", json!({"notification_type":"permission_prompt"}));
+        assert_eq!(count("permission.requested"), 2);
+        send("grok", 205, "Stop", json!({"prompt_id":"new"}));
+        assert_eq!(count("turn.completed"), 1);
+    }
+
+    #[test]
+    fn repeated_grok_permission_covers_all_tools_pending_at_either_alert() {
+        for concurrent in [true, false] {
+            let conn = open_db(Path::new(":memory:")).unwrap();
+            let send = |event: &str, mut fields: Value| {
+                fields["session_id"] = json!("s");
+                conn.execute("INSERT INTO hook_inbox (received_at, provider, event, fields_json)
+                    VALUES ('1000', 'grok', ?1, ?2)", rusqlite::params![event, fields.to_string()]).unwrap();
+                process_inbox_with_limits(&conn, |_, _| unreachable!()).unwrap();
+            };
+            let ask = || send("Notification", json!({"notification_type":"permission_prompt"}));
+            let last = || conn.query_row("SELECT body FROM outbox ORDER BY seq DESC LIMIT 1", [],
+                |r| r.get::<_, String>(0)).map(|s| serde_json::from_str::<Value>(&s).unwrap()).unwrap();
+            send("UserPromptSubmit", json!({"prompt_id":"turn"}));
+            if concurrent {
+                send("PreToolUse", json!({"tool_use_id":"a"}));
+                send("PreToolUse", json!({"tool_use_id":"b"}));
+            }
+            ask();
+            let request = last()["payload"]["request_id"].clone();
+            assert!(request.is_string());
+            if concurrent {
+                send("PostToolUse", json!({"tool_use_id":"a"}));
+                assert!(last()["payload"]["resolved_request_id"].is_null());
+            }
+            send("PreToolUse", json!({"tool_use_id":"c"}));
+            ask();
+            assert_eq!(last()["type"], "tool.started");
+            if concurrent {
+                send("PostToolUse", json!({"tool_use_id":"b"}));
+                assert!(last()["payload"]["resolved_request_id"].is_null());
+            }
+            send("PostToolUse", json!({"tool_use_id":"c"}));
+            assert_eq!(last()["payload"]["resolved_request_id"], request);
         }
     }
 
