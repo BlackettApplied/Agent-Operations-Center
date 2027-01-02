@@ -1,4 +1,4 @@
-//! Per-account token usage scanner for Claude Code and Codex transcripts.
+//! Per-account token usage from Claude Code, Codex and Grok.
 //!
 //! Transcript parsing rules ported from T3 Code (github.com/pingdotgg/t3code, MIT).
 //!
@@ -6,7 +6,10 @@
 //! `~/.claude/projects/**/*.jsonl` (honoring `CLAUDE_CONFIG_DIR`) and
 //! `~/.codex/sessions/YYYY/MM/DD/*.jsonl` (honoring `CODEX_HOME`) within a per-pass byte budget.
 //!
+//! Grok rewrites a usage.json document per session. Its turn IDs survive forks.
+//!
 //! ## Account attribution
+//! - **Grok**: credit each turn and model to the account signed in at read time.
 //! - **Codex**: uses `creator_account_id` from the rollout's first `session_meta`, hashed with
 //!   `quota::account_key("codex", id)`. Older rollouts without `creator_account_id` fall back to
 //!   the currently signed-in account in `auth.json`.
@@ -172,6 +175,7 @@ fn run_background_loop(data_dir: PathBuf, server_url: String, stop: Arc<AtomicBo
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
     pub claude_projects_dir: Option<PathBuf>,
+    pub grok_home: Option<PathBuf>,
     pub codex_sessions_dir: Option<PathBuf>,
     pub claude_account: Option<String>,
     /// True when `.credentials.json` changed and the quota module has not yet resolved the
@@ -193,6 +197,7 @@ impl ScanConfig {
             };
         Self {
             claude_projects_dir: claude_projects_dir(),
+            grok_home: crate::core::platform::grok_home(),
             codex_sessions_dir: codex_sessions_dir(),
             claude_account,
             claude_identity_unverified,
@@ -258,11 +263,15 @@ fn scan_pass_with_max_line(
     let mut files = Vec::new();
     if !cfg.claude_identity_unverified {
         if let Some(dir) = &cfg.claude_projects_dir {
-            discover_jsonl_files(dir, Provider::ClaudeCode, cutoff_ms, &mut files);
+            discover_files(dir, Provider::ClaudeCode, cutoff_ms, &mut files);
         }
     }
     if let Some(dir) = &cfg.codex_sessions_dir {
-        discover_jsonl_files(dir, Provider::Codex, cutoff_ms, &mut files);
+        discover_files(dir, Provider::Codex, cutoff_ms, &mut files);
+    }
+    let grok_account = cfg.grok_home.as_deref().and_then(quota::grok::account);
+    if let Some(home) = &cfg.grok_home {
+        discover_files(&home.join("agent-host/sessions"), Provider::Grok, cutoff_ms, &mut files);
     }
     // Scan newest files first so live activity reports on pass 1 while backfill catches up.
     files.sort_by(|a, b| b.mtime_ms.cmp(&a.mtime_ms).then_with(|| a.path.cmp(&b.path)));
@@ -348,6 +357,7 @@ fn scan_pass_with_max_line(
                     continue;
                 }
                 let account = match rec.provider {
+                    Provider::Grok => grok_account.as_deref().unwrap_or(""),
                     Provider::ClaudeCode => claude_acct,
                     Provider::Codex => rec.account.as_deref().unwrap_or(codex_fallback),
                 };
@@ -395,7 +405,7 @@ struct DiscoveredFile {
     mtime_ms: i64,
 }
 
-fn discover_jsonl_files(
+fn discover_files(
     root: &Path,
     provider: Provider,
     cutoff_mtime_ms: i64,
@@ -416,8 +426,17 @@ fn discover_jsonl_files(
             }
             let path = entry.path();
             if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
+                if provider != Provider::Grok || dir == root {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let usage = if provider == Provider::Grok {
+                dir != root && entry.file_name() == "usage.json"
+            } else {
+                path.extension().is_some_and(|e| e == "jsonl")
+            };
+            if ft.is_file() && usage {
                 if let Ok(meta) = entry.metadata() {
                     let mtime_ms = metadata_mtime_ms(&meta);
                     if mtime_ms >= cutoff_mtime_ms {
@@ -519,6 +538,32 @@ fn read_and_parse_file(
     }
     let current_size = meta.len();
     let current_mtime = metadata_mtime_ms(&meta);
+
+    // Grok rewrites a complete JSON document. A partial read cannot advance its cursor.
+    if file.provider == Provider::Grok {
+        if current_size > DEFAULT_PASS_BYTE_BUDGET {
+            return FileReadResult::Skipped;
+        }
+        if current_size > *remaining_budget {
+            return FileReadResult::BudgetExhausted;
+        }
+        let mut bytes = Vec::new();
+        if f.take(current_size).read_to_end(&mut bytes).is_err() {
+            return FileReadResult::Skipped;
+        }
+        *remaining_budget -= bytes.len() as u64;
+        let records = parse_grok_usage(&bytes);
+        let cursor = FileCursor {
+            path: path_key(&file.path), provider: file.provider, byte_offset: current_size,
+            file_size: current_size, mtime_ms: current_mtime, head_hash: None, head_len: 0,
+            tail_hash: None, tail_len: 0, caught_up: true, skipping_line: false,
+            state_json: None, updated_at_ms: now_ms,
+        };
+        return FileReadResult::Scanned {
+            outcome: FileScanOutcome { cursor, records },
+            bytes_read: bytes.len() as u64, budget_exhausted: *remaining_budget == 0,
+        };
+    }
 
     // Read leading bytes to detect replacement/truncation cross-platform.
     let mut head_buf = [0u8; HEAD_SAMPLE_BYTES];
@@ -693,6 +738,7 @@ fn read_and_parse_file(
                             }
                         }
                     }
+                    Provider::Grok => unreachable!("Grok usage is a single document"),
                     Provider::Codex => {
                         if has_codex_marker(&line_buf) {
                             if let Ok(line_str) = std::str::from_utf8(&line_buf) {
@@ -1005,6 +1051,7 @@ pub struct ParsedRecord {
     pub account: Option<String>,
     pub raw: RawTokenCounts,
     pub dedupe_key: Option<String>,
+    pub requests: u32,
 }
 
 /// Floor an epoch-millisecond timestamp to the start of its UTC minute.
@@ -1104,6 +1151,54 @@ fn parse_digits(part: &str, len: usize) -> Option<i64> {
 }
 
 // ---------------------------------------------------------------------------
+// Grok repeats the original turn ids in forks and resumed sessions.
+fn parse_grok_usage(bytes: &[u8]) -> Vec<ParsedRecord> {
+    let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for turn in doc["turns"].as_array().into_iter().flatten() {
+        let (Some(id), Some(timestamp_ms), Some(models)) = (
+            turn["turnId"].as_str().filter(|id| !id.is_empty()),
+            turn["endedAt"].as_str().and_then(parse_rfc3339_ms),
+            turn["modelUsage"].as_object(),
+        ) else {
+            continue;
+        };
+        for (model, usage) in models {
+            let Some(requests) = usage["modelCalls"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
+                continue;
+            };
+            if model.is_empty() || requests == 0 {
+                continue;
+            }
+            let read = token_count(usage.get("cachedReadTokens"));
+            let created = token_count(usage.get("cacheCreationTokens"));
+            let output = token_count(usage.get("outputTokens"));
+            out.push(ParsedRecord {
+                provider: Provider::Grok,
+                timestamp_ms,
+                model: model.clone(),
+                speed: UsageSpeed::Standard,
+                account: None,
+                dedupe_key: Some(format!("grok:{}:{id}:{model}", id.len())),
+                requests,
+                raw: RawTokenCounts {
+                    uncached_input: token_count(usage.get("inputTokens"))
+                        .saturating_sub(read)
+                        .saturating_sub(created),
+                    cache_read: read,
+                    cache_creation_total: created,
+                    cache_creation_1h: 0,
+                    output,
+                    reasoning: token_count(usage.get("reasoningTokens")).min(output),
+                },
+            });
+        }
+    }
+    out
+}
+
 // Claude Code parser (rules ported from T3 Code's claudeUsage.ts, MIT)
 // ---------------------------------------------------------------------------
 
@@ -1169,6 +1264,7 @@ pub fn parse_claude_line(line: &str) -> Vec<ParsedRecord> {
 
     let (cache_creation_total, cache_creation_1h) = claude_raw_cache_creation(usage);
     let executor = ParsedRecord {
+        requests: 1,
         provider: Provider::ClaudeCode,
         timestamp_ms,
         model: model.to_string(),
@@ -1203,6 +1299,7 @@ pub fn parse_claude_line(line: &str) -> Vec<ParsedRecord> {
             }
             let (adv_total, adv_1h) = claude_raw_cache_creation(advisor);
             records.push(ParsedRecord {
+                requests: 1,
                 provider: Provider::ClaudeCode,
                 timestamp_ms,
                 model: advisor_model.to_string(),
@@ -1568,6 +1665,7 @@ fn codex_record(
     dedupe_key: Option<String>,
 ) -> ParsedRecord {
     ParsedRecord {
+        requests: 1,
         provider: Provider::Codex,
         timestamp_ms,
         model,
@@ -1901,6 +1999,7 @@ fn provider_str(p: Provider) -> &'static str {
     match p {
         Provider::ClaudeCode => "claude_code",
         Provider::Codex => "codex",
+        Provider::Grok => "grok",
     }
 }
 
@@ -1908,6 +2007,7 @@ fn parse_provider_str(s: &str) -> Option<Provider> {
     match s {
         "claude_code" => Some(Provider::ClaudeCode),
         "codex" => Some(Provider::Codex),
+        "grok" => Some(Provider::Grok),
         _ => None,
     }
 }
@@ -2106,7 +2206,7 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                         rec.model.clone(),
                         default_speed,
                         SignedChannelDelta::from_channels(rec.raw.to_channels()),
-                        1i64,
+                        i64::from(rec.requests),
                     )
                 }
                 Some((
@@ -2192,7 +2292,7 @@ fn apply_record_to_db(conn: &Connection, rec: &ParsedRecord, account: &str) -> R
                 rec.model.clone(),
                 default_speed,
                 SignedChannelDelta::from_channels(rec.raw.to_channels()),
-                1i64,
+                i64::from(rec.requests),
             )
         };
 
@@ -2267,7 +2367,7 @@ fn flush_dirty_buckets(conn: &Connection, now_ms: i64) -> Result<usize, String> 
              WHERE dirty = 1 \
                AND in_flight_event_id IS NULL \
                AND next_retry_at_ms <= ?1 \
-             ORDER BY bucket_at_ms ASC, provider ASC, account ASC, model ASC, speed ASC",
+             ORDER BY provider ASC, bucket_at_ms ASC, account ASC, model ASC, speed ASC",
         )
         .map_err(|e| format!("dirty bucket prepare failed: {e}"))?;
 
@@ -2359,7 +2459,11 @@ fn flush_dirty_buckets(conn: &Connection, now_ms: i64) -> Result<usize, String> 
         .map_err(|e| format!("mark in-flight prepare failed: {e}"))?;
 
     let mut sent = 0usize;
-    for chunk in rows.chunks(OUTBOX_BATCH_ROWS) {
+    // Rejection of one provider must not delay the others.
+    for chunk in rows
+        .chunk_by(|a, b| a.bucket.provider == b.bucket.provider)
+        .flat_map(|group| group.chunks(OUTBOX_BATCH_ROWS))
+    {
         let buckets: Vec<TokenUsageBucket> = chunk.iter().map(|r| r.bucket.clone()).collect();
         let meta = EnqueueMeta {
             source_kind: "observer".to_string(),
@@ -2449,6 +2553,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn grok_counts_each_model_once_across_forks_and_rewrites() {
+        use serde_json::json;
+        let dir = TempDir::new("grok");
+        let conn = open_db(dir.path().join("aoc.db")).unwrap();
+        let home = dir.path().join("grok");
+        let root = home.join("agent-host/sessions");
+        let a = root.join("one/usage.json");
+        let b = root.join("fork/usage.json");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(b.parent().unwrap()).unwrap();
+        std::fs::write(home.join("auth.json"), r#"{"issuer":{"user_id":"fixture"}}"#).unwrap();
+        let turn = json!({
+            "turnId":"one","endedAt":"2027-01-02T04:22:54.621355+00:00",
+            "modelUsage":{
+                "grok-4.7":{"inputTokens":42382,"outputTokens":264,"cachedReadTokens":29056,
+                    "cacheCreationTokens":0,"reasoningTokens":208,"modelCalls":2},
+                "other":{"inputTokens":30,"cachedReadTokens":9,"cacheCreationTokens":11,
+                    "outputTokens":10,"modelCalls":1}
+            }
+        });
+        let mut old = turn.clone();
+        old["turnId"] = json!("old");
+        old["endedAt"] = json!("2026-12-15T10:15:00Z");
+        let doc = json!({"session":{"totalTokens":99999},"turns":[old,turn]});
+        std::fs::write(&a, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        std::fs::write(&b, doc.to_string()).unwrap();
+        std::fs::write(root.join("one/meta.json"), doc.to_string()).unwrap();
+        let now = parse_rfc3339_ms("2027-01-02T05:00:00Z").unwrap();
+        let touch = |p: &Path| {
+            File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_millis(now as u64))
+                .unwrap()
+        };
+        touch(&a);
+        touch(&b);
+        let mut cfg = ScanConfig {
+            grok_home: Some(home),
+            claude_projects_dir: None,
+            codex_sessions_dir: None,
+            claude_account: None,
+            claude_identity_unverified: false,
+            codex_fallback_account: None,
+            now_ms: now,
+            byte_budget: std::fs::metadata(&a).unwrap().len(),
+            enqueue_outbox: true,
+        };
+        let first = scan_pass(&conn, &cfg).unwrap();
+        assert_eq!(first.records_accepted, 2);
+        assert!(first.more_remaining);
+        assert_eq!(scan_pass(&conn, &cfg).unwrap().records_accepted, 0);
+        let buckets = read_buckets(&conn);
+        assert_eq!(buckets.len(), 2);
+        let m = &buckets[0];
+        assert_eq!(m.provider, Provider::Grok);
+        assert_eq!(m.account, quota::account_key("grok", "fixture"));
+        assert_eq!(
+            m.bucket_at,
+            ms_to_rfc3339_utc(parse_rfc3339_ms("2027-01-02T04:22:00Z").unwrap())
+        );
+        assert_eq!(
+            (m.uncached_input, m.cache_read, m.output, m.reasoning, m.requests),
+            (13326, 29056, 264, 208, 2)
+        );
+        assert_eq!((buckets[1].uncached_input, buckets[1].cache_write_5m), (10, 11));
+        let mut next = turn.clone();
+        next["turnId"] = json!("two");
+        std::fs::write(&a, json!({"turns":[turn,next]}).to_string()).unwrap();
+        touch(&a);
+        assert_eq!(scan_pass(&conn, &cfg).unwrap().records_accepted, 2);
+        assert_eq!(read_buckets(&conn)[0].requests, 4);
+        assert_eq!(scan_pass(&conn, &cfg).unwrap().files_scanned, 0);
+        conn.execute(
+            "UPDATE token_usage_buckets SET dirty=0, in_flight_event_id=NULL",
+            [],
+        )
+        .unwrap();
+        cfg.now_ms += RETENTION_WINDOW_MS + 60_000;
+        scan_pass(&conn, &cfg).unwrap();
+        assert!(read_buckets(&conn).is_empty());
+        assert!(parse_grok_usage(b"{").is_empty());
+    }
+
     fn read_buckets(conn: &Connection) -> Vec<TokenUsageBucket> {
         let mut stmt = conn
             .prepare(
@@ -2533,6 +2723,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct_claude_1".into()),
             claude_identity_unverified: false,
@@ -2637,6 +2828,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: None,
+            grok_home: None,
             codex_sessions_dir: Some(sessions),
             claude_account: None,
             claude_identity_unverified: false,
@@ -2696,6 +2888,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects.clone()),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct1".into()),
             claude_identity_unverified: false,
@@ -2791,6 +2984,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: None, // unattributed -> empty account key ""
             claude_identity_unverified: false,
@@ -2848,6 +3042,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("a".into()),
             claude_identity_unverified: false,
@@ -2899,6 +3094,7 @@ mod tests {
 
         let mut cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct1".into()),
             claude_identity_unverified: false,
@@ -3073,6 +3269,7 @@ mod tests {
         assert!(!ensure_token_state_server(&conn, "https://aoc.example.test").unwrap());
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct1".into()),
             claude_identity_unverified: false,
@@ -3129,6 +3326,7 @@ mod tests {
 
         let cfg1 = ScanConfig {
             claude_projects_dir: Some(projects.clone()),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct_a".into()),
             claude_identity_unverified: false,
@@ -3213,6 +3411,7 @@ mod tests {
         write_file(&file, &format!("{line1}\n{line2_old}\n"));
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct1".into()),
             claude_identity_unverified: false,
@@ -3285,6 +3484,7 @@ mod tests {
 
         let mut cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("a".into()),
             claude_identity_unverified: false,
@@ -3351,6 +3551,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("a".into()),
             claude_identity_unverified: false,
@@ -3433,6 +3634,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("a".into()),
             claude_identity_unverified: false,
@@ -3521,6 +3723,7 @@ mod tests {
 
         let mut cfg = ScanConfig {
             claude_projects_dir: Some(projects.clone()),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct1".into()),
             claude_identity_unverified: false,
@@ -3638,6 +3841,7 @@ mod tests {
 
         let cfg = ScanConfig {
             claude_projects_dir: Some(projects),
+            grok_home: None,
             codex_sessions_dir: None,
             claude_account: Some("acct1".into()),
             claude_identity_unverified: false,
@@ -3701,6 +3905,7 @@ mod tests {
         // Claude transcripts MUST NOT be read (cursors don't advance), while Codex continues!
         let cfg_unverified = ScanConfig {
             claude_projects_dir: Some(claude_projects.clone()),
+            grok_home: None,
             codex_sessions_dir: Some(codex_sessions.clone()),
             claude_account: None,
             claude_identity_unverified: true,
