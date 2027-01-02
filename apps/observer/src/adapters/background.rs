@@ -717,7 +717,7 @@ fn agent_kind_argv(name: &str, argv: &[String]) -> Option<String> {
                     .trim_end_matches(".cjs")
                     .trim_end_matches(".py")
                     .to_string();
-                AGENT_BINS.contains(&stem.as_str()).then_some(stem)
+                ((i == 1 || stem != "grok") && AGENT_BINS.contains(&stem.as_str())).then_some(stem)
             };
             if found.is_some() {
                 kind = found;
@@ -2401,6 +2401,7 @@ mod tests {
     fn wants_pid_only_on_low_frequency_events() {
         assert_eq!(agent_kind_argv("grok", &["Grok.exe".into(), "-p".into()]).as_deref(), Some("grok"));
         assert!(agent_kind_argv("grok", &["grok".into(), "usage".into()]).is_none());
+        assert!(agent_kind_argv("node", &["node.exe".into(), "script.js".into(), "grok".into()]).is_none());
         assert!(wants_agent_pid("Stop"));
         assert!(wants_agent_pid("UserPromptSubmit"));
         assert!(!wants_agent_pid("PreToolUse"));

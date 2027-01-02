@@ -233,9 +233,9 @@ enum AncestorKind {
     Other,
 }
 
-/// A shell can exec another agent directly. Require a shell between two processes of
-/// the same provider to distinguish nested runs from wrappers and app-server pairs.
-fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>) -> AgentAncestry {
+// A shell can exec a different agent. Without the shell, require the outer
+// session id as well, since desktop apps also launch CLIs directly.
+fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>, env: &dyn Env) -> AgentAncestry {
     let mut out = AgentAncestry::default();
     let mut shell_since_nearest = false;
     for kind in chain {
@@ -243,7 +243,7 @@ fn scan_ancestry(chain: impl IntoIterator<Item = AncestorKind>) -> AgentAncestry
             (None, AncestorKind::Agent { provider, .. }) => out.nearest = Some(provider),
             (Some(_), AncestorKind::Shell) => shell_since_nearest = true,
             (Some(inner), AncestorKind::Agent { provider, gui: false })
-                if shell_since_nearest || inner != provider => {
+                if shell_since_nearest || (inner != provider && session_id(provider, env).is_some()) => {
                 out.launcher = Some(provider);
                 break;
             }
@@ -279,7 +279,7 @@ pub(crate) fn agent_ancestry() -> AgentAncestry {
         chain.push(ancestor_kind(parent));
         cur_pid = parent_pid;
     }
-    scan_ancestry(chain)
+    scan_ancestry(chain, &EnvLookup)
 }
 
 fn ancestor_kind(proc_info: &sysinfo::Process) -> AncestorKind {
@@ -316,20 +316,21 @@ fn provider_label(provider: &str) -> &'static str {
 }
 
 fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
-    let name_raw = proc_info.name().to_string_lossy().to_ascii_lowercase();
-    let name = name_raw.strip_suffix(".exe").unwrap_or(&name_raw);
+    classify_argv(&proc_info.name().to_string_lossy().to_ascii_lowercase(), proc_info.cmd())
+}
 
-    let argv0 = proc_info.cmd().first().map(|arg| program_base(&arg.to_string_lossy()));
-    if argv0.as_deref() == Some("claude") || name == "claude" || name == "claude-code" || name.starts_with("claude-") {
+fn classify_argv(name: &str, args: &[std::ffi::OsString]) -> Option<&'static str> {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    if name == "claude" || name == "claude-code" || name.starts_with("claude-") {
         return Some("claude_code");
     }
-    if argv0.as_deref() == Some("grok") || name == "grok" || name.starts_with("grok-") {
+    if name == "grok" || args.first().is_some_and(|arg| program_base(&arg.to_string_lossy()) == "grok") {
         return Some("grok");
     }
     if name == "agy" {
         return Some("antigravity");
     }
-    if argv0.as_deref() == Some("codex") || name == "codex"
+    if name == "codex"
         || name == "codex-cli"
         || name.starts_with("codex-")
         || name.starts_with("codex ")
@@ -339,7 +340,7 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
 
     // Handle JS-wrapped launches (`node .../claude`, `node .../codex`, `bun ...`).
     if matches!(name, "node" | "bun" | "deno") {
-        for arg in proc_info.cmd().iter().skip(1).take(3) {
+        for (i, arg) in args.iter().enumerate().skip(1).take(3) {
             let a = arg.to_string_lossy().to_ascii_lowercase();
             let base = a
                 .rsplit(|c| c == '/' || c == '\\')
@@ -351,7 +352,7 @@ fn classify_process(proc_info: &sysinfo::Process) -> Option<&'static str> {
             if base == "claude" || base == "claude-code" || a.contains("@anthropic-ai/claude-code") {
                 return Some("claude_code");
             }
-            if base == "grok" {
+            if i == 1 && base == "grok" {
                 return Some("grok");
             }
             if base == "codex" || base == "codex-cli" || a.contains("@openai/codex") {
@@ -556,7 +557,18 @@ impl Env for EnvLookup {
 /// started by another session of the same agent (only checkable where the own id is known
 /// independently, i.e. in hooks).
 fn parent_agent(provider: &str, own_session_id: Option<&str>, env: &dyn Env) -> Option<&'static str> {
-    if let Some((parent, _)) = parent_session_with_env(provider, own_session_id, env) {
+    if !AGENTS.contains(&provider) {
+        return None;
+    }
+    // Any inherited parent is enough to suppress a signal, even in a mixed chain.
+    for parent in AGENTS {
+        if parent == "claude_code" && provider != parent && env.get("CLAUDECODE").as_deref() == Some("1") {
+            return Some("Claude Code");
+        }
+        let Some(id) = session_id(parent, env) else { continue };
+        if provider == parent && own_session_id.is_none_or(|own| own == id) {
+            continue;
+        }
         return Some(match parent {
             "claude_code" if provider == parent => "another Claude Code session",
             "codex" if provider == parent => "another Codex session",
@@ -564,7 +576,7 @@ fn parent_agent(provider: &str, own_session_id: Option<&str>, env: &dyn Env) -> 
             _ => provider_label(parent),
         });
     }
-    (provider != "claude_code" && env.get("CLAUDECODE").as_deref() == Some("1")).then_some("Claude Code")
+    None
 }
 
 /// The session that launched this run, from inherited agent env: `(provider, session id)`.
@@ -596,16 +608,15 @@ pub(crate) fn headless_launcher(
     provider: &str,
     own_session_id: Option<&str>,
     attended: Option<bool>,
-    started_with: impl FnOnce(&str) -> Option<String>,
+    started_with: impl Fn(&str) -> Option<String>,
 ) -> Option<Parent> {
     let own = own_session_id.filter(|_| attended == Some(false))?;
-    let (provider, name) = match provider {
-        "claude_code" => ("claude_code", "CLAUDE_CODE_SESSION_ID"),
-        "grok" => ("grok", "GROK_SESSION_ID"),
-        "codex" => ("codex", "CODEX_THREAD_ID"),
+    let (provider, id) = match provider {
+        "claude_code" => ("claude_code", started_with("CLAUDE_CODE_SESSION_ID")?),
+        "grok" => ("grok", started_with("GROK_SESSION_ID")?),
+        "codex" => ("codex", started_with("CODEX_THREAD_ID").or_else(|| started_with("CODEX_SESSION_ID"))?),
         _ => return None,
     };
-    let id = started_with(name)?;
     (id != own).then_some((provider, id))
 }
 
@@ -625,6 +636,14 @@ fn parent_session_with_env(
     let Some(second) = candidates.next() else {
         return Some(first);
     };
+    if provider != "grok" && second.0 == "codex" && session_id("grok", env).is_none() {
+        // Before Grok, Claude hooks preferred Codex and Codex hooks used the launcher.
+        return if provider == "claude_code" {
+            Some(second)
+        } else {
+            nearest_parent(Some(first), Some(second), || env.launcher_agent())
+        };
+    }
     let launcher = env.launcher_agent()?;
     [first, second]
         .into_iter()
@@ -932,25 +951,25 @@ mod hook_fallback_tests {
         // The incident: aoc <- zsh <- claude -p <- bash (agy's script) <- agy <- zsh <- claude.
         let incident = [Shell, agent("claude_code"), Shell, agent("antigravity"), Shell, agent("claude_code")];
         assert_eq!(
-            scan_ancestry(incident),
+            scan_ancestry(incident, &FakeEnv(vec![])),
             AgentAncestry { nearest: Some("claude_code"), launcher: Some("antigravity") }
         );
         // A human's session in an editor terminal: no agent above.
         assert_eq!(
-            scan_ancestry([Shell, agent("claude_code"), Other, Other]),
+            scan_ancestry([Shell, agent("claude_code"), Other, Other], &FakeEnv(vec![])),
             AgentAncestry { nearest: Some("claude_code"), launcher: None }
         );
         // Wrapper / app-server pair: agent directly above agent is not a launcher.
-        assert_eq!(scan_ancestry([Shell, agent("codex"), agent("codex"), Other]).launcher, None);
+        assert_eq!(scan_ancestry([Shell, agent("codex"), agent("codex"), Other], &FakeEnv(vec![])).launcher, None);
         // A desktop app's main executable never launches, even via a login shell.
         let app = Agent { provider: "claude_code", gui: true };
-        assert_eq!(scan_ancestry([Shell, agent("claude_code"), Shell, app]).launcher, None);
+        assert_eq!(scan_ancestry([Shell, agent("claude_code"), Shell, app], &FakeEnv(vec![])).launcher, None);
         // An Antigravity run started by Claude.
         assert_eq!(
-            scan_ancestry([Shell, agent("antigravity"), Shell, agent("claude_code")]).launcher,
+            scan_ancestry([Shell, agent("antigravity"), Shell, agent("claude_code")], &FakeEnv(vec![])).launcher,
             Some("claude_code")
         );
-        assert_eq!(scan_ancestry([Shell, Other]), AgentAncestry::default());
+        assert_eq!(scan_ancestry([Shell, Other], &FakeEnv(vec![])), AgentAncestry::default());
     }
 
     #[test]
@@ -976,6 +995,36 @@ mod hook_fallback_tests {
     }
 
     #[test]
+    fn resolver_matches_pre_grok_trees_and_session_aliases() {
+        use AncestorKind::*;
+        let agent = |provider| Agent { provider, gui: false };
+        let both = FakeEnv(vec![("CLAUDE_CODE_SESSION_ID", "c"), ("CODEX_SESSION_ID", "x")]);
+        for (name, argv, expected) in [
+            ("node.exe", vec!["node", "script.js", "grok"], None),
+            ("node", vec!["node", "script.js", "grok.js"], None),
+            ("node", vec!["node", "/bin/grok.js"], Some("grok")),
+            ("node", vec!["node", "@openai/codex/bin/codex.js"], Some("codex")),
+            ("bun", vec!["bun", "@anthropic-ai/claude-code/cli.js"], Some("claude_code")),
+            ("codex.exe", vec!["codex.exe", "app-server"], Some("codex")),
+        ] {
+            let args = argv.into_iter().map(Into::into).collect::<Vec<_>>();
+            let got = classify_argv(name, &args);
+            assert_eq!(got, expected);
+            let tree = scan_ancestry([Shell, got.map_or(Other, agent), Shell, agent("codex")], &both);
+            assert_eq!(tree.nearest, expected.or(Some("codex")));
+            assert_eq!(tree.launcher, expected.map(|_| "codex"));
+        }
+        for (inner, parent) in [("codex", "claude_code"), ("claude_code", "codex")] {
+            assert_eq!(parent_session_with_env(inner, Some("child"), &both).unwrap().0, parent);
+            assert!(parent_agent(inner, Some("child"), &both).is_some());
+        }
+        let mixed = FakeEnv(vec![("GROK_SESSION_ID", "g"), ("CODEX_SESSION_ID", "x")]);
+        let direct = headless_launcher("codex", Some("child"), Some(false), |key| mixed.get(key));
+        assert_eq!(nearest_parent(Some(("grok", "g".into())), direct, || Some("codex")),
+            Some(("codex", "x".into())));
+    }
+
+    #[test]
     fn nested_agents_use_the_inner_shell_and_direct_parent() {
         use AncestorKind::*;
         let agent = |provider| Agent { provider, gui: false };
@@ -986,7 +1035,7 @@ mod hook_fallback_tests {
         ];
         for (inner, own) in vars {
             for (outer, parent) in vars {
-                let tree = scan_ancestry([Shell, agent(inner), Shell, agent(outer)]);
+                let tree = scan_ancestry([Shell, agent(inner), Shell, agent(outer)], &FakeEnv(vec![]));
                 assert_eq!(tree.launcher, Some(outer));
                 let shell = FakeEnv(vec![(own, "child"), (parent, "parent")]);
                 let current = resolve_session(&tree, &shell);
@@ -1000,7 +1049,9 @@ mod hook_fallback_tests {
                         expected
                     );
                 } else {
-                    assert_eq!(scan_ancestry([agent(inner), agent(outer)]).launcher, Some(outer));
+                    let exec = [agent(inner), agent(outer)];
+                    assert_eq!(scan_ancestry(exec, &shell).launcher, Some(outer));
+                    assert_eq!(scan_ancestry(exec, &FakeEnv(vec![])).launcher, None);
                     assert_eq!(parent_session_with_env(inner, Some("child"), &shell), expected);
                     assert_eq!(
                         parent_agent(inner, Some("child"), &shell),
@@ -1088,7 +1139,7 @@ mod hook_fallback_tests {
     fn headless_claude_finds_the_claude_session_that_started_it() {
         let with = |id: Option<&str>| {
             let id = id.map(str::to_string);
-            move |name: &str| id.filter(|_| name == "CLAUDE_CODE_SESSION_ID")
+            move |name: &str| id.clone().filter(|_| name == "CLAUDE_CODE_SESSION_ID")
         };
         let lead = Some(("claude_code", "lead".to_string()));
         assert_eq!(headless_launcher("claude_code", Some("run"), Some(false), with(Some("lead"))), lead);

@@ -411,7 +411,9 @@ pub fn build_inbox_record(
 
     let session_id = get_str(obj, "session_id");
     let inherited = super::signal::parent_session(&canonical_provider, session_id.as_deref());
-    let launcher = agent_pid.zip(agent_pid_start).and_then(|process| {
+    let launcher = agent_pid.zip(agent_pid_start)
+        .filter(|_| is_claude || is_grok || std::env::var_os("GROK_SESSION_ID").is_some())
+        .and_then(|process| {
         super::signal::headless_launcher(&canonical_provider, session_id.as_deref(), attended, |name| {
             super::background::started_with(process, name)
         })
