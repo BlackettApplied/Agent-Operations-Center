@@ -34,6 +34,19 @@ function planned(order: string[], from = a, rows = samples): (p: Provider) => Cu
   });
 }
 
+test("Grok status is ignored without losing the machine's switchable accounts", () => {
+  const mixed: AccountStatus = {
+    paced: true, providers: [claude, { ...claude, provider: "grok" }, codex],
+    held: [...status.held, { ...status.held[0], provider: "grok" }],
+  };
+  expect(cleanStatus(mixed)).toEqual({ ...status, providers: [claude, codex] });
+  expect(accountPlan(desk, now, "machine", true, mixed, planned([b]))?.providers.map(p => p.provider)).toEqual(["claude_code"]);
+  expect(warnings(mixed, now, planned([b]))).not.toHaveProperty("grok");
+  expect(machineAccounts(desk, { account_status: mixed } as StoredSnapshot, [], [])?.map(a => a.provider))
+    .toEqual(["claude_code", "codex"]);
+  expect(rankAccounts("codex", time, samples.map(s => ({ ...s, provider: "grok" })))).toEqual([]);
+});
+
 test("its place first, then its own fallbacks, without exhausted accounts even with extra usage", () => {
   const plan = accountPlan(desk, now, "machine", true, status, planned([c, a, b]));
   expect(plan).toEqual({

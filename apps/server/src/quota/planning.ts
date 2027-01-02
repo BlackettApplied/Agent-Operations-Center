@@ -156,7 +156,7 @@ export async function usageHistory(tx: Pick<DbTx, "execute">, now: number) {
         NOT (m."full" OR lag(m."full") OVER readings)
           AND m.bucket_at - lag(m.bucket_at) OVER readings <= interval '5 minutes' AS room
       FROM account_quota_minutes m JOIN account_quotas q USING (provider, account, pool)
-      WHERE m.pool = '' AND m.bucket_at >= ${since}
+      WHERE m.provider IN ${PROVIDERS} AND m.pool = '' AND m.bucket_at >= ${since}
       WINDOW readings AS (PARTITION BY m.provider, m.account ORDER BY m.bucket_at)) steps`;
   const all = sql.join(channels.map((c) => sql.identifier(c)), sql`, `);
   // Each minute of usage belongs to the first reading after it. One pass over both lists in order:
@@ -167,7 +167,7 @@ export async function usageHistory(tx: Pick<DbTx, "execute">, now: number) {
       SELECT *, min(reading) OVER later AS next, min(reading) FILTER (WHERE good) OVER later AS next_good FROM (
         SELECT t.provider, t.account, t.bucket_at AS at, t.model, t.speed, ${all}, NULL::timestamptz AS reading, false AS good
         FROM token_usage_minutes t JOIN account_quotas q ON q.provider = t.provider AND q.account = t.account AND q.pool = ''
-        WHERE t.bucket_at >= ${since} AND t.bucket_at < ${new Date(now + MINUTE).toISOString()}
+        WHERE t.provider IN ${PROVIDERS} AND t.bucket_at >= ${since} AND t.bucket_at < ${new Date(now + MINUTE).toISOString()}
         UNION ALL
         SELECT provider, account, at, NULL, NULL, ${sql.join(channels.map(() => sql`NULL::bigint`), sql`, `)}, at, good
         FROM (${readings}) r

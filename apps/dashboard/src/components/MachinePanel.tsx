@@ -42,8 +42,8 @@ function metricSeverity(pct: number): "ok" | "warn" | "high" {
   return "ok";
 }
 
-// Antigravity has no hooks, so only Claude and Codex can warn about them.
-const HOOK_AGENTS = ["claude_code", "codex"] as const satisfies readonly QuotaProvider[];
+// Antigravity has no hooks, so only Claude, Codex and Grok can warn about them.
+const HOOK_AGENTS = ["claude_code", "codex", "grok"] as const satisfies readonly QuotaProvider[];
 
 function coverageWarning(cov: MachineCoverage): string | null {
   const name = PROVIDER_LABEL[cov.provider];
@@ -74,7 +74,7 @@ function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: Se
   const { quotas } = useContext(QuotaContext);
   const quota = useQuotaFor(provider, machine.machineId);
   const cov = machine.coverage.find((c) => c.provider === provider);
-  // The observer probes both hook providers even on a machine that has never run them.
+  // The observer probes hook providers even on a machine that has never run them.
   // A session can be our only evidence when hooks are missing.
   const seen = Boolean(
     quota ||
@@ -91,6 +91,7 @@ function MachineWarnings({ machine, sessions }: { machine: Machine; sessions: Se
   const agents = [
     useMachineAgent(machine, HOOK_AGENTS[0], sessions),
     useMachineAgent(machine, HOOK_AGENTS[1], sessions),
+    useMachineAgent(machine, HOOK_AGENTS[2], sessions),
   ].filter((a) => a.warning);
   if (agents.length === 0) return null;
   return (
@@ -113,11 +114,12 @@ const switchReasons = { fleet: "week resets sooner", limit: "account ran low", m
 
 export function AccountsSection({ machine, now }: { machine: Machine; now: number }) {
   const { quotas } = useContext(QuotaContext);
-  if (!machine.accounts?.length) return null;
+  const grok = useQuotaFor("grok", machine.machineId);
+  if (!machine.accounts?.length && !grok) return null;
   return (
     <section className="mp-section">
       <h4 className="mp-sec-title">Accounts</h4>
-      {machine.accounts.map(a => {
+      {machine.accounts?.map(a => {
         const paused = a.automation === "paused_by_hand";
         const warning = loginWarning(a, quotas);
         const name = (key: string) => accountName(quotas, a.provider, key);
@@ -140,6 +142,12 @@ export function AccountsSection({ machine, now }: { machine: Machine; now: numbe
           </div>
         );
       })}
+      {grok && (
+        <div className="mp-account">
+          <b>{PROVIDER_LABEL[grok.provider]}</b>
+          {` · on ${grok.label ?? grok.account.slice(0, 6)}${grok.plan ? ` · ${grok.plan}` : ""}`}
+        </div>
+      )}
     </section>
   );
 }

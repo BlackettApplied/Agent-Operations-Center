@@ -2,6 +2,7 @@ import type { ObserverRole, QuotaLimit, QuotaReading } from "@aoc/protocol";
 
 export const PROVIDERS = ["claude_code", "codex"] as const;
 export type Provider = typeof PROVIDERS[number];
+export const isSwitchProvider = (value: unknown): value is Provider => PROVIDERS.some(p => p === value);
 export const MINUTE = 60_000;
 export const FRESH_MS = 5 * MINUTE;
 /** Machines leave an account here unless the planner has worked out a better point. */

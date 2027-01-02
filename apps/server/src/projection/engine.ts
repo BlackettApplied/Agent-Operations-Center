@@ -18,6 +18,7 @@ import {
   observerRegistrations,
   type SessionBackgroundState,
 } from "../db/schema";
+import { SHORT_LABEL } from "../providers";
 import { expirePendingEnrollments } from "../enrollment/service";
 import { type RunningToolInfo, runtime } from "../state/runtime";
 import { ingestTokenUsageBuckets } from "../usage/store";
@@ -226,8 +227,9 @@ export function formatDurationShort(ms: number): string {
 
 const BACKGROUND_AGENT_NAMES: Record<string, string> = {
   agy: "agy",
-  codex: "Codex",
-  claude: "Claude",
+  codex: SHORT_LABEL.codex,
+  claude: SHORT_LABEL.claude_code,
+  grok: SHORT_LABEL.grok,
   gemini: "Gemini",
   "cursor-agent": "Cursor",
   aider: "Aider",

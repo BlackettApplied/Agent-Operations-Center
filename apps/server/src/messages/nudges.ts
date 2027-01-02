@@ -83,6 +83,7 @@ async function turnsSince(s: SessionRow, providerSessionId: string, since: Date)
   }).from(telemetryEvents).where(and(
     eq(telemetryEvents.machineId, s.machineId), gt(telemetryEvents.receivedAt, since),
     eq(telemetryEvents.eventType, "turn.started"),
+    sql`${telemetryEvents.envelope}->'session'->>'provider' = ${s.provider}`,
     sql`${telemetryEvents.envelope}->'session'->>'id' = ${providerSessionId}`,
   ));
   return row ?? { total: 0, byOwner: 0 };

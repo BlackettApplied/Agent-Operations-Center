@@ -130,13 +130,14 @@ export function QuotaRing({
   );
 }
 
-/** Claude, Codex, Antigravity: the order every meter keeps, so a bar's place names its agent. */
-export const METER_PROVIDERS = ["claude_code", "codex", "antigravity"] as const satisfies readonly QuotaProvider[];
+/** Every meter keeps the first three slots. Grok adds a fourth only where signed in. */
+export const METER_PROVIDERS = ["claude_code", "codex", "antigravity", "grok"] as const satisfies readonly QuotaProvider[];
 
 const PROVIDER_SHORT_NAME: Record<QuotaProvider, string> = {
   claude_code: "Claude",
   codex: "Codex",
   antigravity: "Antigravity",
+  grok: "Grok",
 };
 
 export function barTitle(provider: QuotaProvider, q: AccountQuota | undefined, now: number): string {
@@ -144,7 +145,7 @@ export function barTitle(provider: QuotaProvider, q: AccountQuota | undefined, n
   return `${PROVIDER_LABEL[provider]} · ${quotaTitle(q, now)}`;
 }
 
-/** A machine's accounts as three bars that drain as each week is used. A slot with no
+/** A machine's accounts as bars that drain as each week is used. A slot with no
  *  account keeps a faint track so the order holds; no accounts at all shows nothing. */
 export function QuotaBars({
   machineId,
@@ -162,11 +163,13 @@ export function QuotaBars({
     useQuotaFor(METER_PROVIDERS[0], machineId),
     useQuotaFor(METER_PROVIDERS[1], machineId),
     useQuotaFor(METER_PROVIDERS[2], machineId),
+    useQuotaFor(METER_PROVIDERS[3], machineId),
   ];
   if (!quotas.some(Boolean)) return null;
-  const titles = METER_PROVIDERS.map((p, i) => barTitle(p, quotas[i], at));
+  const providers = METER_PROVIDERS.filter((p, i) => p !== "grok" || quotas[i]);
+  const titles = providers.map((p, i) => barTitle(p, quotas[i], at));
   // On hover, only the week left per agent; the full detail stays for screen readers.
-  const short = METER_PROVIDERS.map((p, i) => {
+  const short = providers.map((p, i) => {
     const q = quotas[i];
     const l = q && left(q, at);
     const pct = !l ? "–" : l.reset ? "reset" : l.pct === null ? "no reading" : `${Math.round(l.pct)}%`;
@@ -174,7 +177,7 @@ export function QuotaBars({
   });
   return (
     <span className={`q-bars q-${size}`} role="img" aria-label={titles.join("; ")} title={short.join("\n")}>
-      {METER_PROVIDERS.map((p, i) => {
+      {providers.map((p, i) => {
         const q = quotas[i];
         const l = q && left(q, at);
         const cls = l ? `q-${level(l.pct)}${l.stale ? " q-stale" : ""}` : "q-absent";

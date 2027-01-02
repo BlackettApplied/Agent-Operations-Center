@@ -38,6 +38,7 @@ import {
   FINISHED_LINGER_MS,
   isBackgroundBusy,
 } from "../projection/engine";
+import { PROVIDER_LABEL } from "../providers";
 import { runtime } from "../state/runtime";
 import { wallQuotas } from "../quota/store";
 import { quotaEnabled } from "../quota/config";
@@ -60,10 +61,6 @@ function normalizeHostApp(raw: string | null | undefined): HostApp {
     return raw as HostApp;
   }
   return "unknown";
-}
-
-function providerDisplayName(provider: Provider): string {
-  return provider === "claude_code" ? "Claude Code" : "Codex";
 }
 
 function stateDisplayName(state: string): string {
@@ -410,7 +407,10 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
       rustdeskId: m.rustdeskId ?? reportedRustdeskId(snap),
       sessionCount: sessionCountByMachine.get(m.id) ?? 0,
       metrics: projectMachineMetrics(snap, lastHeartbeatAt, serverTime),
-      coverage: projectMachineCoverage(snap, serverTime),
+      coverage: projectMachineCoverage(snap, serverTime).filter(c => c.provider !== "grok" ||
+        c.hooksInstalled || c.lastEventAt !== null || c.inboxDropped > 0 || c.spoolBacklog > 0 ||
+        sessionRows.some(s => s.machineId === m.id && s.provider === c.provider) ||
+        quotas.some(q => q.provider === c.provider && q.machineIds.includes(m.id))),
       accounts: machineAccounts(m.id, snap, quotas, history),
       observerVersion: m.observerVersion ?? snap?.heartbeat?.observer_version ?? null,
     };
@@ -618,30 +618,28 @@ export async function buildWallSnapshot(seq?: number): Promise<WallSnapshot> {
 
   // 4. Coverage gaps (from latest snapshots and recent observer.gap events)
   const coverageDtos: CoverageGap[] = [];
-  for (const m of machineRows) {
-    const snap = m.latestSnapshot;
+  for (const { machineId, coverage } of machineDtos) {
+    const m = machineById.get(machineId)!;
     const sinceMs = (m.lastSnapshotAt ?? m.createdAt).getTime();
-    if (snap?.coverage) {
-      for (const cov of snap.coverage) {
-        if (!cov.hooks_installed) {
-          coverageDtos.push({
-            id: `cg-hooks-${m.id}-${cov.provider}`,
-            machineId: m.id,
-            provider: cov.provider,
-            sessionId: null,
-            text: `${providerDisplayName(cov.provider)} hooks not installed`,
-            since: sinceMs,
-          });
-        } else if (cov.inbox_dropped > 0) {
-          coverageDtos.push({
-            id: `cg-inbox-${m.id}-${cov.provider}`,
-            machineId: m.id,
-            provider: cov.provider,
-            sessionId: null,
-            text: `${cov.inbox_dropped} ${providerDisplayName(cov.provider)} events dropped`,
-            since: sinceMs,
-          });
-        }
+    for (const cov of coverage) {
+      if (!cov.hooksInstalled) {
+        coverageDtos.push({
+          id: `cg-hooks-${m.id}-${cov.provider}`,
+          machineId: m.id,
+          provider: cov.provider,
+          sessionId: null,
+          text: `${PROVIDER_LABEL[cov.provider]} hooks not installed`,
+          since: sinceMs,
+        });
+      } else if (cov.inboxDropped > 0) {
+        coverageDtos.push({
+          id: `cg-inbox-${m.id}-${cov.provider}`,
+          machineId: m.id,
+          provider: cov.provider,
+          sessionId: null,
+          text: `${cov.inboxDropped} ${PROVIDER_LABEL[cov.provider]} events dropped`,
+          since: sinceMs,
+        });
       }
     }
 

@@ -1,6 +1,6 @@
 import type { SessionRow } from "@aoc/protocol";
 import { useState } from "react";
-import { fmtAge, fmtFinishedAgo, PROVIDER_LABEL } from "../lib/format";
+import { fmtAge, fmtFinishedAgo, ProviderName } from "../lib/format";
 import { ChevronIcon, EyeOffIcon, FinishedIcon, IdleIcon, LastKnownIcon, WorkingIcon } from "./Icons";
 
 const OPEN_KEY = "aoc.agents.open";
@@ -54,7 +54,7 @@ function Agent({ agent, lead, depth, boardNow }: { agent: SessionRow; lead: Sess
     <>
       <li className={`agent${lk ? " lk" : fin ? " fin" : working ? " on" : ""}`} style={{ "--depth": depth } as React.CSSProperties}>
         <span className="agent-ic" title={label}>{icon}<span className="sr-only">{label}</span></span>
-        <span className="agent-prov">{PROVIDER_LABEL[agent.provider] ?? agent.provider}</span>
+        <span className="agent-prov"><ProviderName provider={agent.provider} /></span>
         <span className="agent-main">
           <span className="agent-name" title={agentName(agent)}>{agentName(agent)}</span>
           {place && <span className="agent-place">{place}</span>}

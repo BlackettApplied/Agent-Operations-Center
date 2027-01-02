@@ -5,6 +5,7 @@ import { Fragment, type ReactNode } from "react";
 export const PROVIDER_LABEL: Record<QuotaProvider, string> = {
   claude_code: "Claude Code",
   codex: "Codex",
+  grok: "Grok",
   antigravity: "Antigravity",
 };
 
@@ -34,6 +35,7 @@ export function quotaProviderLabel(provider: QuotaProvider, pool: string | null)
 export const PROVIDER_SHORT_LABEL: Record<QuotaProvider, string> = {
   claude_code: "Claude",
   codex: "Codex",
+  grok: "Grok",
   antigravity: "Anti-G",
 };
 
@@ -177,9 +179,10 @@ export function fmtRustdeskId(id: string): string {
   return id.replace(/(\d{3})(?=\d)/g, "$1 ");
 }
 
-export function formatMetaLine(provider: Provider, branch: string | null): string {
+export function ProviderName({ provider }: { provider: Provider }) {
   const label = PROVIDER_LABEL[provider] ?? provider;
-  return branch ? `${label} · ${branch}` : label;
+  if (provider !== "grok") return label;
+  return <span title="Grok threads cannot receive AOC messages yet">{label}</span>;
 }
 
 /**

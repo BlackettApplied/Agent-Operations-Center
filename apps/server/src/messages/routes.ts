@@ -11,6 +11,7 @@ import { and, desc, eq, gt, sql } from "drizzle-orm";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import { db } from "../db";
 import { agentSessions, machines, messages } from "../db/schema";
+import { PROVIDER_LABEL } from "../providers";
 import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
 import { findThread, leadOf, listMachines, listThreads, reachable, replyName, threadOf, titleOf } from "./fleet";
@@ -131,7 +132,7 @@ export function registerFleetRoutes(app: Hono<any>, auth: MiddlewareHandler<any>
     const to = found.thread;
     const machine = machineName(to.machineId);
     if (!reachable(to, on)) {
-      const why = to.provider !== "claude_code" ? "Only Claude threads can receive messages"
+      const why = to.provider !== "claude_code" ? `${PROVIDER_LABEL[to.provider]} threads cannot receive AOC messages yet`
         : to.freshness !== "live" ? `${machine} is offline`
           : `Messages are off on ${machine}; its owner can turn them on there with \`aoc messages on\``;
       return refuse(c, 409, "UNREACHABLE", why);
@@ -144,7 +145,10 @@ export function registerFleetRoutes(app: Hono<any>, auth: MiddlewareHandler<any>
         return refuse(c, 429, "SLOW_DOWN", `This thread has sent ${PER_HOUR} messages in the last hour; wait before sending more`);
       }
     }
-    const sender = from && { title: titleOf(from), machine: machineName(from.machineId), reply: replyName(wall, from) };
+    const sender = from && {
+      title: titleOf(from), machine: machineName(from.machineId),
+      reply: reachable(from, on) ? replyName(wall, from) : null,
+    };
     const id = await queueMessage(db, {
       kind: "agent", to, body: text, text: agentText(sender, machineName(here), text),
       from: { session: from, machine: machineName(here) },

@@ -115,7 +115,7 @@ function readSpeedRates(entry: LiteLlmEntry, standard: TokenRates): ModelPrice {
 }
 
 // LiteLLM prefixes for the model makers' own APIs; their price beats a cloud's or reseller's for a bare name.
-const FIRST_PARTY_PROVIDERS = new Set(["anthropic", "openai"]);
+const FIRST_PARTY_PROVIDERS = new Set(["anthropic", "openai", "xai"]);
 
 function normalizeRateKey(model: string): string {
   return model.trim().toLowerCase();

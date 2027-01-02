@@ -30,6 +30,8 @@ test("open: every agent, a worker's worker indented, and only what differs from 
   expect(html).toContain("game-client-audio · fix/audio-shutdown");
   expect(html).not.toContain("release/next");
   expect(html).toContain("Canyon map soak");
+  expect(html).toContain(">Grok<");
+  expect(html).toContain("Grok threads cannot receive AOC messages yet");
 });
 
 test("nothing without agents, a singular count, and damaged storage reads as closed", () => {

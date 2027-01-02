@@ -215,7 +215,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
       offlineSilenced: false,
       lastHeartbeatAt: ago(1),
       rustdeskId: "100200303",
-      sessionCount: 1,
+      sessionCount: 2,
       metrics: {
         cpuPct: 22,
         memUsedMb: 18_432,
@@ -231,6 +231,7 @@ function baseMachines(ago: (s: number) => number): Machine[] {
         at: ago(3),
       },
       coverage: [
+        { provider: "grok", hooksInstalled: true, lastEventAt: ago(7), inboxDropped: 0, spoolBacklog: 0 },
         {
           provider: "claude_code",
           hooksInstalled: true,
@@ -333,9 +334,25 @@ function baseMachines(ago: (s: number) => number): Machine[] {
   ];
 }
 
+function grokThread(ago: (s: number) => number): SessionRow {
+  return {
+    sessionId: "s-grok", provider: "grok", project: "Terrain tools", branch: "tile-streaming",
+    machineId: "m-mbp", state: "working", stateSince: ago(6 * 60), turnStartedAt: ago(6 * 60),
+    lastEventAt: ago(7), freshness: "live", lastReportedAt: null, confidence: "confirmed",
+    evidence: [ev("last_agent_event", "Last agent event", ago(7))],
+    subagentsActive: 0, facts: [], activity: makeTraces().water, coverage: "full",
+    activityLabel: null, attended: true, hostApp: "cli", endedAt: null,
+    topic: "Stream terrain tiles ahead of the camera",
+    lastPrompt: "Check for gaps at the edge of the map.",
+    lastMessage: "The mountain pass loads cleanly. I’m testing the same route at twice the speed.",
+    lastMessageAt: ago(24),
+  };
+}
+
 function baseSessions(ago: (s: number) => number): SessionRow[] {
   const tr = makeTraces();
   return [
+    grokThread(ago),
     {
       sessionId: "s-foliage",
       provider: "claude_code",
@@ -607,12 +624,12 @@ function buildCalm(now: number): WallSnapshot {
     streamId: "st_fixture_calm",
     seq: 4800,
     header: {
-      sessionCount: 8,
+      sessionCount: 9,
       waitingCount: 0,
       needsYouCount: 0,
       yourMoveCount: 0,
       longestWaitSince: null,
-      workingCount: 6,
+      workingCount: 7,
       longestTurnSince: ago(41 * 60),
       lastKnownCount: 0,
       unobservedCount: 1,
@@ -620,8 +637,8 @@ function buildCalm(now: number): WallSnapshot {
       machinesMissing: 0,
       missingMachineIds: [],
       idleCount: 1,
-      coverageObserved: 7,
-      coverageTotal: 8,
+      coverageObserved: 8,
+      coverageTotal: 9,
       pendingEnrollmentCount: 0,
     },
     attention: [],
@@ -847,12 +864,12 @@ function buildAttention(now: number): WallSnapshot {
     streamId: "st_7f3a",
     seq: 4812,
     header: {
-      sessionCount: 8,
+      sessionCount: 9,
       waitingCount: 4,
       needsYouCount: 2,
       yourMoveCount: 2,
       longestWaitSince: ago(14 * 60 + 20),
-      workingCount: 2,
+      workingCount: 3,
       longestTurnSince: ago(26 * 60),
       lastKnownCount: 0,
       unobservedCount: 1,
@@ -860,8 +877,8 @@ function buildAttention(now: number): WallSnapshot {
       machinesMissing: 1,
       missingMachineIds: ["m-node"],
       idleCount: 1,
-      coverageObserved: 7,
-      coverageTotal: 8,
+      coverageObserved: 8,
+      coverageTotal: 9,
       pendingEnrollmentCount: 1,
     },
     attention,
@@ -878,7 +895,9 @@ function buildAttention(now: number): WallSnapshot {
       resetsAt: now + 2 * 86_400_000, unread: 2, billingMachines: ["workstation", "buildbox"],
     }],
     quotas: [
-      ...baseQuotas(now).map(q => q.account === claude ? { ...q, usedPct: 97 }
+      ...baseQuotas(now).map(q => q.provider === "grok"
+        ? { ...q, collectorId: "collector-1", collectorSince: ago(86400), collectedAt: ago(32), signedOut: true }
+        : q.account === claude ? { ...q, usedPct: 97 }
         : q.account === spare ? { ...q, usedPct: 99 } : q),
       {
         provider: "codex",
@@ -971,6 +990,11 @@ function baseQuotas(now: number): AccountQuota[] {
       ...uncollected,
       machineIds: [],
     },
+    {
+      provider: "grok", account: "beef103ac0ffee42", label: "Primary", plan: "Ultra", pool: null,
+      usedPct: 38, resetsAt: now + 4 * 86_400_000, observedAt: ago(32), source: "live",
+      machineIds: ["m-mbp"], ...uncollected,
+    },
     // Antigravity: only its Gemini pool is tracked.
     {
       provider: "antigravity",
@@ -1057,7 +1081,7 @@ function buildMissing(now: number): WallSnapshot {
       ...calm.header,
       workingCount: 3,
       idleCount: 1,
-      lastKnownCount: 3,
+      lastKnownCount: 4,
       machinesMissing: 1,
       missingMachineIds: ["m-air"],
       longestTurnSince: ago(41 * 60),
@@ -1138,7 +1162,7 @@ function buildOverflow(now: number): WallSnapshot {
       needsYouCount: 4,
       yourMoveCount: 0,
       longestWaitSince: ago(6 * 60 + 15),
-      workingCount: 2,
+      workingCount: 3,
       idleCount: 1,
       longestTurnSince: ago(26 * 60),
     },
@@ -1152,6 +1176,7 @@ function buildHeadless(now: number): WallSnapshot {
 
   // Active interactive + active headless + 2 recently finished headless runs (excluded from header counts)
   const sessions: SessionRow[] = [
+    grokThread(ago),
     {
       sessionId: "s-foliage",
       provider: "claude_code",
@@ -1393,12 +1418,12 @@ function buildHeadless(now: number): WallSnapshot {
     streamId: "st_fixture_headless",
     seq: 4920,
     header: {
-      sessionCount: 4, // Finished headless sessions excluded per protocol §10
+      sessionCount: 5, // Finished headless sessions excluded per protocol §10
       waitingCount: 2,
       needsYouCount: 1,
       yourMoveCount: 1,
       longestWaitSince: ago(6 * 60 + 12),
-      workingCount: 2,
+      workingCount: 3,
       longestTurnSince: ago(9 * 60),
       lastKnownCount: 0,
       unobservedCount: 0,
@@ -1406,8 +1431,8 @@ function buildHeadless(now: number): WallSnapshot {
       machinesMissing: 0,
       missingMachineIds: [],
       idleCount: 0,
-      coverageObserved: 4,
-      coverageTotal: 4,
+      coverageObserved: 5,
+      coverageTotal: 5,
       pendingEnrollmentCount: 0,
     },
     attention,
@@ -1586,6 +1611,7 @@ function buildPhone(now: number): WallSnapshot {
   const machines = baseMachines(ago);
 
   const sessions: SessionRow[] = [
+    grokThread(ago),
     {
       sessionId: "s-foliage",
       provider: "claude_code",
@@ -1818,12 +1844,12 @@ function buildPhone(now: number): WallSnapshot {
     streamId: "st_fixture_phone",
     seq: 4980,
     header: {
-      sessionCount: 4,
+      sessionCount: 5,
       waitingCount: 3,
       needsYouCount: 2,
       yourMoveCount: 1,
       longestWaitSince: ago(11 * 60),
-      workingCount: 1,
+      workingCount: 2,
       longestTurnSince: ago(8 * 60),
       lastKnownCount: 0,
       unobservedCount: 0,
@@ -1831,8 +1857,8 @@ function buildPhone(now: number): WallSnapshot {
       machinesMissing: 0,
       missingMachineIds: [],
       idleCount: 0,
-      coverageObserved: 4,
-      coverageTotal: 4,
+      coverageObserved: 5,
+      coverageTotal: 5,
       pendingEnrollmentCount: 1,
     },
     attention,
@@ -2121,7 +2147,7 @@ function buildBusy(now: number): WallSnapshot {
         project: "game-client-audio", branch: "fix/audio-shutdown", said: "Reproduced it under the thread sanitizer; writing the fix." })],
     },
     run({ id: "s-b-a2", topic: "Desert map soak", provider: "claude_code", since: 46 * 60, said: "Clean so far: 38 minutes, no hitches over 50 ms." }),
-    run({ id: "s-b-a3", topic: "Review the streaming budget change", provider: "codex", since: 12 * 60, said: null }),
+    run({ id: "s-b-a3", topic: "Review the streaming budget change", provider: "grok", since: 12 * 60, said: null }),
     run({ id: "s-b-a4", topic: "Canyon map soak", provider: "claude_code", since: 50 * 60, said: "Finished with no failures. The log is attached to the PR." }, true),
   ];
 

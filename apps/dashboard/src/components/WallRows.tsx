@@ -18,11 +18,11 @@ import {
   fmtPrecise,
   fmtRustdeskId,
   formatHostApp,
-  formatMetaLine,
+  ProviderName,
   isValidRustdeskId,
   machineConnectivityLabel,
   OS_LABEL,
-  PROVIDER_LABEL,
+  PROVIDER_SHORT_LABEL,
   renderInlineCode,
 } from "../lib/format";
 import {
@@ -304,7 +304,7 @@ function RowTags({
           {host}
         </span>
       )}
-      <span className="g-prov">{PROVIDER_LABEL[provider] ?? provider}</span>
+      <span className="g-prov"><ProviderName provider={provider} /></span>
     </span>
   );
 }
@@ -314,7 +314,7 @@ function BranchMeta({ provider, branch }: { provider: Provider; branch: string |
   return (
     <span className={`meta${branch ? "" : " no-branch"}`}>
       <span className="meta-prov">
-        {PROVIDER_LABEL[provider] ?? provider}
+        <ProviderName provider={provider} />
         {branch ? " · " : ""}
       </span>
       {branch}
@@ -409,7 +409,7 @@ export function NeedsYouRow({
         {joinSegments([
           confKind !== "confirmed" && <ConfBadge key="conf" kind={confKind} />,
           <span key="src">
-            {`${item.sourceLabel} · ${formatMetaLine(item.provider, item.branch)}`}
+            {item.sourceLabel} · <ProviderName provider={item.provider} />{item.branch && ` · ${item.branch}`}
           </span>,
           hasWhy && (
             <EvidenceList
@@ -1002,7 +1002,7 @@ export function MessageRow({ message: m, boardNow }: { message: WallMessage; boa
 }
 
 export function QuotaAlertRow({ alert, now }: { alert: QuotaAlert; now: number }) {
-  const provider = alert.provider === "claude_code" ? "Claude" : "Codex";
+  const provider = PROVIDER_SHORT_LABEL[alert.provider];
   return (
     <article className="row mm quota-alert">
       <span className="g"><WarnIcon /></span>

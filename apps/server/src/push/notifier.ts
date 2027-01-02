@@ -8,11 +8,12 @@
  * cannot read them. The server only needs outbound internet; the phone does not need to reach
  * the server to receive an alert.
  */
-import type { AccountQuota, ConsultationItem, QuotaAlert, QuotaProvider, WallSnapshot } from "@aoc/protocol";
+import type { AccountQuota, ConsultationItem, QuotaAlert, WallSnapshot } from "@aoc/protocol";
 import { eq, sql as dsql } from "drizzle-orm";
 import { generateVapidKeys, sendNotification } from "./webpush";
 import { db } from "../db";
 import { pushSubscriptions, serverSettings } from "../db/schema";
+import { PROVIDER_LABEL, SHORT_LABEL } from "../providers";
 import { titleOf } from "../messages/fleet";
 import { runtime } from "../state/runtime";
 import { buildWallSnapshot } from "../wall/builder";
@@ -233,12 +234,6 @@ export function selectFresh(
 /** Usage at or below this re-arms a quota pool after it ran out (ignores 100 -> 99 -> 100 flap). */
 const QUOTA_REARM_PCT = 95;
 
-const QUOTA_PROVIDER_LABEL: Record<QuotaProvider, string> = {
-  claude_code: "Claude Code",
-  codex: "Codex",
-  antigravity: "Antigravity",
-};
-
 const QUOTA_POOL_LABEL: Record<string, string> = {
   gemini: "Gemini",
   "3p": "Claude + GPT",
@@ -282,7 +277,7 @@ export function quotaOutAlerts(
       const newlyOut = out !== null && !latched && !next.has(poolKey);
       next.set(poolKey, q.resetsAt);
       if (newlyOut) {
-        const providerLabel = QUOTA_PROVIDER_LABEL[q.provider] ?? q.provider;
+        const providerLabel = PROVIDER_LABEL[q.provider] ?? q.provider;
         const baseName = q.label ?? `${providerLabel} account`;
         const poolLabel = q.pool ? (QUOTA_POOL_LABEL[q.pool] ?? q.pool) : null;
         const name = poolLabel ? `${baseName} (${poolLabel})` : baseName;
@@ -446,7 +441,7 @@ export function allOutAlert(a: QuotaAlert, now: number): Alert {
   const billing = a.billingMachines.length ? `\nExtra usage can bill on: ${clip(a.billingMachines.join(", "), 600)}` : "";
   return {
     key: `all-out:${a.provider}:${a.since}`, category: "quota",
-    title: `All ${a.provider === "claude_code" ? "Claude" : "Codex"} accounts are nearly out`,
+    title: `All ${SHORT_LABEL[a.provider]} accounts are nearly out`,
     body: `${name} ${reset}${unread}${billing}`,
   };
 }

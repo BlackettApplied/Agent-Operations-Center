@@ -4,7 +4,7 @@ import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { accountQuotas, quotaEpisodes } from "../db/schema";
 import type { DbTx } from "../projection/engine";
 import { quotaEnabled } from "./config";
-import { FRESH_MS, LEAVE_PCT, model, PROVIDERS, UNREAD_MS, type Assessment, type LeaveAt } from "./ranking";
+import { FRESH_MS, LEAVE_PCT, isSwitchProvider, model, PROVIDERS, UNREAD_MS, type Assessment, type LeaveAt } from "./ranking";
 import { currentRanking } from "./planning";
 import { FORGET_DAYS } from "./store";
 
@@ -125,7 +125,7 @@ export function acknowledge(tx: Pick<DbTx, "update">, alert: QuotaAlert, id: str
 export function quotaAlerts(rows: Pick<Row, "state" | "provider">[], quotas: AccountQuota[], machines: Machine[]): QuotaAlert[] {
   return rows.flatMap(({ provider, state }) => {
     const { since, account, resetsAt, unread, paid } = state;
-    if (since === null || state.hidden) return [];
+    if (!isSwitchProvider(provider) || since === null || state.hidden) return [];
     const known = quotas.filter(q => q.provider === provider);
     const label = known.find(q => q.account === account)?.label ?? null;
     const billingMachines = machines.filter(m => {

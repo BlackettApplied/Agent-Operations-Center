@@ -184,9 +184,10 @@ export function Wall({
     }
   }, [activeFixture, firstMachineId]);
 
-  const sessionById = useMemo<Record<string, SessionRow>>(() => {
-    if (!snapshot) return {};
-    return Object.fromEntries(withAgents(snapshot.sessions).map((s) => [s.sessionId, s]));
+  const { allSessions, sessionById } = useMemo(() => {
+    const allSessions = withAgents(snapshot?.sessions ?? []);
+    const sessionById = Object.fromEntries(allSessions.map((s) => [s.sessionId, s]));
+    return { allSessions, sessionById };
   }, [snapshot]);
 
   const { ny, ym: ymAll } = snapshot
@@ -822,7 +823,7 @@ export function Wall({
         {snapshot && snapshot.machines.length > 0 && (
           <MachineStrip
             machines={snapshot.machines}
-            sessions={snapshot.sessions}
+            sessions={allSessions}
             work={machineWork}
             boardNow={boardNow}
             selectedMachineId={selectedMachineId}

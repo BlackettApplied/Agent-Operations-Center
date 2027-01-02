@@ -238,6 +238,29 @@ describe("LiteLLM per-speed price parsing, lookup, and atomic refresh", () => {
     expect(lookupModelPrice(table, "broken-model")).toBeNull();
   });
 
+  test("Grok uses xAI's bare alias and the same Claude and GPT prices as other agents", () => {
+    const prices = parseLiteLlmPrices({
+      ...LITELLM_FIXTURE,
+      "reseller/grok-4.6": { input_cost_per_token: 0.00002, output_cost_per_token: 0.00008 },
+      "xai/grok-4.6": { input_cost_per_token: 0.000002, output_cost_per_token: 0.000006, cache_read_input_token_cost: 0.0000005 },
+    });
+    const nowMs = Date.parse("2026-12-09T12:00:00Z");
+    const usage = aggregateAccountsUsage({
+      prices, pricesFetchedAtMs: null, nowMs, weeks: 1, quotas: [], quotaMinutes: [],
+      tokenRows: ["grok-4.6", "grok-4.7", "claude-sonnet-4-5", "gpt-5-mini"].map(model => ({
+        provider: "grok", account: "aaaa", model, speed: "standard", bucketAtMs: nowMs - 60000,
+        uncachedInput: 1e6, cacheRead: 1e6, cacheWrite5m: 0, cacheWrite1h: 0, output: 1e6, reasoning: 100, requests: 1,
+      })),
+    });
+    const week = usage.accounts[0].windows[0];
+    expect(week.totals.totalTokens).toBe(12e6);
+    expect(week.unpricedTokens).toBe(3e6);
+    expect(Object.fromEntries(week.models.map(m => [m.model, m.usd]))).toEqual({
+      "grok-4.6": 8.5, "grok-4.7": null, "claude-sonnet-4-5": 18.3, "gpt-5-mini": 6,
+    });
+    expect(usage.last30Days.unpricedTokens).toBe(3e6);
+  });
+
   test("normalizes bare names, bracketed variants, date suffixes, Bedrock base IDs, and unpriceable names", () => {
     expect(lookupModelPrice(table, "  Claude-Sonnet-4-5[1m] ")?.standard.input).toBe(0.000003);
     expect(lookupModelPrice(table, "claude-sonnet-4-5-20250929")?.standard.input).toBe(0.000003);

@@ -3316,8 +3316,8 @@ button.proj:focus-visible {
   opacity: 0.45;
 }
 
-/* Weekly quota as three bars, always Claude, Codex, Antigravity, each draining as its
-   account's week is used. Ring colors; an empty account tints its track coral so it never
+/* Quota bars in order: Claude, Codex, Antigravity, then Grok where signed in.
+   Ring colors; an empty account tints its track coral so it never
    reads as a slot with no account, which is a faint track. */
 .q-bars {
   display: inline-flex;

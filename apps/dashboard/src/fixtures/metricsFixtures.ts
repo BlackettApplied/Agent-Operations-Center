@@ -802,6 +802,7 @@ export function createMetricsFixtureMachines(now = Date.now()): Machine[] {
       coverage: [
         { provider: "claude_code", hooksInstalled: true, lastEventAt: now - 6_000, inboxDropped: 0, spoolBacklog: 0 },
         { provider: "codex", hooksInstalled: true, lastEventAt: now - 40_000, inboxDropped: 0, spoolBacklog: 0 },
+        ...(p.id === "m-mbp" ? [{ provider: "grok" as const, hooksInstalled: true, lastEventAt: now - 7_000, inboxDropped: 0, spoolBacklog: 0 }] : []),
       ],
       observerVersion: "0.3.0",
     };
@@ -818,12 +819,13 @@ export function createQuotaHistoryFixture(range: MetricsRange, now = Date.now())
     { provider: "claude_code", account: "b6ce100a1f2e3d4c", pool: null, label: "work@example.com", points: [] },
     { provider: "claude_code", account: "5e1a9c0b7d3f2a10", pool: null, label: "spare@example.com", points: [] },
     { provider: "codex", account: "c0de5a11e7a3b9f0", pool: null, label: "work@example.com", points: [] },
+    { provider: "grok", account: "beef103ac0ffee42", pool: null, label: "Primary", points: [] },
     // Antigravity: a series per pool of the account, each with its own week.
     { provider: "antigravity", account: "a9e7c3b1d5f20864", pool: "gemini", label: "work@example.com", points: [] },
     { provider: "antigravity", account: "a9e7c3b1d5f20864", pool: "3p", label: "work@example.com", points: [] },
   ];
-  const pace = [1.15, 0.25, 0.8, 1.6, 0.1];
-  const phase = [2 * 86_400_000, 5 * 86_400_000, 3 * 86_400_000, 4 * 86_400_000, 1 * 86_400_000];
+  const pace = [1.15, 0.25, 0.8, 0.89, 1.6, 0.1];
+  const phase = [2 * 86_400_000, 5 * 86_400_000, 3 * 86_400_000, 3 * DAY_MS - to, 4 * 86_400_000, 1 * 86_400_000];
   for (let t = from; t <= to; t += step) {
     accounts.forEach((a, i) => {
       const into = (((t + phase[i]) % week) + week) % week;
@@ -911,10 +913,10 @@ interface UsageAccountSpec {
 }
 
 /**
- * The same three accounts as the quota history, in the three states the section has to carry:
+ * The unpooled accounts from quota history, including Grok with some unpriced tokens.
  * Codex with six weeks behind it and a plan upgrade four weeks ago (the step in $ per 1%), a
  * Claude account with a month of history and one week without a quota figure, and a spare
- * Claude account that has only just started. This week's figures are the fleet's real ones.
+ * Claude account that has only just started.
  */
 const USAGE_ACCOUNTS: UsageAccountSpec[] = [
   {
@@ -955,6 +957,18 @@ const USAGE_ACCOUNTS: UsageAccountSpec[] = [
       // Before the upgrade: the smaller plan's whole week bought about $900.
       { pct: 100, models: [["gpt-6.1-sol", 5720, 921], ["gpt-6-astra", 2, 5]] },
       { pct: 100, models: [["gpt-6.1-sol", 5510, 893]] },
+    ],
+  },
+  {
+    provider: "grok",
+    account: "beef103ac0ffee42",
+    label: "Primary",
+    plan: "Ultra",
+    phase: 3 * DAY_MS,
+    weeks: [
+      { pct: 38, models: [["grok-4.6", 47, 64], ["grok-preview", 2.5, null]] },
+      { pct: 65, models: [["grok-4.6", 80, 113], ["gpt-5-mini", 6, 3]] },
+      { pct: 15, models: [["grok-preview", 14, null]] },
     ],
   },
 ];
@@ -998,7 +1012,7 @@ export function createAccountsUsageFixture(weeks = 8, now = Date.now()): Account
   const monthWeeks = Math.max(weeks, 6);
   const accounts = USAGE_ACCOUNTS.map((a) => {
       const hour = Math.floor(now / 3_600_000) * 3_600_000;
-      const resetsAt = hour - (((hour + a.phase) % WEEK_MS) + WEEK_MS) % WEEK_MS + WEEK_MS;
+      const resetsAt = a.provider === "grok" ? now + WEEK_MS - a.phase : hour - (((hour + a.phase) % WEEK_MS) + WEEK_MS) % WEEK_MS + WEEK_MS;
       return {
         provider: a.provider,
         account: a.account,

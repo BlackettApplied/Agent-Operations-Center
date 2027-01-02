@@ -91,6 +91,11 @@ test("messages use the wording the owner approved", () => {
     'AOC message from "Build" on box:\n\nhi\n\nReply with `aoc message "Build" "..."`');
 });
 
+test("messages still identify a sender that cannot receive replies", () => {
+  expect(agentText({ title: "Terrain", machine: "box", reply: null }, "box", "hi")).toBe(
+    'AOC message from "Terrain" on box:\n\nhi');
+});
+
 test("a drive is warned about at 25 GB and at 10, and again only after space came back", () => {
   let warned: number | undefined;
   const sent = [40, 24, 26, 24, 9, 11, 9, 16, 9, 31, 24].filter((free) => {

@@ -58,6 +58,7 @@ import {
   createBatchRuntimeScratch,
   dismissYourMove,
 } from "./projection/engine";
+import { VALID_PROVIDERS } from "./providers";
 import { runtime } from "./state/runtime";
 import {
   agentCountsFor,
@@ -145,8 +146,6 @@ const SESSION_REQUIRED_TYPES = new Set<string>([
   "session.background",
   "session.context",
 ]);
-
-const VALID_PROVIDERS = new Set<string>(["claude_code", "codex"]);
 
 async function resolveApprovedRegistration(
   regId: string,
