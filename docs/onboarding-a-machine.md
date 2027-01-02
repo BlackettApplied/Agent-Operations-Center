@@ -6,7 +6,7 @@ How to add a machine so its agents show up on the wall. It takes about ten minut
 
 - Tailscale, connected to your tailnet.
 - RustDesk, if you want *Connect* on the wall to open it.
-- The agents it will run (Claude Code, Codex, Antigravity), installed and signed in.
+- The agents it will run (Claude Code, Codex, Grok, Antigravity), installed and signed in.
 - Git, [Rust](https://rustup.rs) and a C toolchain to build the observer. Without them, see [No Rust on the machine](#no-rust-on-the-machine).
 
 Throughout, `<server>` is your wall's address, `http://<tailscale-ip>:3001`.
@@ -27,12 +27,17 @@ aoc status
 
 ## 2. Install the agent hooks
 
+Run the commands for the agents you use.
+
 ```sh
 aoc hooks install --provider claude
 aoc hooks install --provider codex
+aoc hooks install --provider grok
 ```
 
 The hooks are added alongside any hooks you already have, and nothing else is changed. The first time Codex starts after this, it asks you to trust the new hooks: accept it.
+
+Grok runs hooks only in trusted folders. AOC owns `$GROK_HOME/hooks/aoc.json`. The default home is `~/.grok` or `%USERPROFILE%\.grok` on Windows. If you set `GROK_HOME`, use the same folder for the service. Grok also runs Claude hooks. AOC counts each event once under Grok. To remove its own hook file, run `aoc hooks remove --provider grok`.
 
 ## 3. Tell your agents about signals (optional)
 
@@ -40,6 +45,7 @@ The hooks are added alongside any hooks you already have, and nothing else is ch
 
 - **Claude Code:** `~/.claude/CLAUDE.md`
 - **Codex:** `~/.codex/AGENTS.md`
+- **Grok** reads `~/.grok/rules/aoc.md`. Skip this if Grok already loads the snippet from Claude’s instructions.
 
 If the file already exists, append the snippet rather than replacing what's there.
 
@@ -55,7 +61,7 @@ If the file already exists, append the snippet rather than replacing what's ther
 aoc doctor
 ```
 
-Expect hooks `installed` for both agents, the server `reachable` with clock skew OK, the service `running`, and the registration approved. The machine appears on the wall, online. Its RustDesk ID is read automatically, so *Connect* works without entering it. Start a turn in each agent and watch it appear.
+Expect hooks `installed` for each configured agent, the server `reachable` with clock skew OK, the service `running`, and the registration approved. The machine appears on the wall, online. Its RustDesk ID is read automatically, so *Connect* works without entering it. Start a turn in each agent and watch it appear.
 
 ## Getting it back after a reboot
 

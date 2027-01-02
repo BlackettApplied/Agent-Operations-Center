@@ -4,17 +4,17 @@
 
 Running AI agents on more than one machine? Want to be at the keyboard for the decisions that matter, and not babysitting every screen in between? Then Agent Operations Center is for you: reliable alerts and an at-a-glance view of your whole fleet.
 
-AOC watches Claude Code, Codex and Antigravity across your machines and tells you the moment one needs you: a permission prompt, a finished turn, a build ready to playtest. One click opens that machine in RustDesk. When you're away, your phone buzzes.
+AOC watches Claude Code, Codex, Grok and Antigravity across your machines and tells you the moment one needs you: a permission prompt, a finished turn, a build ready to playtest. One click opens that machine in RustDesk. When you're away, your phone buzzes.
 
 ![The wall: agents that need you on top, finished turns and working agents below, machines and accounts along the bottom](docs/images/wall.png)
 
 ## What you get
 
 - **Needs you, at a glance.** Permission prompts and agents asking for you rise to the top. Finished turns wait under *Your move*; everything else is *Working*.
-- **Agents under agents.** Headless Claude and Codex runs that an agent starts sit in its card. The closed line names what they're on; click it to see each one.
+- **Agents under agents.** Headless Claude, Codex and Grok runs that an agent starts sit in its card. The closed line names what they're on; click it to see each one.
 - **Jump straight there.** *Connect* opens the machine in RustDesk.
 - **Alerts on your phone.** Install the wall as an app and get a push when an agent needs you, a machine goes missing, or an account runs out of quota.
-- **Every account's week.** How much of each Claude Code, Codex and Antigravity account's weekly quota is left, its history, and what the week was worth at API prices.
+- **Every account's week.** How much of each Claude Code, Codex, Grok and Antigravity account's weekly quota is left, its history, and what the week was worth at API prices.
 - **Fleet health.** CPU, RAM and GPU per machine, and which machines are holding your agents back.
 - **Agents can call you.** `aoc signal --needs review "Check the migration plan"` puts a card on the wall.
 - **Agents can reach each other.** `aoc threads` shows them who is on what, and `aoc message` puts a note in another Claude thread's inbox, on any machine and any account. AOC uses the same path to ask for a cleanup when a disk runs low, and to check in on a thread that has gone quiet. [Off until you turn it on.](#messages-between-agents)
@@ -27,7 +27,7 @@ AOC watches Claude Code, Codex and Antigravity across your machines and tells yo
 - **For one person.** It's built for an individual running their own fleet, not a team.
 - **Run it from source.** Clone it, build it, run it. You don't have to trust anyone's binaries, and when you or your agents improve something, send it back.
 
-The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. The [account commands](#switch-accounts) use those same CLIs. With automatic switching enabled, the observer checks parked logins through each provider's CLI. These are AOC's only outside connections.
+The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. The [account commands](#switch-accounts) use those same two CLIs. On machines with Grok and in the collector, Grok’s own CLI asks for the plan’s usage and renews its login. The collector also uses Grok’s CLI for device sign-in. With automatic switching enabled, the observer checks parked logins through each provider's CLI. These are AOC's only outside connections.
 
 ## How it works
 
@@ -55,6 +55,7 @@ On Windows, turn on OpenSSH Server first ([how](docs/onboarding-a-machine.md#wor
    aoc service install --server http://<tailscale-ip>:3001
    aoc hooks install --provider claude
    aoc hooks install --provider codex
+   aoc hooks install --provider grok                   # if installed, in trusted folders only
    aoc status                                         # shows a verification code
    ```
 3. **Approve it.** Open *Pending* on the wall, check the code matches, approve.
@@ -132,13 +133,15 @@ Click a machine to see its accounts and last five switches. A warning on the til
 
 ## Account collector
 
-An optional Linux container keeps weekly quota visible for up to 64 Claude Code and Codex accounts, even when no dashboard machine is signed in. It uses its own logins. Machine rings still show the accounts in use on each machine. The Accounts row warns when a reading is late, a login needs attention or the collector goes offline.
+An optional Linux container keeps weekly quota visible for up to 64 Claude Code, Codex and Grok accounts, even when no dashboard machine is signed in. It uses its own logins. Machine rings still show the accounts in use on each machine. The Accounts row warns when a reading is late, a login needs attention or the collector goes offline.
 
 [Set up the collector](deploy/collector/README.md) on the server host. Approve it on the wall, then add accounts from a terminal. You can revoke it in Settings.
 
-## Unofficial parts
+## Quota sources
 
-Weekly quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time. To pause quota collection on all machines and collectors, set `AOC_QUOTA=off` in the server's `aoc.env` ([deploy/server](deploy/server/README.md)) and restart the server. Account cards disappear and token usage keeps working.
+Grok reports plan usage through `grok usage --json` at most once every five minutes. A monthly limit appears only as a month. AOC counts Grok tokens from local session usage files, once per turn and model across forks and resumes. It attributes them to the account signed in when it reads them. Account switching is limited to Claude Code and Codex.
+
+Other quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time. To pause quota collection on all machines and collectors, set `AOC_QUOTA=off` in the server's `aoc.env` ([deploy/server](deploy/server/README.md)) and restart the server. Account cards disappear and token usage keeps working.
 
 ## Development
 

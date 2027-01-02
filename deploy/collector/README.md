@@ -3,7 +3,7 @@
 Start the [server](../server/README.md) first. From the repository root on the same host, build the collector and point the start script at the server's site settings.
 
 ```sh
-docker build -f deploy/collector/Dockerfile -t aoc-collector:latest .
+docker build --platform linux/amd64 -f deploy/collector/Dockerfile -t aoc-collector:latest .
 AOC_APPDATA_DIR='<server-data-dir>' deploy/collector/start-collector.sh
 docker logs aoc-collector
 ```
@@ -19,13 +19,18 @@ To import existing collector logins, stop the collector and create fresh folders
 ```sh
 docker exec -it aoc-collector aoc collect add claude
 docker exec -it aoc-collector aoc collect add codex
+docker exec -it aoc-collector aoc collect add grok
 docker exec -it aoc-collector aoc collect list
 docker exec -it aoc-collector aoc collect reauth claude-1
 ```
 
-Wait for approval and an enabled quota policy from the server. Follow the provider's link in the terminal within 15 minutes. Use the folder from `list` for reauth and choose the same account. Expect to sign in again about monthly for Claude. The wall warns three days before expiry when the provider reports it. Codex reports no expiry, so watch for “Sign in again”. Setting `AOC_QUOTA=off` on the server pauses provider calls.
+Wait for approval and an enabled quota policy from the server. Follow the provider's link in the terminal within 15 minutes. Use the folder from `list` for reauth and choose the same account. Expect to sign in again about monthly for Claude. The wall warns three days before expiry when the provider reports it. Codex and Grok report no expiry, so watch for “Sign in again”. Setting `AOC_QUOTA=off` on the server pauses provider calls.
 
-An isolated DNS trace with synthetic imports containing endpoint overrides (`check-egress.sh`, no external network) saw only `auth.openai.com` and `chatgpt.com` for Codex app-server, `auth.openai.com` for device login, `api.anthropic.com` and `platform.claude.com` for Claude `/usage`, and no lookups for Claude `auth status`.
+Grok uses `grok login --device-auth` with a separate `GROK_HOME` in each `grok-<number>` folder. Only Grok renews that login. Use `aoc collect reauth grok-1` or `aoc collect remove grok-1` inside the container.
+
+The pinned Linux CLI (1.0.122) lacks `whoami`, so `list` shows the account key. Plan usage requires Grok’s background service. If the CLI uses its shell route, the login can succeed without returning a figure.
+
+An isolated DNS trace with synthetic imports containing endpoint overrides (`check-egress.sh`, no external network) saw only `auth.openai.com` and `chatgpt.com` for Codex app-server, `auth.openai.com` for device login, `api.anthropic.com` and `platform.claude.com` for Claude `/usage`, `auth.x.ai` for Grok device login, and no lookups for Claude `auth status` or Grok usage with a synthetic account. This check does not exercise a signed-in Grok account.
 
 If `list` shows a conflicting `.previous-*` login after an interruption, inspect both homes. Removing the backup keeps the active login. Removing the active login lets the next scan restore the backup.
 
