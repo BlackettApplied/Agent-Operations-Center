@@ -140,26 +140,42 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     let mut state_dirty = false;
     let mut event_name = row.record.event.as_str();
     if grok {
-        if matches!(event_name, "Stop" | "StopFailure" | "StopCancelled")
-            && fields.prompt_id.as_ref().zip(state.current_turn_id.as_ref()).is_some_and(|(end, current)| end != current)
+        // Only root submissions set the turn. Late hooks must not even change context.
+        if matches!(event_name, "Stop" | "StopFailure" | "StopCancelled" | "Notification" | "SessionEnd")
+            && fields.prompt_id.is_some() && fields.prompt_id != state.current_turn_id
         {
             return Ok(0);
         }
+        if event_name != "UserPromptSubmit" {
+            fields.prompt_id = None;
+        }
+        if event_name == "SessionStart" && matches!(fields.source.as_deref(), Some("load" | "resume")) {
+            state.ended_process = None;
+        }
         if event_name == "Notification" {
-            if fields.notification_type.as_deref() != Some("permission_prompt") {
+            if state.current_turn_id.is_none() {
                 return Ok(0);
             }
-            event_name = "PermissionRequest";
+            event_name = match fields.notification_type.as_deref() {
+                Some("permission_prompt") => "PermissionRequest",
+                Some("idle_prompt") => "Stop",
+                _ => return Ok(0),
+            };
         }
         if event_name == "PermissionDenied" {
             event_name = "PostToolUseFailure";
         }
-        // Grok can notify without an id. Use the pending call, never the notification prose.
         if matches!(event_name, "PermissionRequest" | "PostToolUseFailure") && fields.tool_use_id.is_none() {
             if let [tool] = state.pending_tools.as_slice() {
                 fields.tool_use_id = Some(tool.tool_use_id.clone());
                 fields.tool_name = Some(tool.tool_name.clone());
-            } else if event_name == "PostToolUseFailure" {
+            } else if event_name == "PermissionRequest" {
+                // One unbound permission covers the calls pending at the alert.
+                fields.tool_name = None;
+                for tool in &mut state.pending_tools {
+                    tool.matched_permission = true;
+                }
+            } else if state.pending_tools.is_empty() {
                 if let [open] = state.open_permissions.as_slice() {
                     fields.tool_use_id = Some(open.tool_use_id.clone().unwrap_or_else(|| open.request_id.clone()));
                 }
@@ -189,6 +205,9 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
             && (state.ended_process.is_none() || process.is_none()))
     {
         return Ok(0);
+    }
+    if grok {
+        super::observe_background(conn, row);
     }
     if (event_name == "SessionStart" || !state.announced || fields.attended.is_some())
         && fields.attended != state.attended
@@ -266,10 +285,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         }
 
         "Stop" => {
-            let turn_id = fields.prompt_id.or_else(|| state.current_turn_id.clone());
-            state.current_turn_id = None;
-            state.pending_tools.clear();
-            state.open_permissions.clear();
+            let turn_id = fields.prompt_id.or(state.clear_turn());
             state_dirty = true;
 
             // Excerpts remain null until the M4 local opt-in.
@@ -286,10 +302,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         }
 
         "StopFailure" => {
-            let turn_id = fields.prompt_id.or_else(|| state.current_turn_id.clone());
-            state.current_turn_id = None;
-            state.pending_tools.clear();
-            state.open_permissions.clear();
+            let turn_id = fields.prompt_id.or(state.clear_turn());
             state_dirty = true;
 
             emitted.push((
@@ -694,12 +707,11 @@ fn resolve_terminal_tool(
         .retain(|p| p.tool_use_id.as_deref() != Some(tool_use_id));
     let cleared_bound = state.open_permissions.len() < before_perms;
 
-    if cleared_bound {
-        return (duration_ms, None);
-    }
-
-    if grok {
+    if grok && !state.pending_tools.iter().any(|t| t.matched_permission) {
         return (duration_ms, take_prompt(state));
+    }
+    if grok || cleared_bound {
+        return (duration_ms, None);
     }
     // BL #6: attempt unambiguous late binding by (turn_id, corr_hash).
     if let Some(hash) = effective_hash.as_deref() {

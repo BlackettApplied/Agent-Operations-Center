@@ -140,12 +140,19 @@ pub fn parent_ref(
     Some(aoc_protocol::wire::SessionRef { provider, id })
 }
 
-// Grok also runs Claude settings. Route before touching the inbox address or drop counters.
-fn hook_provider(provider: String, grok_event: bool, grok_file: impl FnOnce() -> bool) -> Option<String> {
-    if provider == "claude_code" && grok_event {
-        return (!grok_file()).then(|| "grok".into());
+// A Claude child can inherit the markers from the Grok hook that launched it.
+fn hook_provider<'a>(
+    provider: &'a str,
+    session: Option<&str>,
+    hook_session: Option<&str>,
+    installed: impl FnOnce() -> bool,
+) -> Option<&'a str> {
+    let grok = session.is_some() && session == hook_session;
+    match provider {
+        "claude_code" if grok => (!installed()).then_some("grok"),
+        "grok" if !grok => None,
+        _ => Some(provider),
     }
-    Some(provider)
 }
 
 /// Entry point for `aoc emit`. Always succeeds (fail-open) and never writes to stdout.
@@ -155,28 +162,15 @@ pub fn run_emit(args: EmitArgs) {
     let data_dir = store::resolve_data_dir(args.data_dir);
     let db_path = data_dir.join("aoc.db");
 
-    let Some(provider) = hook_provider(
-        normalize_provider_name(&args.provider),
-        std::env::var_os("GROK_HOOK_EVENT").is_some(),
-        || super::hooks::grok_hooks_path().is_some_and(|p| super::hooks::grok_hook_installed(&p, &args.event)),
-    ) else { return };
+    let provider = normalize_provider_name(&args.provider);
     let mut raw = String::new();
     if io::stdin().read_to_string(&mut raw).is_err() {
         store::record_dropped(&db_path, &format!("inbox_busy:{provider}"));
         return;
     }
-
-    let now_ms = now_epoch_ms();
-    let _ = emit_payload(&db_path, &provider, &args.event, &raw, now_ms, |event, session_id| {
-        if provider == "claude_code" {
-            inbox_address::note(&data_dir, event, session_id, InboxAddress::from_env());
-        }
-    });
+    emit_payload(&db_path, &provider, &args.event, &raw, now_epoch_ms(), Some(&data_dir));
 }
 
-/// Core emit logic accepting a raw stdin JSON string and explicit timestamp.
-///
-/// Always fails open (records drop on error, never panics, never writes to stdout).
 pub fn emit_payload_str(
     db_path: &Path,
     provider: &str,
@@ -184,47 +178,47 @@ pub fn emit_payload_str(
     raw_json: &str,
     received_at_ms: i64,
 ) -> bool {
-    emit_payload(db_path, provider, event_arg, raw_json, received_at_ms, |_, _| {})
+    emit_payload(db_path, provider, event_arg, raw_json, received_at_ms, None)
 }
 
-/// `seen` gets the event and session id, ahead of the database (which may be busy).
 fn emit_payload(
     db_path: &Path,
     provider: &str,
     event_arg: &str,
     raw_json: &str,
     received_at_ms: i64,
-    seen: impl FnOnce(&str, &str),
+    data_dir: Option<&Path>,
 ) -> bool {
     let cleaned = raw_json.trim().trim_start_matches('\u{feff}');
-    let parsed: Value = match serde_json::from_str(cleaned) {
-        Ok(v) => v,
-        Err(_) => {
-            store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
-            return false;
-        }
-    };
-
-    let Some(obj) = parsed.as_object() else {
+    let Ok(Value::Object(ref obj)) = serde_json::from_str(cleaned) else {
         store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
         return false;
     };
-
+    let session = obj.get("session_id").and_then(Value::as_str);
+    let provider = if let Some(dir) = data_dir {
+        let marker = std::env::var_os("GROK_HOOK_EVENT").and_then(|_| std::env::var("GROK_SESSION_ID").ok());
+        let Some(provider) = hook_provider(provider, session, marker.as_deref(), || {
+            super::hooks::grok_hooks_path().is_some_and(|p| super::hooks::grok_hook_installed(&p, event_arg))
+        }) else { return true };
+        if let ("claude_code", Some(id)) = (provider, session) {
+            inbox_address::note(dir, &hook_event(event_arg, obj), id, InboxAddress::from_env());
+        }
+        provider
+    } else {
+        provider
+    };
     if provider == "grok" {
         let event = hook_event(event_arg, obj);
         if (event == "Stop" && get_str(obj, "reason").as_deref() != Some("end_turn"))
-            || (matches!(event.as_str(), "Stop" | "StopFailure" | "StopCancelled" | "SessionEnd")
-                && extract_agent_type(obj).is_some())
-            || (event == "Notification" && notification_type(obj).as_deref() != Some("permission_prompt"))
+            || (!matches!(event.as_str(), "SubagentStart" | "SubagentStop")
+                && ["subagentType", "agent_type", "subagentId", "agent_id"].iter().any(|k| get_str(obj, k).is_some()))
+            || (event == "Notification" && !matches!(notification_type(obj).as_deref(), Some("permission_prompt" | "idle_prompt")))
         {
             return true;
         }
     }
     if is_app_internal_codex_thread(provider, obj) {
         return true;
-    }
-    if let Some(session_id) = get_str(obj, "session_id") {
-        seen(&hook_event(event_arg, obj), &session_id);
     }
     let record = build_inbox_record(provider, event_arg, obj, received_at_ms);
     if !enqueue(db_path, &record) {
@@ -341,7 +335,7 @@ pub fn build_inbox_record(
     let tool_name = get_str(obj, "tool_name");
     // Compute local-only correlation hash on PreToolUse, PermissionRequest, AND terminal
     // tool hooks (PostToolUse / PostToolUseFailure) to support BL #6 unbound permission binding.
-    let corr_hash = if matches!(
+    let corr_hash = if !is_grok && matches!(
         event.as_str(),
         "PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
     ) {
@@ -1035,12 +1029,54 @@ mod grok_tests {
     #[test]
     fn claude_compatibility_runs_are_dropped_or_routed_before_address_handling() {
         for installed in [true, false] {
-            let route = |name: &str, hook| hook_provider(normalize_provider_name(name), hook, || installed);
-            assert_eq!(route("claude", true).as_deref(), (!installed).then_some("grok"));
-            assert_eq!(route("claude_code", false).as_deref(), Some("claude_code"));
-            assert_eq!(route("grok", true).as_deref(), Some("grok"));
-            assert_eq!(route("codex", true).as_deref(), Some("codex"));
+            let route = |name, marker| hook_provider(name, Some("child"), marker, || installed);
+            assert_eq!(route("claude_code", Some("child")), (!installed).then_some("grok"));
+            assert_eq!(route("claude_code", Some("parent")), Some("claude_code"));
+            assert_eq!(route("claude_code", None), Some("claude_code"));
+            assert_eq!(route("grok", Some("child")), Some("grok"));
+            assert_eq!(route("grok", None), None);
+            assert_eq!(route("codex", Some("child")), Some("codex"));
         }
+    }
+
+    #[test]
+    fn resume_and_idle_recover_a_headless_turn_with_concurrent_tools() {
+        let conn = open_db(Path::new(":memory:")).unwrap();
+        let send = |event: &str, mut fields: Value| {
+            fields["session_id"] = json!("s");
+            fields["agent_pid"] = json!(123);
+            fields["agent_pid_start"] = json!(456);
+            fields["attended"] = json!(false);
+            conn.execute("INSERT INTO hook_inbox (received_at, provider, event, fields_json)
+                VALUES ('1000', 'grok', ?1, ?2)", rusqlite::params![event, fields.to_string()]).unwrap();
+            process_inbox_with_limits(&conn, |_, _| unreachable!()).unwrap();
+        };
+        let state = || serde_json::from_str::<Value>(&adapter_state_get(&conn, "grok", "s").unwrap().unwrap()).unwrap();
+        send("SessionStart", json!({}));
+        send("SessionEnd", json!({}));
+        send("UserPromptSubmit", json!({"prompt_id":"late"}));
+        assert!(state()["current_turn_id"].is_null());
+        send("SessionStart", json!({"source":"load"}));
+        send("UserPromptSubmit", json!({"prompt_id":"resumed"}));
+        for id in ["one", "two"] {
+            send("PreToolUse", json!({"tool_use_id":id}));
+        }
+        let ask = || send("Notification", json!({"notification_type":"permission_prompt"}));
+        ask();
+        ask();
+        send("PreToolUse", json!({"tool_use_id":"later"}));
+        for id in ["other", "one"] {
+            send("PostToolUse", json!({"tool_use_id":id}));
+            assert_eq!(state()["open_permissions"].as_array().unwrap().len(), 1);
+        }
+        send("PermissionDenied", json!({"tool_use_id":"two"}));
+        assert_eq!(state()["open_permissions"], json!([]));
+        ask();
+        assert_eq!(state()["open_permissions"][0]["tool_use_id"], "later");
+        assert_eq!(state()["current_turn_id"], "resumed");
+        send("Notification", json!({"notification_type":"idle_prompt"}));
+        assert!(state()["current_turn_id"].is_null());
+        assert_eq!(state()["open_permissions"], json!([]));
     }
 
     #[test]
@@ -1067,6 +1103,8 @@ mod grok_tests {
         );
         let tool = json!({"tool_name":"run_terminal_command", "tool_use_id":"call-1\nfc_2",
             "tool_input":{"command":"private-command"}, "tool_response":{"output":"private-result"}});
+        send("UserPromptSubmit", json!({"subagentType":"reviewer","promptId":"child"}));
+        send("PreToolUse", json!({"agent_type":"reviewer","tool_use_id":"child"}));
         send("PreToolUse", tool.clone());
         send(
             "Notification",
@@ -1077,13 +1115,15 @@ mod grok_tests {
             "SubagentStart",
             json!({"subagentId":"worker","subagentType":"reviewer"}),
         );
-        send("SubagentStop", json!({"subagentId":"worker"}));
+        send("SubagentStop", json!({"subagentId":"worker","promptId":"child"}));
+        send("Notification", json!({"notificationType":"idle_prompt","subagentType":"reviewer"}));
         send("SessionEnd", json!({"subagentType":"reviewer"}));
         send(
             "Stop",
             json!({"reason":"end_turn","promptId":"turn","last_assistant_message":"All done",
             "backgroundTasks":[{"id":"job","type":"shell","command":"private-command"}]}),
         );
+        send("Notification", json!({"notification_type":"permission_prompt"}));
         send("Notification", json!({"notification_type":"idle_prompt"}));
         send("Notification", json!({"notification_type":"task_complete"}));
         let drain = || while process_inbox_with_limits(&conn, |_, _| panic!("Claude limit")).unwrap() > 0 {};
@@ -1091,6 +1131,12 @@ mod grok_tests {
         let bg = adapter_state_get(&conn, "bg:grok", "session").unwrap().unwrap();
         assert!(bg.contains("job") && !bg.contains("private-"));
         send("UserPromptSubmit", json!({"promptId":"second"}));
+        send("Stop", json!({"reason":"end_turn","promptId":"turn","last_assistant_message":"stale","backgroundTasks":[]}));
+        send("Notification", json!({"promptId":"turn","notification_type":"permission_prompt"}));
+        send("Notification", json!({"promptId":"turn","notification_type":"idle_prompt"}));
+        drain();
+        let bg = adapter_state_get(&conn, "bg:grok", "session").unwrap().unwrap();
+        assert!(bg.contains("job") && !bg.contains("stale"));
         send("Notification", json!({"notification_type":"permission_prompt"}));
         send("PermissionDenied", tool);
         send(
@@ -1102,6 +1148,7 @@ mod grok_tests {
             "StopFailure",
             json!({"promptId":"third","error":"rate_limit","error_details":"private-error"}),
         );
+        send("StopCancelled", json!({"promptId":"second"}));
         send("SessionEnd", json!({"reason":"shutdown"}));
         send(
             "Stop",
@@ -1155,6 +1202,7 @@ mod grok_tests {
         assert_eq!(&rows[3]["payload"]["tool_use_id"], id);
         assert_eq!(&rows[4]["payload"]["tool_use_id"], id);
         assert_eq!(rows[6]["payload"]["agent_type"], "reviewer");
+        assert_eq!(rows[6]["turn_id"], "turn");
         assert_eq!(
             rows[10]["payload"]["resolved_request_id"],
             rows[9]["payload"]["request_id"]

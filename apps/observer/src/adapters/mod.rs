@@ -89,6 +89,12 @@ pub fn provider_coverage(data_dir: &Path) -> Vec<ProviderCoverage> {
 
 const DROP_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
+fn observe_background(conn: &Connection, row: &store::InboxRow) {
+    if let Err(err) = background::observe_row(conn, row) {
+        tracing::debug!(row_id = row.id, error = %err, "background bookkeeping failed");
+    }
+}
+
 /// Daemon loop entry point: drain up to one batch of rows from `hook_inbox`, normalize each
 /// row into v0 wire event(s), enqueue via `outbox_enqueue`, and acknowledge processed rows
 /// via `inbox_ack`.
@@ -116,8 +122,8 @@ pub(crate) fn process_inbox_with_limits(
     let mut acked_ids: Vec<i64> = Vec::with_capacity(rows.len());
 
     for row in &rows {
-        if let Err(err) = background::observe_row(conn, row) {
-            tracing::debug!(row_id = row.id, error = %err, "background bookkeeping failed");
+        if row.record.provider != "grok" {
+            observe_background(conn, row);
         }
         let res = match row.record.provider.as_str() {
             "claude_code" | "claude" | "grok" => claude::normalize_and_enqueue(conn, row),

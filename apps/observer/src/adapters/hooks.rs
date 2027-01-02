@@ -59,8 +59,6 @@ const GROK_HOOK_EVENTS: &[&str] = &[
     "Notification",
     "SubagentStart",
     "SubagentStop",
-    "PreCompact",
-    "PostCompact",
 ];
 
 pub fn grok_hooks_path() -> Option<PathBuf> {
@@ -165,19 +163,7 @@ fn install_hooks(target: HooksTargetArgs) -> Result<(), String> {
         }
         "grok" => {
             let path = target.settings.or_else(grok_hooks_path).ok_or("cannot locate Grok home")?;
-            let mut hooks = Map::new();
-            for &event in GROK_HOOK_EVENTS {
-                // Direct execution keeps paths literal under both PowerShell and sh.
-                let mut args = vec!["emit", "--provider", "grok", "--event", event]
-                    .into_iter().map(String::from).collect::<Vec<_>>();
-                if let Some(dir) = &bound_data_dir {
-                    args.extend(["--data-dir".into(), strip_unc_prefix(dir)]);
-                }
-                hooks.insert(event.into(), json!([{"hooks":[{
-                    "type":"command", "command":strip_unc_prefix(&aoc_bin), "args":args, "timeout":5
-                }]}]));
-            }
-            let root = json!({"hooks": hooks});
+            let root = grok_hooks(&strip_unc_prefix(&aoc_bin), bound_data_dir.as_deref().map(strip_unc_prefix));
             let (old, exists) = read_settings_json(&path)?;
             if old != root {
                 if exists && !owns_grok_hooks(&old) {
@@ -301,17 +287,25 @@ pub fn check_codex_hooks_status(
     check_provider_hooks_status("codex", CODEX_HOOK_EVENTS, path, expected_data_dir)
 }
 
+fn grok_hooks(bin: &str, data_dir: Option<String>) -> Value {
+    // Direct execution keeps paths literal under both PowerShell and sh.
+    let mut hooks = Map::new();
+    for &event in GROK_HOOK_EVENTS {
+        let mut args = vec!["emit", "--provider", "grok", "--event", event];
+        if let Some(dir) = &data_dir {
+            args.extend(["--data-dir", dir.as_str()]);
+        }
+        hooks.insert(event.into(), json!([{"hooks":[{
+            "type":"command", "command":bin, "args":args, "timeout":5
+        }]}]));
+    }
+    json!({"hooks": hooks})
+}
+
 fn owns_grok_hooks(root: &Value) -> bool {
-    root.as_object().is_some_and(|o| o.len() == 1)
-        && root.get("hooks").and_then(Value::as_object).is_some_and(|hooks| {
-            !hooks.is_empty() && hooks.values().all(|groups| {
-                groups.as_array().is_some_and(|groups| groups.iter().all(|group| {
-                    group.get("hooks").and_then(Value::as_array).is_some_and(|entries| {
-                        entries.iter().all(|entry| parse_hook(entry).is_some_and(|cmd| cmd.provider == "grok"))
-                    })
-                }))
-            })
-        })
+    let entry = &root["hooks"]["SessionStart"][0]["hooks"][0];
+    let Some(cmd) = parse_hook(entry) else { return false };
+    *root == grok_hooks(entry["command"].as_str().unwrap_or_default(), cmd.data_dir)
 }
 
 fn parse_hook(entry: &Value) -> Option<ParsedAocCommand> {
@@ -1146,6 +1140,21 @@ mod grok_tests {
         let groups = &hooks["hooks"];
         assert!(groups["PermissionRequest"].is_null() && groups["PostToolBatch"].is_null());
         assert!(groups["StopCancelled"].is_array() && groups["Notification"].is_array());
+        assert!(groups["PreCompact"].is_null() && groups["PostCompact"].is_null());
+        for extra in [json!("--extra"), json!("&& do-other-work")] {
+            let mut custom = hooks.clone();
+            let entry = &mut custom["hooks"]["Stop"][0]["hooks"][0];
+            if extra == "--extra" {
+                entry["args"].as_array_mut().unwrap().push(extra);
+            } else {
+                *entry = json!({"type":"command","command":"aoc emit --provider grok --event Stop && do-other-work"});
+            }
+            fs::write(&path, custom.to_string()).unwrap();
+            assert!(install_hooks(target()).is_err());
+            assert!(remove_hooks(target()).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), custom.to_string());
+        }
+        fs::write(&path, &before).unwrap();
         let other = dir.join("hooks/other.json");
         fs::write(&other, "{}").unwrap();
         install_hooks(target()).unwrap();
