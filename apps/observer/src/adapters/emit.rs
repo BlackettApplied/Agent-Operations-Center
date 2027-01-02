@@ -1035,7 +1035,7 @@ mod grok_tests {
     }
 
     #[test]
-    fn older_grok_hooks_cannot_reset_or_complete_a_newer_turn() {
+    fn late_grok_hooks_cannot_reset_or_complete_a_newer_turn() {
         let conn = open_db(Path::new(":memory:")).unwrap();
         let send = |provider: &str, at: i64, event: &str, mut fields: Value| {
             fields["session_id"] = json!("s");
@@ -1055,6 +1055,7 @@ mod grok_tests {
             send(provider, 100, "SessionStart", json!({}));
         }
         assert!(state("claude_code")["current_turn_id"].is_null());
+        send("grok", 200, "SessionStart", json!({}));
         let current = state("grok");
         assert_eq!(current["current_turn_id"], "new");
         assert_eq!(current["pending_tools"][0]["tool_use_id"], "a");
@@ -1063,7 +1064,7 @@ mod grok_tests {
             "SELECT count(*) FROM outbox WHERE type=?1 AND json_extract(body,'$.session.provider')='grok'",
             [kind], |r| r.get::<_, i64>(0),
         ).unwrap();
-        assert_eq!(count("session.started"), 2);
+        assert_eq!(count("session.started"), 3);
         send("grok", 203, "PostToolUse", json!({"tool_use_id":"a"}));
         for kind in ["idle_prompt", "permission_prompt"] {
             send("grok", 199, "Notification", json!({"notification_type":kind}));
@@ -1074,11 +1075,14 @@ mod grok_tests {
         assert_eq!(count("permission.requested"), 2);
         send("grok", 205, "Stop", json!({"prompt_id":"new"}));
         assert_eq!(count("turn.completed"), 1);
+        send("grok", 206, "UserPromptSubmit", json!({"prompt_id":"next"}));
+        send("grok", 207, "Notification", json!({"notification_type":"idle_prompt"}));
+        assert_eq!(count("turn.completed"), 2);
     }
 
     #[test]
     fn repeated_grok_permission_covers_all_tools_pending_at_either_alert() {
-        for concurrent in [true, false] {
+        for (concurrent, repeat_early) in [(true, false), (false, false), (false, true)] {
             let conn = open_db(Path::new(":memory:")).unwrap();
             let send = |event: &str, mut fields: Value| {
                 fields["session_id"] = json!("s");
@@ -1101,8 +1105,15 @@ mod grok_tests {
                 send("PostToolUse", json!({"tool_use_id":"a"}));
                 assert!(last()["payload"]["resolved_request_id"].is_null());
             }
+            if repeat_early {
+                ask();
+            }
             send("PreToolUse", json!({"tool_use_id":"c"}));
-            ask();
+            if repeat_early {
+                send("PreToolUse", json!({"tool_use_id":"later"}));
+            } else {
+                ask();
+            }
             assert_eq!(last()["type"], "tool.started");
             if concurrent {
                 send("PostToolUse", json!({"tool_use_id":"b"}));
@@ -1132,6 +1143,9 @@ mod grok_tests {
         assert!(state()["current_turn_id"].is_null());
         send("SessionStart", json!({"source":"load"}));
         send("UserPromptSubmit", json!({"prompt_id":"resumed"}));
+        // All these hooks share the submission timestamp. Only the untagged idle loses the tie.
+        send("Notification", json!({"notification_type":"idle_prompt"}));
+        assert_eq!(state()["current_turn_id"], "resumed");
         for id in ["one", "two"] {
             send("PreToolUse", json!({"tool_use_id":id}));
         }
@@ -1148,7 +1162,7 @@ mod grok_tests {
         ask();
         assert_eq!(state()["open_permissions"][0]["tool_use_id"], "later");
         assert_eq!(state()["current_turn_id"], "resumed");
-        send("Notification", json!({"notification_type":"idle_prompt"}));
+        send("Notification", json!({"notification_type":"idle_prompt","prompt_id":"resumed"}));
         assert!(state()["current_turn_id"].is_null());
         assert_eq!(state()["open_permissions"], json!([]));
         send("UserPromptSubmit", json!({"prompt_id":"plan"}));

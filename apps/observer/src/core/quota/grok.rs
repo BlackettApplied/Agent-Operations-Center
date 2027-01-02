@@ -207,7 +207,6 @@ fn usage(body: &Value, who: &mut Identity, now: i64) -> Option<QuotaReading> {
 
 #[derive(Default)]
 pub(super) struct Live {
-    supported: Option<(PathBuf, FileStat, bool)>,
     stamp: Option<FileStat>,
     who: Option<Identity>,
     next: Option<Instant>,
@@ -265,16 +264,12 @@ impl Live {
             cmd.args(args);
             output(cmd, deadline, gate)
         };
-        if self.supported.as_ref().is_none_or(|(p, s, _)| *p != bin || *s != stat) {
-            let out = ask(&["--version"]);
-            gate.ensure_enabled()?;
-            self.supported = out
-                .as_deref()
-                .and_then(parse_version)
-                .and_then(|v| v.split_once('.')?.0.parse::<u32>().ok())
-                .map(|major| (bin.clone(), stat.clone(), major >= 2));
-        }
-        if !matches!(self.supported, Some((_, _, true))) {
+        let major = ask(&["--version"])
+            .as_deref()
+            .and_then(parse_version)
+            .and_then(|v| v.split_once('.')?.0.parse::<u32>().ok());
+        gate.ensure_enabled()?;
+        if !matches!(major, Some(2..)) {
             return Ok(None);
         }
         if self.who.is_none() {
@@ -423,7 +418,7 @@ test "$GROK_REMOTE_FETCH" = false || exit 1
 test -z "$GROK_CONFIG$GROK_CONFIG_PATH$GROK_XAI_API_BASE_URL$GROK_HOOK_EVENT$GROK_HOOK_NAME$GROK_SESSION_ID" || exit 1
 echo "$*" >> calls
 case "$*" in
-  --version) echo "grok 2.0.31" ;;
+  --version) if test -e legacy; then echo "grok 1.9.0"; else echo "grok 2.0.31"; fi ;;
   "whoami --format json") if test -e signed-out; then echo '{"isAuthenticated":false}'; exit 0; fi
     echo '{"isAuthenticated":true,"userInfo":{"email":"label"}}' ;;
   "usage --json") test ! -e fail || exit 1
@@ -452,6 +447,12 @@ esac
         assert_eq!(poll(&mut live).unwrap(), Some(first.clone()));
         assert_eq!(calls().matches("usage --json").count(), 1);
         assert!(live.next.unwrap().duration_since(Instant::now()).as_secs() >= 298);
+        // The same wrapper can now point to an older CLI.
+        fs::write(home.join("legacy"), []).unwrap();
+        live.next = None;
+        assert!(poll(&mut live).unwrap().is_none());
+        assert_eq!(calls(), "--version\nwhoami --format json\nusage --json\n--version\n");
+        fs::remove_file(home.join("legacy")).unwrap();
         live.next = None;
         fs::write(home.join("fail"), []).unwrap();
         assert_eq!(poll(&mut live).unwrap(), Some(first));
@@ -484,7 +485,7 @@ esac
         assert!(poll(&mut live).unwrap().is_none());
         assert!(live.signed_out);
         assert!(live.who.is_none());
-        assert_eq!(calls().matches("--version").count(), 1);
+        assert_eq!(calls().matches("--version").count(), 6);
         assert_eq!(calls().matches("usage --json").count(), 3);
         fs::remove_dir_all(home).unwrap();
     }
@@ -526,7 +527,7 @@ esac
         }
         assert_eq!(
             fs::read_to_string(home.join("calls")).unwrap(),
-            "--version\n"
+            "--version\n--version\n"
         );
         install("2.0.31");
         live.next = None;

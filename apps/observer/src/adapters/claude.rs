@@ -143,6 +143,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     let mut state_dirty = false;
     let mut event_name = row.record.event.as_str();
     let predates_turn = grok && state.grok_submitted_at_ms.is_some_and(|t| row.record.received_at_ms < t);
+    let ties_submit = grok && state.grok_submitted_at_ms == Some(row.record.received_at_ms);
     if grok {
         // Only root submissions set the turn. Late hooks must not even change context.
         if matches!(event_name, "Stop" | "StopFailure" | "StopCancelled" | "Notification" | "SessionEnd")
@@ -150,7 +151,10 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         {
             return Ok(0);
         }
-        if event_name == "Notification" && fields.prompt_id.is_none() && predates_turn {
+        // On a tie, keep a possible approval request but don't let an old idle end the turn.
+        if event_name == "Notification" && fields.prompt_id.is_none()
+            && (predates_turn || (ties_submit && fields.notification_type.as_deref() == Some("idle_prompt")))
+        {
             return Ok(0);
         }
         if event_name != "UserPromptSubmit" {
@@ -253,7 +257,7 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
     match event_name {
         "SessionStart" => {
             state.announced = true;
-            if !predates_turn {
+            if !predates_turn && !ties_submit {
                 state.clear_turn();
                 state.active_subagents.clear();
             }
@@ -341,7 +345,9 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                     turn_id: turn_id.clone(),
                     corr_hash: row.record.corr_hash.clone(),
                     started_at_ms: row.record.received_at_ms,
-                    matched_permission: false,
+                    matched_permission: grok
+                        && state.open_permissions.iter().any(|p| p.tool_use_id.is_none())
+                        && !state.pending_tools.iter().any(|t| t.matched_permission),
                     subagent_type,
                 });
                 if state.pending_tools.len() > MAX_PENDING_TOOLS {
