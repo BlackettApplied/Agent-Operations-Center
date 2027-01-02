@@ -300,6 +300,7 @@ export interface QuotaAccountRow {
   label: string | null;
   plan: string | null;
   resetsAtMs: number | null;
+  monthly?: boolean;
 }
 
 export interface QuotaMinuteRow {
@@ -557,7 +558,7 @@ export function aggregateAccountsUsage(input: {
       windows: buildWindowSummaries(
         windows,
         tokensByKey.get(key) ?? [],
-        resetsAtMs === null ? [] : quotaMinsByKey.get(key) ?? [],
+        quota?.monthly ? [] : quotaMinsByKey.get(key) ?? [],
         prices,
       ),
       last30Days: month(tokensByKey.get(key) ?? []),
@@ -619,7 +620,8 @@ export async function getAccountsUsage(
       loadModelPrices(),
       quotasOn
         ? queryRows(sql`
-            SELECT provider, account, pool, label, plan, resets_at
+            SELECT provider, account, pool, label, plan, resets_at,
+              used_pct IS NULL AND limits @> '[{"kind":"month"}]' AS monthly
             FROM account_quotas
             WHERE provider IN ${SESSION_PROVIDERS} AND pool = ''
           `)
@@ -660,6 +662,7 @@ export async function getAccountsUsage(
     label: (r.label as string | null) ?? null,
     plan: (r.plan as string | null) ?? null,
     resetsAtMs: r.resets_at ? new Date(r.resets_at as string).getTime() : null,
+    monthly: r.monthly === true,
   }));
 
   const quotaMinutes: QuotaMinuteRow[] = rawQuotaMins.map((r) => ({

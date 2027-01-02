@@ -105,11 +105,7 @@ function percent(value: unknown): number | null {
 function cleanLimits(raw: unknown, used: number | null, reset: string | null): QuotaLimit[] | undefined {
   if (!Array.isArray(raw)) return;
   const limits = new Map<string, QuotaLimit>();
-  const entries = raw.slice(0, 32);
-  const monthly = entries.some(w => w?.kind === "month" && percent(w.used_pct) !== null)
-    && !entries.some(w => w?.kind === "week" && percent(w.used_pct) !== null);
-  if (used !== null && !monthly) limits.set("week", { kind: "week", used_pct: used, resets_at: reset });
-  for (const w of entries) {
+  for (const w of raw.slice(0, 32)) {
     if (!w || typeof w !== "object" || limits.size >= 32) continue;
     const kind = text(w.kind, 64);
     const used_pct = percent(w.used_pct);
@@ -120,6 +116,10 @@ function cleanLimits(raw: unknown, used: number | null, reset: string | null): Q
       kind, ...(label && { label }), used_pct,
       resets_at: Number.isFinite(at) ? new Date(at).toISOString() : null,
     });
+  }
+  if (used !== null && (!limits.has("month") || limits.has("week"))) {
+    limits.delete("week");
+    return [{ kind: "week", used_pct: used, resets_at: reset }, ...limits.values()].slice(0, 32);
   }
   return [...limits.values()];
 }
@@ -154,7 +154,7 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
     const q = r as Record<string, unknown>;
     const provider = q.provider as QuotaProvider;
     const account = text(q.account, 64);
-    if (!Object.hasOwn(PROVIDER_LABEL, provider) || !account || !/^[0-9a-f]+$/.test(account)) continue;
+    if (typeof provider !== "string" || !Object.hasOwn(PROVIDER_LABEL, provider) || !account || !/^[0-9a-f]+$/.test(account)) continue;
     // No pool (absent, null or empty), or a short key.
     if (q.pool !== undefined && q.pool !== null && typeof q.pool !== "string") continue;
     const pool = poolOf(q.pool);

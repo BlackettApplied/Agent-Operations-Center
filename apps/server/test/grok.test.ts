@@ -5,6 +5,7 @@ import postgres from "postgres";
 import { encodeBase64Url } from "../src/auth/signature";
 import { db } from "../src/db";
 import * as schema from "../src/db/schema";
+import { queueMessage } from "../src/messages/store";
 import { backgroundSummary } from "../src/projection/engine";
 import { quotaOutAlerts } from "../src/push/notifier";
 import { usageHistory } from "../src/quota/planning";
@@ -19,6 +20,10 @@ test("a Grok worker is named in its lead's activity", () => {
   expect(backgroundSummary({
     items: [{ kind: "grok", count: 1, oldestStartedAt: null }], busySince: null, at: 1,
   }, true)?.text).toBe("waiting on 1 Grok agent");
+});
+
+test("quota provider validation rejects non-string keys", () => {
+  expect(cleanReadings([{ provider: ["grok"], account: "aaaa" }], new Date())).toEqual([]);
 });
 
 test("a monthly limit never populates the weekly figure, even when repeated at the top level", () => {
@@ -99,6 +104,7 @@ test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics wit
       const quota = { provider, account, label: "Primary", plan: "Ultra", used_pct: 100, observed_at: now,
         source: "live", resets_at: new Date(Date.now() + 86400000).toISOString() };
       const response = await post(heartbeat, { ...snapshot, coverage, quotas: [quota], message_results: [],
+        sessions: { complete: true, items: [{ ...session, last_event_at: now }] },
         account_status: { paced: true, providers: [{ provider, automation: "on", deferred: null, last_switch: null }], held: [] },
       });
       expect(JSON.stringify(response)).not.toContain("grok");
@@ -124,6 +130,12 @@ test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics wit
       expect(await post("fleet/messages", { to: "Terrain", text: "hello" }, 409))
         .toMatchObject({ error: "UNREACHABLE", message: "Grok threads cannot receive AOC messages yet" });
       expect(await tx.select().from(schema.messages)).toEqual([]);
+
+      // Even a stray queued message must not put a new provider in an older observer's response.
+      await queueMessage(tx, { kind: "agent", to: wall.sessions[0], text: "hello", body: "hello" });
+      const legacy = await post(heartbeat, { ...snapshot, message_results: [] });
+      expect(legacy).toMatchObject({ messages: [] });
+      expect(JSON.stringify(legacy)).not.toContain("grok");
 
       const resets = Date.now() + 15 * 86400000;
       const monthly = { ...quota, used_pct: null, resets_at: null, observed_at: new Date().toISOString(),
