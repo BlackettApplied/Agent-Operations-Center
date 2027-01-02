@@ -157,6 +157,8 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                 return Ok(0);
             }
             event_name = match fields.notification_type.as_deref() {
+                Some("permission_prompt") if fields.tool_use_id.is_none()
+                    && state.open_permissions.iter().any(|p| p.tool_use_id.is_none()) => return Ok(0),
                 Some("permission_prompt") => "PermissionRequest",
                 Some("idle_prompt") => "Stop",
                 _ => return Ok(0),
@@ -376,14 +378,18 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
         "PostToolUse" | "PostToolUseFailure" => {
             let turn_id = resolve_turn_id(&mut state, &mut state_dirty, fields.prompt_id);
             if let Some(tool_use_id) = fields.tool_use_id {
-                let (fallback_dur, resolved_request_id) = resolve_terminal_tool(
+                let settle_prompt = grok && (row.record.event == "PermissionDenied"
+                    || state.pending_tools.iter().any(|t| t.tool_use_id == tool_use_id && t.matched_permission));
+                let (fallback_dur, mut resolved_request_id) = resolve_terminal_tool(
                     &mut state,
                     &tool_use_id,
                     turn_id.as_deref(),
                     row.record.corr_hash.as_deref(),
                     row.record.received_at_ms,
-                    grok,
                 );
+                if settle_prompt && !state.pending_tools.iter().any(|t| t.matched_permission) {
+                    resolved_request_id = take_prompt(&mut state);
+                }
                 state_dirty = true;
                 let duration_ms = fields.duration_ms.or(fallback_dur);
                 let event = if event_name == "PostToolUse" {
@@ -415,7 +421,6 @@ pub fn normalize_and_enqueue(conn: &Connection, row: &InboxRow) -> Result<usize,
                         turn_id.as_deref(),
                         hash_by_id.get(id.as_str()).copied(),
                         row.record.received_at_ms,
-                        false,
                     );
                     if let Some(rid) = req_id {
                         if !resolved_request_ids.contains(&rid) {
@@ -682,7 +687,6 @@ fn resolve_terminal_tool(
     turn_id: Option<&str>,
     corr_hash: Option<&str>,
     completed_at_ms: i64,
-    grok: bool,
 ) -> (Option<u64>, Option<String>) {
     let mut duration_ms = None;
     let mut effective_hash = corr_hash.map(String::from);
@@ -707,10 +711,7 @@ fn resolve_terminal_tool(
         .retain(|p| p.tool_use_id.as_deref() != Some(tool_use_id));
     let cleared_bound = state.open_permissions.len() < before_perms;
 
-    if grok && !state.pending_tools.iter().any(|t| t.matched_permission) {
-        return (duration_ms, take_prompt(state));
-    }
-    if grok || cleared_bound {
+    if cleared_bound {
         return (duration_ms, None);
     }
     // BL #6: attempt unambiguous late binding by (turn_id, corr_hash).

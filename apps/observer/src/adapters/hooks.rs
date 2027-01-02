@@ -305,7 +305,8 @@ fn grok_hooks(bin: &str, data_dir: Option<String>) -> Value {
 fn owns_grok_hooks(root: &Value) -> bool {
     let entry = &root["hooks"]["SessionStart"][0]["hooks"][0];
     let Some(cmd) = parse_hook(entry) else { return false };
-    *root == grok_hooks(entry["command"].as_str().unwrap_or_default(), cmd.data_dir)
+    let Some(bin) = entry["command"].as_str() else { return false };
+    Path::new(bin).is_absolute() && *root == grok_hooks(bin, cmd.data_dir)
 }
 
 fn parse_hook(entry: &Value) -> Option<ParsedAocCommand> {

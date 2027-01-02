@@ -449,7 +449,7 @@ fn hook_fallback_record_with_env(
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if !SHELL_TOOL_NAMES.contains(&tool_name.as_str()) {
+    if !SHELL_TOOL_NAMES.contains(&tool_name.as_str()) && !(provider == "grok" && tool_name == "run_terminal_command") {
         return None;
     }
     let command = obj
@@ -560,23 +560,21 @@ fn parent_agent(provider: &str, own_session_id: Option<&str>, env: &dyn Env) -> 
     if !AGENTS.contains(&provider) {
         return None;
     }
-    // Any inherited parent is enough to suppress a signal, even in a mixed chain.
-    for parent in AGENTS {
-        if parent == "claude_code" && provider != parent && env.get("CLAUDECODE").as_deref() == Some("1") {
-            return Some("Claude Code");
-        }
-        let Some(id) = session_id(parent, env) else { continue };
-        if provider == parent && own_session_id.is_none_or(|own| own == id) {
-            continue;
-        }
-        return Some(match parent {
-            "claude_code" if provider == parent => "another Claude Code session",
-            "codex" if provider == parent => "another Codex session",
-            "grok" if provider == parent => "another Grok session",
-            _ => provider_label(parent),
-        });
+    // Suppress a signal on any evidence of nesting, even if the parent is ambiguous.
+    if provider != "claude_code" && env.get("CLAUDECODE").as_deref() == Some("1") {
+        return Some("Claude Code");
     }
-    None
+    for parent in AGENTS {
+        if provider != parent && session_id(parent, env).is_some() {
+            return Some(provider_label(parent));
+        }
+    }
+    let own = own_session_id?;
+    (session_id(provider, env)? != own).then_some(match provider {
+        "claude_code" => "another Claude Code session",
+        "codex" => "another Codex session",
+        _ => "another Grok session",
+    })
 }
 
 /// The session that launched this run, from inherited agent env: `(provider, session id)`.
@@ -636,8 +634,8 @@ fn parent_session_with_env(
     let Some(second) = candidates.next() else {
         return Some(first);
     };
-    if provider != "grok" && second.0 == "codex" && session_id("grok", env).is_none() {
-        // Before Grok, Claude hooks preferred Codex and Codex hooks used the launcher.
+    if provider != "grok" && session_id("grok", env).is_none() {
+        // With both ids present, Claude hooks prefer Codex and Codex hooks use the launcher.
         return if provider == "claude_code" {
             Some(second)
         } else {
@@ -669,7 +667,6 @@ const SHELL_TOOL_NAMES: &[&str] = &[
     "powershell",
     "shell",
     "exec_command",
-    "run_terminal_command",
     "local_shell",
     "shell_command",
 ];
@@ -999,6 +996,8 @@ mod hook_fallback_tests {
         use AncestorKind::*;
         let agent = |provider| Agent { provider, gui: false };
         let both = FakeEnv(vec![("CLAUDE_CODE_SESSION_ID", "c"), ("CODEX_SESSION_ID", "x")]);
+        let signal = json!({"session_id":"child", "tool_name":"shell",
+            "tool_input":{"command":"aoc signal --needs review 'check the diff'"}});
         for (name, argv, expected) in [
             ("node.exe", vec!["node", "script.js", "grok"], None),
             ("node", vec!["node", "script.js", "grok.js"], None),
@@ -1016,7 +1015,8 @@ mod hook_fallback_tests {
         }
         for (inner, parent) in [("codex", "claude_code"), ("claude_code", "codex")] {
             assert_eq!(parent_session_with_env(inner, Some("child"), &both).unwrap().0, parent);
-            assert!(parent_agent(inner, Some("child"), &both).is_some());
+            assert_eq!(parent_agent(inner, Some("child"), &both), Some(provider_label(parent)));
+            assert!(hook_fallback_record_with_env(inner, "PostToolUse", signal.as_object().unwrap(), 0, &both).is_none());
         }
         let mixed = FakeEnv(vec![("GROK_SESSION_ID", "g"), ("CODEX_SESSION_ID", "x")]);
         let direct = headless_launcher("codex", Some("child"), Some(false), |key| mixed.get(key));

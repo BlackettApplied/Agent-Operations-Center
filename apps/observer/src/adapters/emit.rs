@@ -168,7 +168,7 @@ pub fn run_emit(args: EmitArgs) {
         store::record_dropped(&db_path, &format!("inbox_busy:{provider}"));
         return;
     }
-    emit_payload(&db_path, &provider, &args.event, &raw, now_epoch_ms(), Some(&data_dir));
+    emit_payload_str(&db_path, &provider, &args.event, &raw, now_epoch_ms());
 }
 
 pub fn emit_payload_str(
@@ -178,35 +178,29 @@ pub fn emit_payload_str(
     raw_json: &str,
     received_at_ms: i64,
 ) -> bool {
-    emit_payload(db_path, provider, event_arg, raw_json, received_at_ms, None)
+    let cleaned = raw_json.trim().trim_start_matches('\u{feff}');
+    let Ok(Value::Object(ref obj)) = serde_json::from_str(cleaned) else {
+        store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
+        return false;
+    };
+    let session = obj.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let marker = std::env::var_os("GROK_HOOK_EVENT").and_then(|_| std::env::var("GROK_SESSION_ID").ok());
+    let Some(provider) = hook_provider(provider, session, marker.as_deref(), || {
+        super::hooks::grok_hooks_path().is_some_and(|p| super::hooks::grok_hook_installed(&p, event_arg))
+    }) else { return true };
+    if let ("claude_code", Some(dir), Some(id)) = (provider, db_path.parent(), session) {
+        inbox_address::note(dir, &hook_event(event_arg, obj), id, InboxAddress::from_env());
+    }
+    emit_payload(db_path, provider, event_arg, obj, received_at_ms)
 }
 
 fn emit_payload(
     db_path: &Path,
     provider: &str,
     event_arg: &str,
-    raw_json: &str,
+    obj: &Map<String, Value>,
     received_at_ms: i64,
-    data_dir: Option<&Path>,
 ) -> bool {
-    let cleaned = raw_json.trim().trim_start_matches('\u{feff}');
-    let Ok(Value::Object(ref obj)) = serde_json::from_str(cleaned) else {
-        store::record_dropped(db_path, &format!("inbox_busy:{provider}"));
-        return false;
-    };
-    let session = obj.get("session_id").and_then(Value::as_str);
-    let provider = if let Some(dir) = data_dir {
-        let marker = std::env::var_os("GROK_HOOK_EVENT").and_then(|_| std::env::var("GROK_SESSION_ID").ok());
-        let Some(provider) = hook_provider(provider, session, marker.as_deref(), || {
-            super::hooks::grok_hooks_path().is_some_and(|p| super::hooks::grok_hook_installed(&p, event_arg))
-        }) else { return true };
-        if let ("claude_code", Some(id)) = (provider, session) {
-            inbox_address::note(dir, &hook_event(event_arg, obj), id, InboxAddress::from_env());
-        }
-        provider
-    } else {
-        provider
-    };
     if provider == "grok" {
         let event = hook_event(event_arg, obj);
         if (event == "Stop" && get_str(obj, "reason").as_deref() != Some("end_turn"))
@@ -320,7 +314,7 @@ pub fn build_inbox_record(
     let event = hook_event(event_arg, obj);
 
     let is_grok = canonical_provider == "grok";
-    let cwd = get_str(obj, "cwd").or_else(|| get_str(obj, "workspaceRoot"));
+    let cwd = get_str(obj, "cwd").or_else(|| get_str(obj, "workspaceRoot").filter(|_| is_grok));
     let git_info = if cwd.is_some() {
         Some(derive_git_info(cwd.as_deref()))
     } else {
@@ -414,10 +408,10 @@ pub fn build_inbox_record(
     let launcher = agent_pid.zip(agent_pid_start)
         .filter(|_| is_claude || is_grok || std::env::var_os("GROK_SESSION_ID").is_some())
         .and_then(|process| {
-        super::signal::headless_launcher(&canonical_provider, session_id.as_deref(), attended, |name| {
-            super::background::started_with(process, name)
-        })
-    });
+            super::signal::headless_launcher(&canonical_provider, session_id.as_deref(), attended, |name| {
+                super::background::started_with(process, name)
+            })
+        });
     let parent = super::signal::nearest_parent(inherited, launcher, || super::signal::agent_ancestry().launcher);
     let (parent_provider, parent_session_id) =
         match parent {
@@ -1079,6 +1073,12 @@ mod grok_tests {
         send("Notification", json!({"notification_type":"idle_prompt"}));
         assert!(state()["current_turn_id"].is_null());
         assert_eq!(state()["open_permissions"], json!([]));
+        send("UserPromptSubmit", json!({"prompt_id":"plan"}));
+        ask();
+        send("PostToolUse", json!({"tool_use_id":"unrelated"}));
+        assert_eq!(state()["open_permissions"].as_array().unwrap().len(), 1);
+        send("Stop", json!({"prompt_id":"plan"}));
+        assert_eq!(state()["open_permissions"], json!([]));
     }
 
     #[test]
@@ -1096,7 +1096,7 @@ mod grok_tests {
             body["cwd"] = json!(project);
             body["version"] = json!("2.0.31");
             now += 100;
-            assert!(emit_payload_str(&db, "grok", event, &body.to_string(), now));
+            assert!(emit_payload(&db, "grok", event, body.as_object().unwrap(), now));
         };
         send("SessionStart", json!({"source":"new"}));
         send(
