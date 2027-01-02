@@ -156,8 +156,10 @@ function FleetAgents({ fleet }: { fleet: FleetMetrics }) {
   );
 }
 
-/** Quota used per account and pool, on the fleet chart's time axis. */
-function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHistory }) {
+/** Weekly or monthly quota used per account (a series per pool, for an account with several) over the
+ *  range, on the fleet chart's time axis. A drop is a reset (or a switch to a fresh
+ *  account's figures). */
+function QuotaTrends({ fleet, quotas, monthly }: { fleet: FleetMetrics; quotas: QuotaHistory; monthly: boolean }) {
   const domain = useMemo<TimeDomain>(
     () => ({ from: fleet.from, to: fleet.to, stepMs: quotas.stepSec * 1000 }),
     [fleet.from, fleet.to, quotas.stepSec],
@@ -180,7 +182,7 @@ function QuotaTrends({ fleet, quotas }: { fleet: FleetMetrics; quotas: QuotaHist
   const at = scrub.hover && scrub.hover.index >= 0 ? times[scrub.hover.index] : null;
 
   return (
-    <div className="mx-strips mxp-quotas" role="group" aria-label="Quota by account" {...scrub.bind}>
+    <div className="mx-strips mxp-quotas" role="group" aria-label={monthly ? "Quota by account" : "Weekly quota by account"} {...scrub.bind}>
       {series.map(({ a, samples }) => {
         const last = samples.length > 0 ? samples[samples.length - 1] : null;
         const hovered = at === null ? null : (samples.find((p) => p.t === at) ?? null);
@@ -307,6 +309,7 @@ export function MetricsPage({
   const fleet = query.data;
   const quotaQuery = useQuotaHistory(range, { fixtureMode, onUnauthorized });
   const quotas = quotaQuery.data;
+  const monthly = quotas?.accounts.some(a => a.provider === "grok" && a.pool === "month") ?? false;
   const usageQuery = useAccountsUsage(USAGE_WEEKS, { fixtureMode, onUnauthorized });
   const usage = usageQuery.data;
 
@@ -479,11 +482,13 @@ export function MetricsPage({
             {quotas && quotas.range === fleet.range && quotas.accounts.length > 0 && (
               <section className="mxp-sec" id="mxp-quota">
                 <h2>
-                  {quotas.accounts.some(a => a.pool === "month") ? "Account quota" : "Weekly quota"}
+                  {monthly ? "Account quota" : "Weekly quota"}
                   <span className="n">{quotas.accounts.length}</span>
-                  <span className="hint">share used by account · a drop is a reset</span>
+                  <span className="hint">
+                    {monthly ? "share used by account · a drop is a reset" : "share of each account's week used; a drop is a reset"}
+                  </span>
                 </h2>
-                <QuotaTrends fleet={fleet} quotas={quotas} />
+                <QuotaTrends fleet={fleet} quotas={quotas} monthly={monthly} />
               </section>
             )}
 
@@ -493,7 +498,7 @@ export function MetricsPage({
                   Account value
                   <span className="n">{usage.accounts.length}</span>
                   <span className="hint">
-                    {`weekly usage at API list prices · last ${usage.weeks} weeks`}
+                    {`what each quota week bought, at API list prices · last ${usage.weeks} weeks`}
                   </span>
                   <span className="av-total" title="Every account, plus usage with no account">
                     {"all accounts "}

@@ -2,7 +2,6 @@ import type {
   AttentionItem,
   Machine,
   MetricsRange,
-  Provider,
   QuotaProvider,
   SessionRow,
   WallSnapshot,
@@ -18,7 +17,7 @@ import { TIERS, type Tier, useCollapsedTiers } from "../hooks/useCollapsedTiers"
 import { useConsultationAnswer } from "../hooks/useConsultationAnswer";
 import { consultationKey, exchangeUnreachable, visibleConsultations } from "../lib/consultations";
 import { ConsultationCard, ConsultationNotices } from "./ConsultationCard";
-import { fmtAge, fmtClock, fmtPrecise, PROVIDER_LABEL } from "../lib/format";
+import { fmtAge, fmtClock, fmtPrecise } from "../lib/format";
 import { withAgents } from "./Agents";
 import {
   BeaconIcon,
@@ -190,11 +189,7 @@ export function Wall({
     return Object.fromEntries(withAgents(snapshot.sessions).map((s) => [s.sessionId, s]));
   }, [snapshot]);
 
-  const [provider, setProvider] = useState<Provider | "">("");
-  const providers = [...new Set(snapshot?.sessions.map(s => s.provider))].sort();
-  const filter = provider && providers.includes(provider) ? provider : "";
-  const sessions = (snapshot?.sessions ?? []).filter(s => !filter || s.provider === filter);
-  const { ny: needs, ym: ymAll } = snapshot
+  const { ny, ym: ymAll } = snapshot
     ? selectRepresentativeAttention(snapshot.attention)
     : { ny: [], ym: [] };
 
@@ -207,9 +202,8 @@ export function Wall({
     onLocalDismiss,
     onUnauthorized,
   });
-  const ny = needs.filter(a => !filter || a.provider === filter);
-  const moves = ymAll.filter(a => !ymDismiss.hidden.has(a.id));
-  const ym = moves.filter(a => !filter || a.provider === filter);
+  const ym = ymAll.filter((a) => !ymDismiss.hidden.has(a.id));
+  const ymHiddenCount = ymAll.length - ym.length;
 
   // M6.5 Exchange consultations: shown until they expire or Exchange says they're gone; only
   // answerable ones (not stale) count as Needs you.
@@ -240,20 +234,29 @@ export function Wall({
   const missing = snapshot
     ? snapshot.machines.filter((m) => snapshot.header.missingMachineIds.includes(m.machineId))
     : [];
-  const working = sessions.filter((s) => s.state === "working" && s.freshness === "live");
-  const idle = sessions.filter((s) => s.state === "idle" && s.freshness === "live");
-  const finished = sessions.filter((s) => s.state === "finished" && s.freshness === "live");
-  const lastKnown = sessions.filter((s) => s.freshness === "last_known");
-  const unknown = sessions.filter((s) => s.state === "unknown" && s.freshness === "live");
+  const working = snapshot
+    ? snapshot.sessions.filter((s) => s.state === "working" && s.freshness === "live")
+    : [];
+  const idle = snapshot
+    ? snapshot.sessions.filter((s) => s.state === "idle" && s.freshness === "live")
+    : [];
+  const finished = snapshot
+    ? snapshot.sessions.filter((s) => s.state === "finished" && s.freshness === "live")
+    : [];
+  const lastKnown = snapshot
+    ? snapshot.sessions.filter((s) => s.freshness === "last_known")
+    : [];
+  const unknown = snapshot
+    ? snapshot.sessions.filter((s) => s.state === "unknown" && s.freshness === "live")
+    : [];
 
   // Per machine: agents working and agents waiting on the owner. An online machine with
   // nothing working is idle, which the strip and the pill call out.
   const machineWork: Record<string, MachineWork> = {};
-  for (const s of snapshot?.sessions ?? []) {
-    if (s.state !== "working" || s.freshness !== "live") continue;
+  for (const s of working) {
     (machineWork[s.machineId] ??= { working: 0, waiting: 0 }).working += 1;
   }
-  for (const a of [...needs, ...moves]) {
+  for (const a of [...ny, ...ym]) {
     (machineWork[a.machineId] ??= { working: 0, waiting: 0 }).waiting += 1;
   }
   const idleMachines = snapshot
@@ -273,7 +276,7 @@ export function Wall({
   // Every open request counts, not one per session: a second one on a card is news too.
   const needsYouItems = [
     ...(snapshot?.attention ?? [])
-      .filter((a) => (!filter || a.provider === filter) && a.tier === "needs_you" && a.freshness === "live")
+      .filter((a) => a.tier === "needs_you" && a.freshness === "live")
       .map((a) => ({ id: a.id, name: a.project })),
     ...liveMachineAttention.map((a) => ({
       id: a.id,
@@ -475,23 +478,6 @@ export function Wall({
                 )}
               </button>
             )}
-            {providers.length > 1 && (
-              <select
-                className="provider-filter"
-                aria-label="Filter threads by agent"
-                data-provider={filter}
-                value={filter}
-                onChange={e => setProvider(e.target.value as Provider | "")}
-              >
-                <option value="">All agents</option>
-                {providers.map(p => <option key={p} value={p}>{PROVIDER_LABEL[p]}</option>)}
-              </select>
-            )}
-            {needs.length > ny.length && (
-              <button type="button" className="pending-pill" onClick={() => setProvider("")}>
-                {needs.length - ny.length} {needs.length - ny.length === 1 ? "needs" : "need"} you · Show all
-              </button>
-            )}
             {pendingCount > 0 && (
               <a
                 href={activeFixture ? "/pending?fixture=pending" : "/pending"}
@@ -672,7 +658,7 @@ export function Wall({
               className="t-ym"
               icon={<TurnDoneIcon />}
               label="Your move"
-              count={ym.length}
+              count={Math.max(0, h.yourMoveCount - ymHiddenCount)}
               hint="turn done, waiting for your prompt"
               {...tierProps("yourMove")}
             >
@@ -699,7 +685,7 @@ export function Wall({
               className="t-wk"
               icon={<WorkingIcon />}
               label="Working"
-              count={working.length}
+              count={h.workingCount}
               hint="turn in progress"
               {...tierProps("working")}
             >
@@ -723,7 +709,7 @@ export function Wall({
               className="t-idle"
               icon={<IdleIcon />}
               label="Idle"
-              count={idle.length}
+              count={h.idleCount}
               hint="observed, no active turn"
               {...tierProps("idle")}
             >
@@ -800,7 +786,7 @@ export function Wall({
               className="t-unk"
               icon={<EyeOffIcon />}
               label="Not observed"
-              count={unknown.length}
+              count={h.unobservedCount}
               hint="adapter coverage gap; state unknown, not idle"
               {...tierProps("unobserved")}
             >

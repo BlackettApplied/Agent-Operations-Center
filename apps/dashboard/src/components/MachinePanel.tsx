@@ -42,7 +42,8 @@ function metricSeverity(pct: number): "ok" | "warn" | "high" {
   return "ok";
 }
 
-const SWITCH_COMMAND = { claude_code: "claude", codex: "codex" };
+// Antigravity has no hooks, so only Claude, Codex and Grok can warn about them.
+const HOOK_AGENTS = ["claude_code", "codex", "grok"] as const satisfies readonly QuotaProvider[];
 
 function coverageWarning(cov: MachineCoverage): string | null {
   const name = PROVIDER_LABEL[cov.provider];
@@ -66,7 +67,7 @@ function loginWarning(a: MachineAccount | undefined, quotas: AccountQuota[]) {
     const reason = a.missing.includes(key) ? "login needed" : "login expires within 3 days";
     return `${accountName(quotas, a.provider, key)} · ${reason}`;
   });
-  return `${lines.join("\n")}\nrun aoc accounts add ${SWITCH_COMMAND[a.provider]}`;
+  return `${lines.join("\n")}\nrun aoc accounts add ${a.provider === "claude_code" ? "claude" : "codex"}`;
 }
 
 function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: SessionRow[]) {
@@ -88,9 +89,9 @@ function useMachineAgent(machine: Machine, provider: QuotaProvider, sessions: Se
 /** One warning per agent, in the bars' order. */
 function MachineWarnings({ machine, sessions }: { machine: Machine; sessions: SessionRow[] }) {
   const agents = [
-    useMachineAgent(machine, "claude_code", sessions),
-    useMachineAgent(machine, "codex", sessions),
-    useMachineAgent(machine, "grok", sessions),
+    useMachineAgent(machine, HOOK_AGENTS[0], sessions),
+    useMachineAgent(machine, HOOK_AGENTS[1], sessions),
+    useMachineAgent(machine, HOOK_AGENTS[2], sessions),
   ].filter((a) => a.warning);
   if (agents.length === 0) return null;
   return (
@@ -114,24 +115,23 @@ const switchReasons = { fleet: "week resets sooner", limit: "account ran low", m
 export function AccountsSection({ machine, now }: { machine: Machine; now: number }) {
   const { quotas } = useContext(QuotaContext);
   const grok = useQuotaFor("grok", machine.machineId);
-  const accounts = machine.accounts ?? [];
-  if (!grok && accounts.every(a => a.provider === "grok")) return null;
+  const accounts = machine.accounts?.filter(a => a.provider !== "grok");
+  if (!accounts?.length && !grok) return null;
   return (
     <section className="mp-section">
       <h4 className="mp-sec-title">Accounts</h4>
-      {accounts.map(a => {
-        if (a.provider === "grok") return null;
+      {accounts?.map(a => {
         const paused = a.automation === "paused_by_hand";
         const warning = loginWarning(a, quotas);
         const name = (key: string) => accountName(quotas, a.provider, key);
         return (
           <div className="mp-account" key={a.provider}>
             <div>
-              <b data-provider={a.provider}>{PROVIDER_LABEL[a.provider]}</b>
+              <b>{PROVIDER_LABEL[a.provider]}</b>
               {` · ${a.account ? `on ${a.label ?? name(a.account)}` : "no account reported"} · `}
               {paused ? "paused by hand" : `switching ${a.automation}`}
             </div>
-            {paused && <div>Resume with <code>aoc accounts auto on {SWITCH_COMMAND[a.provider]}</code></div>}
+            {paused && <div>Resume with <code>aoc accounts auto on {a.provider === "claude_code" ? "claude" : "codex"}</code></div>}
             {a.waiting && !(a.missing.length > 0 && a.waiting === "login needed") && <div className="mp-login">{a.waiting}</div>}
             {warning && <div className="mp-login">{warning}</div>}
             {a.switches.map(s => (

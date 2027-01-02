@@ -691,7 +691,8 @@ export function AccountValue({
           {`API-equivalent is what the same tokens cost at public API list prices${prices}. It is a yardstick for what a plan delivers, not a bill.`}
         </p>
         <p>
-          Only the fleet's machines are counted. Using the same quota elsewhere can lower the value shown here.
+          Only the fleet's machines are counted. Chats on claude.ai, the phone apps and Codex cloud tasks
+          spend quota too, so heavy use outside the fleet makes an account look like worse value.
         </p>
         {dashed && (
           <p>

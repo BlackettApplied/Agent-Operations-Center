@@ -42,7 +42,7 @@ test("only machines with Grok show its meter or hook warning", () => {
   expect(html.match(/class="q-bar /g)).toHaveLength(4);
   expect(html).toContain("Grok 62%");
   expect(html).toContain("Grok: hooks not installed");
-  expect(html).toContain("43% of the week elapsed");
+  expect(html).toContain("62% of the weekly quota left (38% used)");
   expect(html).toContain("resets");
 });
 
