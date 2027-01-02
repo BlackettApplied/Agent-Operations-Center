@@ -578,7 +578,7 @@ async fn run_your_move_loop(fleet: Arc<FleetRuntime>, initial_delay_s: f64) {
             let turn_id = s.current_turn().await;
             let tool_id = s.next_tool_id().await;
             let tool_label = match s.spec.provider {
-                Provider::ClaudeCode => "Edit",
+                Provider::ClaudeCode | Provider::Grok => "Edit",
                 Provider::Codex => "apply_patch",
             };
             s.machine
@@ -758,7 +758,7 @@ async fn run_background_activity(fleet: Arc<FleetRuntime>) {
             let (tool_label, duration_ms, should_fail) = {
                 let mut rng = rand::thread_rng();
                 let pool = match s.spec.provider {
-                    Provider::ClaudeCode => &claude_tools[..],
+                    Provider::ClaudeCode | Provider::Grok => &claude_tools[..],
                     Provider::Codex => &codex_tools[..],
                 };
                 let label = pool[rng.gen_range(0..pool.len())];

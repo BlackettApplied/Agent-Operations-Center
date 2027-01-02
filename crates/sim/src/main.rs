@@ -126,6 +126,7 @@ async fn run_sim(
         let code = match spec.provider {
             Provider::ClaudeCode => 0,
             Provider::Codex => 1,
+            Provider::Grok => 2,
         };
         providers_by_machine
             .entry(spec.machine_name)
@@ -148,8 +149,10 @@ async fn run_sim(
                 .map(|c| {
                     if *c == 0 {
                         Provider::ClaudeCode
-                    } else {
+                    } else if *c == 1 {
                         Provider::Codex
+                    } else {
+                        Provider::Grok
                     }
                 })
                 .collect(),

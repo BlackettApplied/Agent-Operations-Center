@@ -309,6 +309,13 @@ fn build_snapshot() -> TelemetrySnapshot {
                 inbox_dropped: 0,
                 spool_backlog: 0,
             },
+            ProviderCoverage {
+                provider: Provider::Grok,
+                hooks_installed: true,
+                last_event_at: Some("2026-11-27T18:06:30Z".to_string()),
+                inbox_dropped: 0,
+                spool_backlog: 0,
+            },
         ],
         sessions: SnapshotSessions {
             complete: false,
@@ -322,6 +329,11 @@ fn build_snapshot() -> TelemetrySnapshot {
                     provider: Provider::Codex,
                     id: "codex-sess-water-01".to_string(),
                     last_event_at: "2026-11-27T18:06:12Z".to_string(),
+                },
+                SnapshotSessionItem {
+                    provider: Provider::Grok,
+                    id: "grok-sess-terrain-01".to_string(),
+                    last_event_at: "2026-11-27T18:06:30Z".to_string(),
                 },
             ],
         },

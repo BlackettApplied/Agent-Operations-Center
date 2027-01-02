@@ -486,6 +486,7 @@ pub fn hook_source(provider: Provider) -> EventSource {
     let provider_version = match provider {
         Provider::ClaudeCode => "2.1.330",
         Provider::Codex => "0.169.0",
+        Provider::Grok => "2.0.31",
     };
     EventSource {
         kind: EventSourceKind::AgentHook,
