@@ -92,6 +92,7 @@ struct QuotaPass {
 struct QuotaGate {
     policy: AtomicU8,
     cache: Mutex<Option<(Option<i64>, QuotaPass)>>,
+    grok: Mutex<Option<QuotaPass>>,
     logins: std::sync::OnceLock<PathBuf>,
     collector_policy: std::sync::OnceLock<std::sync::Arc<collector::Policy>>,
     wake: (Mutex<u64>, Condvar),
@@ -105,6 +106,7 @@ impl QuotaGate {
         Self {
             policy: AtomicU8::new(POLICY_UNKNOWN),
             cache: Mutex::new(None),
+            grok: Mutex::new(None),
             logins: std::sync::OnceLock::new(),
             collector_policy: std::sync::OnceLock::new(),
             wake: (Mutex::new(0), Condvar::new()),
@@ -172,9 +174,7 @@ impl QuotaGate {
             };
             let prev = self.policy.swap(next, Ordering::AcqRel);
             if !enabled {
-                if let Ok(mut c) = self.cache.lock() {
-                    *c = None;
-                }
+                self.clear_readings();
             }
             // A fresh heartbeat can also renew an expired collector policy.
             if enabled && self.collector_policy.get().is_some() {
@@ -193,14 +193,32 @@ impl QuotaGate {
         }
     }
 
+    fn clear_readings(&self) {
+        if let Ok(mut c) = self.cache.lock() {
+            *c = None;
+        }
+        if let Ok(mut c) = self.grok.lock() {
+            *c = None;
+        }
+    }
+
     fn codex_since(&self) -> Option<i64> {
         super::accounts::codex_switched_at(self.logins.get()?)
     }
 
     fn completed_pass(&self) -> Option<QuotaPass> {
-        let (since, mut pass) = self.cache.lock().ok()?.clone()?;
+        let other = self.cache.lock().ok()?.clone();
+        let grok = self.grok.lock().ok()?.clone();
         if !self.is_enabled() {
             return None;
+        }
+        // Each worker publishes independently. Only a full inventory can retire accounts.
+        let Some((since, mut pass)) = other else {
+            return grok.filter(|p| !p.readings.is_empty()).map(|p| QuotaPass { complete: false, ..p });
+        };
+        pass.complete &= grok.as_ref().is_some_and(|p| p.complete);
+        if let Some(p) = grok {
+            pass.readings.extend(p.readings);
         }
         // Discard a cached or in-flight scan across a switch, even after A -> B -> A.
         if pass.readings.iter().any(|r| r.provider == QuotaProvider::Codex)
@@ -247,6 +265,23 @@ impl QuotaGate {
         false
     }
 
+    fn poll_grok(&self, collect: impl FnOnce() -> Result<QuotaPass, PassAborted>) {
+        let pass = self.ensure_enabled().and_then(|_| collect()).ok();
+        if let Ok(mut cache) = self.grok.lock() {
+            *cache = pass.filter(|_| self.is_enabled());
+        }
+    }
+
+    fn spawn_grok(&'static self, mut collect: impl FnMut() -> Result<QuotaPass, PassAborted> + Send + 'static) {
+        std::thread::spawn(move || {
+            while let Some(generation) = self.wait_until_enabled(&NEVER_STOP) {
+                let start = Instant::now();
+                self.poll_grok(&mut collect);
+                self.wait_refresh(generation, REFRESH.saturating_sub(start.elapsed()), &NEVER_STOP);
+            }
+        });
+    }
+
     fn wait_until_enabled(&self, stop: &AtomicBool) -> Option<u64> {
         let (lock, cvar) = &self.wake;
         let mut guard = match lock.lock() {
@@ -261,9 +296,7 @@ impl QuotaGate {
                 return Some(*guard);
             }
             drop(guard);
-            if let Ok(mut c) = self.cache.lock() {
-                *c = None;
-            }
+            self.clear_readings();
             guard = match lock.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
@@ -407,7 +440,6 @@ fn collect_providers(
     gate: &QuotaGate,
     claude: &mut ClaudeLive,
     agy: &mut AgyLive,
-    grok: &mut grok::Live,
 ) -> Result<Vec<QuotaReading>, PassAborted> {
     let mut out = Vec::new();
     gate.ensure_enabled()?;
@@ -420,9 +452,6 @@ fn collect_providers(
     }
     gate.ensure_enabled()?;
     out.extend(agy.read(gate)?);
-    if let Some(r) = grok.machine(gate)? {
-        out.push(r);
-    }
     gate.ensure_enabled()?;
     Ok(out)
 }
@@ -433,9 +462,13 @@ fn spawn_quota_thread() {
         .spawn(|| {
             let mut claude = ClaudeLive::default();
             let mut agy = AgyLive;
-            let mut grok = grok::Live::default();
-            GATE.run_loop(REFRESH, &NEVER_STOP, || collect_providers(&GATE, &mut claude, &mut agy, &mut grok));
+            GATE.run_loop(REFRESH, &NEVER_STOP, || collect_providers(&GATE, &mut claude, &mut agy));
         });
+    let mut grok = grok::Live::default();
+    GATE.spawn_grok(move || Ok(QuotaPass {
+        readings: grok.machine(&GATE)?.into_iter().collect(),
+        complete: true,
+    }));
 }
 
 /// Record the server's `quota_enabled` flag from a `SnapshotResponse`.

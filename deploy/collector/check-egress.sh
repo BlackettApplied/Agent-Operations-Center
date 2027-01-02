@@ -79,6 +79,12 @@ check() {
         export GROK_HOME="$HOME"
         timeout -k 2 15 grok login --device-auth ;;
       grok-usage)
+        export GROK_HOME="$HOME"
+        grok --version | grep -q "^grok 2[.]0[.]31 "
+        # Exercise the real standalone route. Only its signed-out response is expected.
+        status=0
+        timeout -k 2 20 grok usage --json </dev/null >out 2>err || status=$?
+        test "$status" = 1 && test ! -s out && grep -q "^Error: Not signed in[.]" err || exit 2
         echo "telemetry = true" >config.toml
         printf "%s" "{\"issuer\":{\"user_id\":\"fixture\"}}" >auth.json ;;
       login) timeout -k 2 10 codex --disable plugins -c analytics.enabled=false -c check_for_update_on_startup=false login --device-auth ;;
@@ -98,18 +104,22 @@ check() {
     kill -TERM "$pid"
     wait "$pid"
     test -s .aoc-account.json || exit 2
-    if test "$1" = grok-usage; then grep -q "telemetry = false" config.toml || exit 2; fi
+    if test "$1" = grok-usage; then grep -q "remote_fetch = false" config.toml || exit 2; fi
     ! grep -qs example.test config.toml settings.json
   ' check "$1" "$claude" "$profile" "$codex" >/dev/null 2>&1 || {
     case "$1:$?" in *login:1|*login:124|status:1) ;; *) echo "$1 could not run" >&2; exit 1;; esac
   }
   hosts=$(docker logs "$dns" | tail -n "+$((before + 1))" | sort -u)
   echo "$1 ${hosts:-no DNS queries}"
-  if [[ -n "$hosts" ]] && grep -Ev "^([a-zA-Z0-9-]+[.])*($2)$" <<<"$hosts"; then
+  if [[ "$1" == grok-* ]]; then
+    [[ "$hosts" == "$2" ]] || { echo "Unexpected DNS result for $1" >&2; exit 1; }
+    return
+  fi
+  if [[ -n "$hosts" ]] && grep -Ev "^([a-zA-Z0-9-]+[.])*($2)[.]com$" <<<"$hosts"; then
     echo "Unexpected DNS lookup during $1" >&2
     exit 1
   fi
-  if [[ "$1" != status && "$1" != grok-usage && -z "$hosts" ]]; then
+  if [[ "$1" != status && -z "$hosts" ]]; then
     echo "No $1 DNS lookup observed" >&2
     exit 1
   fi
@@ -121,12 +131,12 @@ profile='{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"fixture"}
 claims='{"email":"fixture@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"fixture","chatgpt_plan_type":"pro","chatgpt_user_id":"user-fixture"}}'
 encoded=$(printf '%s' "$claims" | base64 | tr -d '=[:space:]' | tr '/+' '_-')
 codex='{"auth_mode":"chatgpt","tokens":{"id_token":"fixture.'"$encoded"'.fixture","access_token":"fixture","refresh_token":"fixture","account_id":"fixture"},"last_refresh":"2020-01-01T00:00:00Z"}'
-check app-server '(openai|chatgpt)[.]com'
-check login '(openai|chatgpt)[.]com'
-check usage '(anthropic|claude)[.]com'
-check status '(anthropic|claude)[.]com'
-check grok-login 'auth[.]x[.]ai'
-check grok-usage 'grok[.]com|x[.]ai'
+check app-server 'openai|chatgpt'
+check login 'openai|chatgpt'
+check usage 'anthropic|claude'
+check status 'anthropic|claude'
+check grok-login api2.cursor.sh
+check grok-usage ''
 # Keep the network isolated for two process-lifetime regressions. Stand-ins
 # let us interrupt sign-in and hold a renewal open during a stalled heartbeat.
 run() {
@@ -155,11 +165,12 @@ set -eu
 test "$HOME" = "$GROK_HOME"
 test "$GROK_DISABLE_EXPERIMENTS" = 1
 test "$GROK_TELEMETRY_ENABLED" = false
+test "$GROK_REMOTE_FETCH" = false
 case "$*" in
   "login --device-auth")
     test -t 0
     printf '{"issuer":{"user_id":"%s"}}' "$(cat /tmp/account)" >"$GROK_HOME/auth.json" ;;
-  "help whoami") exit 0 ;;
+  --version) echo "grok 2.0.31" ;;
   "whoami --format json") echo '{"isAuthenticated":true,"userInfo":{"email":"fixture"}}' ;;
   "usage --json") echo '{"status":"ok","plan":"Ultra","period":"weekly","usedPercent":5}' ;;
   *) exit 1 ;;

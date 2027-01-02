@@ -8,7 +8,7 @@ use std::thread;
 use serde::Deserialize;
 
 use super::*;
-use crate::core::platform::{grok_home, hidden_command, user_home_dir};
+use crate::core::platform::{grok_home, hidden_command, isolate_cli, stop_cli, user_home_dir};
 
 pub(super) const INTERVAL: Duration = Duration::from_secs(300);
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -66,6 +66,7 @@ pub(super) fn private(cmd: &mut Command, home: &Path) {
     cmd.env("GROK_HOME", home)
         .env("DISABLE_TELEMETRY", "1")
         .env("DISABLE_ERROR_REPORTING", "1")
+        .env("GROK_REMOTE_FETCH", "false")
         .env("GROK_TELEMETRY_ENABLED", "false")
         .env("GROK_ERROR_REPORTING", "false")
         .env("GROK_TELEMETRY_TRACE_UPLOAD", "false")
@@ -76,22 +77,34 @@ pub(super) fn private(cmd: &mut Command, home: &Path) {
 
 fn machine_command(home: &Path) -> Option<Command> {
     let mut cmd = hidden_command(binary(home)?);
-    cmd.current_dir(home);
-    // Query the login in this home, even if the service inherited an API key.
+    // Inherit no hook markers, API keys, auth paths or endpoint/config overrides.
+    cmd.current_dir(home).env_clear();
     for name in [
-        "GROK_AUTH_PATH",
-        "GROK_AUTH",
-        "GROK_AUTH_PROVIDER_COMMAND",
-        "CURSOR_AUTH_TOKEN",
-        "XAI_API_KEY",
+        "HOME",
+        "PATH",
+        "LANG",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "SystemRoot",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
     ] {
-        cmd.env_remove(name);
+        if let Some(value) = env::var_os(name) {
+            cmd.env(name, value);
+        }
     }
     private(&mut cmd, home);
     Some(cmd)
 }
 
-fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
+fn output(mut cmd: Command, deadline: Instant, gate: Option<&QuotaGate>) -> Option<Vec<u8>> {
+    let active = || Instant::now() < deadline && gate.is_none_or(QuotaGate::is_enabled);
+    if !active() {
+        return None;
+    }
+    isolate_cli(&mut cmd);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -104,29 +117,37 @@ fn output(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
         stdout.take(OUTPUT_CAP + 1).read_to_end(&mut buf).ok()?;
         (buf.len() <= OUTPUT_CAP as usize).then_some(buf)
     });
-    let start = Instant::now();
-    while start.elapsed() < timeout {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() && reader.is_finished() => {
-                return reader.join().ok()?
+    // Keep the group leader unreaped while a descendant could still hold stdout.
+    while active() {
+        if reader.is_finished() {
+            match child.try_wait() {
+                Ok(Some(status)) => return reader.join().ok()?.filter(|_| status.success()),
+                Err(_) => break,
+                Ok(None) => {}
             }
-            Ok(Some(status)) if !status.success() => return None,
-            Err(_) => break,
-            _ => thread::sleep(Duration::from_millis(10)),
         }
+        thread::sleep(Duration::from_millis(10));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    stop_cli(&mut child);
+    let _ = reader.join();
     None
+}
+
+fn parse_version(out: &[u8]) -> Option<&str> {
+    let version = std::str::from_utf8(out)
+        .ok()?
+        .strip_prefix("grok ")?
+        .split_whitespace()
+        .next()?;
+    (version.len() <= 40 && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        .then_some(version)
 }
 
 pub(crate) fn version() -> Option<String> {
     let mut cmd = machine_command(&grok_home()?)?;
     cmd.arg("--version");
-    let out = output(cmd, Duration::from_secs(1))?;
-    let version = std::str::from_utf8(&out).ok()?.split_whitespace().nth(1)?;
-    (version.len() <= 40 && version.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
-        .then(|| version.into())
+    let out = output(cmd, Instant::now() + Duration::from_secs(1), None)?;
+    parse_version(&out).map(String::from)
 }
 
 fn usage(body: &Value, who: &mut Identity, now: i64) -> Option<QuotaReading> {
@@ -177,6 +198,7 @@ fn usage(body: &Value, who: &mut Identity, now: i64) -> Option<QuotaReading> {
 
 #[derive(Default)]
 pub(super) struct Live {
+    supported: Option<bool>,
     stamp: Option<FileStat>,
     who: Option<Identity>,
     next: Option<Instant>,
@@ -185,11 +207,6 @@ pub(super) struct Live {
 }
 
 impl Live {
-    // A successful device login in a fresh home can precede the first plan reading.
-    pub(super) fn login_identity(&self) -> Option<QuotaReading> {
-        Some(reading(QuotaProvider::Grok, self.who.as_ref()?, None, None))
-    }
-
     pub(super) fn machine(
         &mut self,
         gate: &QuotaGate,
@@ -206,6 +223,16 @@ impl Live {
         home: &Path,
         command: impl Fn() -> Option<Command>,
     ) -> Result<Option<QuotaReading>, PassAborted> {
+        self.refresh(gate, home, command, Instant::now() + TIMEOUT)
+    }
+
+    fn refresh(
+        &mut self,
+        gate: &QuotaGate,
+        home: &Path,
+        command: impl Fn() -> Option<Command>,
+        deadline: Instant,
+    ) -> Result<Option<QuotaReading>, PassAborted> {
         let path = home.join("auth.json");
         gate.ensure_enabled()?;
         let stamp = file_stat(&path);
@@ -221,32 +248,42 @@ impl Live {
         let ask = |args: &[&str]| {
             let mut cmd = command()?;
             cmd.args(args);
-            output(cmd, TIMEOUT)
+            output(cmd, deadline, Some(gate))
         };
         self.next = Some(Instant::now() + BACKOFF);
+        if self.supported.is_none() {
+            let out = ask(&["--version"]);
+            gate.ensure_enabled()?;
+            self.supported = out
+                .as_deref()
+                .and_then(parse_version)
+                .and_then(|v| v.split_once('.')?.0.parse::<u32>().ok())
+                .map(|major| major >= 2);
+        }
+        if self.supported != Some(true) {
+            return Ok(None);
+        }
         if self.who.is_none() {
             let Some(id) = user_id(&path) else {
                 return Ok(None);
             };
-            // Older releases treat an unknown subcommand as a prompt.
-            let mut email = None;
-            if ask(&["help", "whoami"]).is_some() {
-                gate.ensure_enabled()?;
-                let Some(body) = ask(&["whoami", "--format", "json"])
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                else {
-                    return Ok(None);
-                };
-                if body["isAuthenticated"] != true {
-                    self.signed_out = body["isAuthenticated"] == false;
-                    return Ok(None);
+            let body = ask(&["whoami", "--format", "json"])
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+            gate.ensure_enabled()?;
+            let Some(body) = body else {
+                return Ok(self.last.clone());
+            };
+            if body["isAuthenticated"] != true {
+                if body["isAuthenticated"] == false {
+                    self.signed_out = true;
+                    self.last = None;
                 }
-                email = str_at(&body, "/userInfo/email").map(String::from);
+                return Ok(self.last.clone());
             }
             self.signed_out = false;
             self.who = Some(Identity {
                 id,
-                email,
+                email: str_at(&body, "/userInfo/email").map(String::from),
                 plan: None,
                 plan_at: None,
             });
@@ -270,6 +307,9 @@ impl Live {
         {
             self.last = Some(r);
             self.next = Some(Instant::now() + INTERVAL);
+        } else {
+            // A revoked login may leave auth.json unchanged. Recheck it after backoff.
+            self.who = None;
         }
         Ok(self.last.clone())
     }
@@ -365,9 +405,11 @@ mod tests {
 if read -r line; then exit 1; fi
 test "$GROK_HOME" -ef . || exit 1
 test "$GROK_TELEMETRY_ENABLED" = false || exit 1
+test "$GROK_REMOTE_FETCH" = false || exit 1
+test -z "$GROK_CONFIG$GROK_CONFIG_PATH$GROK_XAI_API_BASE_URL$GROK_HOOK_EVENT$GROK_HOOK_NAME$GROK_SESSION_ID" || exit 1
 echo "$*" >> calls
 case "$*" in
-  "help whoami") exit 0 ;;
+  --version) echo "grok 2.0.31" ;;
   "whoami --format json") if test -e signed-out; then echo '{"isAuthenticated":false}'; exit 0; fi
     echo '{"isAuthenticated":true,"userInfo":{"email":"label"}}' ;;
   "usage --json") test ! -e fail || exit 1
@@ -392,7 +434,6 @@ esac
         gate.set_enabled(true, || {});
         let first = poll(&mut live).unwrap().unwrap();
         assert_eq!(first.account, account(&home).unwrap());
-        assert_eq!(live.login_identity().unwrap().account, first.account);
         assert_eq!(first.label.as_deref(), Some("label"));
         assert_eq!(poll(&mut live).unwrap(), Some(first.clone()));
         assert_eq!(calls().matches("usage --json").count(), 1);
@@ -402,6 +443,11 @@ esac
         assert_eq!(poll(&mut live).unwrap(), Some(first));
         assert!(live.next.unwrap().duration_since(Instant::now()).as_secs() >= 598);
         assert_eq!(calls().matches("whoami --format json").count(), 1);
+        fs::write(home.join("signed-out"), []).unwrap();
+        live.next = None;
+        assert!(poll(&mut live).unwrap().is_none());
+        assert!(live.signed_out && live.last.is_none());
+        fs::remove_file(home.join("signed-out")).unwrap();
         fs::write(&auth, r#"{"issuer":{"user_id":"second"}}"#).unwrap();
         assert!(poll(&mut live).unwrap().is_none());
         assert_eq!(account(&home), Some(account_key("grok", "second")));
@@ -411,7 +457,7 @@ esac
             poll(&mut live).unwrap().unwrap().account,
             account(&home).unwrap()
         );
-        assert_eq!(calls().matches("whoami --format json").count(), 2);
+        assert_eq!(calls().matches("whoami --format json").count(), 3);
         fs::write(
             &auth,
             r#"{"one":{"user_id":"first"},"two":{"user_id":"second"}}"#,
@@ -423,8 +469,74 @@ esac
         live.next = None;
         assert!(poll(&mut live).unwrap().is_none());
         assert!(live.signed_out);
-        assert!(live.login_identity().is_none());
+        assert!(live.who.is_none());
+        assert_eq!(calls().matches("--version").count(), 1);
         assert_eq!(calls().matches("usage --json").count(), 3);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_gate_and_one_deadline_cover_all_probes() {
+        use std::fs;
+        let home = env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+        fs::create_dir(&home).unwrap();
+        fs::write(
+            home.join("auth.json"),
+            r#"{"issuer":{"user_id":"fixture"}}"#,
+        )
+        .unwrap();
+        let gate = QuotaGate::new();
+        gate.set_enabled(true, || {});
+        let command = |version: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.current_dir(&home).env("version", version).args([
+                "-c",
+                r#"
+                echo "$*" >>calls
+                case "$1" in
+                  --version) echo "grok $version" ;;
+                  whoami) sleep .15; echo '{"isAuthenticated":true}' ;;
+                  usage) sleep .2; echo '{"status":"ok"}' ;;
+                esac"#,
+                "grok",
+            ]);
+            Some(cmd)
+        };
+        let mut live = Live::default();
+        for _ in 0..2 {
+            live.next = None;
+            assert!(live
+                .read(&gate, &home, || command("1.9.0"))
+                .unwrap()
+                .is_none());
+        }
+        assert_eq!(
+            fs::read_to_string(home.join("calls")).unwrap(),
+            "--version\n"
+        );
+        let start = Instant::now();
+        let mut live = Live::default();
+        assert!(live
+            .refresh(
+                &gate,
+                &home,
+                || command("2.0.31"),
+                start + Duration::from_millis(300)
+            )
+            .unwrap()
+            .is_none());
+        assert!(fs::read_to_string(home.join("calls"))
+            .unwrap()
+            .ends_with("usage --json\n"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                gate.set_enabled(false, || {});
+            });
+            live.next = None;
+            assert_eq!(live.read(&gate, &home, || command("2.0.31")), Err(PassAborted));
+        });
         fs::remove_dir_all(home).unwrap();
     }
 
@@ -434,12 +546,18 @@ esac
         let run = |script, timeout| {
             let mut cmd = Command::new("sh");
             cmd.args(["-c", script]);
-            output(cmd, timeout)
+            output(cmd, Instant::now() + timeout, None)
         };
         assert!(run("head -c 65537 /dev/zero", TIMEOUT).is_none());
         assert!(run("echo '{}'; exit 1", TIMEOUT).is_none());
         let start = Instant::now();
-        assert!(run("exec sleep 10", Duration::from_millis(60)).is_none());
+        let marker = env::temp_dir().join(crate::outbox::time::new_uuid_v4());
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", r#"(sleep .4; touch "$1") & wait"#, "sh"])
+            .arg(&marker);
+        assert!(output(cmd, start + Duration::from_millis(100), None).is_none());
+        thread::sleep(Duration::from_millis(500));
+        assert!(!marker.exists());
         assert!(start.elapsed() < Duration::from_secs(4));
     }
 }

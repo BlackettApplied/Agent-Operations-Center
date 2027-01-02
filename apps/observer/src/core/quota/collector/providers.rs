@@ -849,6 +849,7 @@ mod tests {
             }
             if provider == Provider::Grok {
                 for (key, value) in [
+                    ("GROK_REMOTE_FETCH", "false"),
                     ("GROK_TELEMETRY_ENABLED", "false"),
                     ("GROK_TELEMETRY_TRACE_UPLOAD", "false"),
                     ("GROK_ERROR_REPORTING", "false"),

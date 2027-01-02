@@ -347,11 +347,7 @@ impl io::Write for ProbeInput {
 
 pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Result<Value> {
     use std::thread;
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
+    crate::core::platform::isolate_cli(&mut cmd);
     let (output, writer) = io::pipe().map_err(|_| TRY_LATER)?;
     let stderr = if matches!(kind, Check::Usage) {
         Stdio::from(writer.try_clone().map_err(|_| TRY_LATER)?)
@@ -402,17 +398,7 @@ pub(super) fn run_check(mut cmd: Command, kind: Check, timeout: Duration) -> Res
         thread::sleep(Duration::from_millis(20));
     }
     // Only our own check is stopped here. Left alone, it could renew a login that has since moved.
-    #[cfg(unix)]
-    // SAFETY: the unreaped child leads its own process group.
-    unsafe {
-        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-    }
-    #[cfg(windows)]
-    let _ = crate::core::platform::hidden_command("taskkill")
-        .args(["/PID", &child.id().to_string(), "/T", "/F"])
-        .output();
-    let _ = child.kill();
-    let _ = child.wait();
+    crate::core::platform::stop_cli(&mut child);
     match kind {
         Check::Codex => result.unwrap_or(Err(TRY_LATER)),
         _ => Err(TRY_LATER),

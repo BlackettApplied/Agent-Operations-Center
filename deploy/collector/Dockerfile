@@ -14,7 +14,7 @@ RUN npm install --ignore-scripts --no-audit --no-fund \
  && cp "$(find node_modules/@anthropic-ai/claude-code-linux-* -type f -name claude)" /cli/claude \
  && cp "$(find node_modules/@openai/codex-linux-* -type f -name codex)" /cli/codex \
  && chmod 755 /cli/claude /cli/codex
-ADD --checksum=sha256:a13cf78925562bfd98517f272675d735f6881b4983ca40862bc89dee8f9e87f3 --chmod=755 https://x.ai/cli/grok-1.0.122-linux-x86_64 /cli/grok
+ADD --checksum=sha256:096dcc26c625c745dc045761b5ca3025c2c95b954f049af1de4b4af6ec6287fc --chmod=755 https://x.ai/cli/unified/agent-host-2.0.31-linux-x86_64 /cli/grok
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends bubblewrap ca-certificates \
@@ -29,7 +29,7 @@ ENV AOC_DATA_DIR=/data \
     DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 \
     GROK_TELEMETRY_ENABLED=false GROK_ERROR_REPORTING=false GROK_TELEMETRY_TRACE_UPLOAD=false \
-    GROK_EXTERNAL_OTEL=false GROK_DISABLE_AUTOUPDATER=1 GROK_DISABLE_EXPERIMENTS=1
+    GROK_REMOTE_FETCH=false GROK_EXTERNAL_OTEL=false GROK_DISABLE_AUTOUPDATER=1 GROK_DISABLE_EXPERIMENTS=1
 USER collector
 WORKDIR /data
 ENTRYPOINT ["aoc", "collect", "run"]

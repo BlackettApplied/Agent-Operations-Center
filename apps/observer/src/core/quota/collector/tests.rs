@@ -136,6 +136,8 @@ fn startup_and_paused_passes_are_distinct_from_removing_the_last_folder() {
     gate.set_enabled(true, || {});
     assert_eq!(gate.completed_pass(), None);
     assert!(gate.poll_once(&mut || Ok(vec![])));
+    assert!(!gate.completed_pass().unwrap().complete);
+    gate.poll_grok(|| Ok(QuotaPass { readings: vec![], complete: true }));
     assert_eq!(
         gate.completed_pass(),
         Some(QuotaPass {
@@ -613,6 +615,37 @@ fn a_rate_limited_account_does_not_quiet_the_others() {
 }
 
 #[test]
+fn stalled_grok_pass_does_not_hold_other_readings_or_retire_accounts() {
+    let gate = QuotaGate::new();
+    gate.set_enabled(true, || {});
+    let mut grok = sample("grok");
+    grok.provider = QuotaProvider::Grok;
+    let other = sample("other");
+    let (start, started) = std::sync::mpsc::channel();
+    let (finish, done) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let gate = &gate;
+        let reading = grok.clone();
+        scope.spawn(move || gate.poll_grok(|| {
+            start.send(()).unwrap();
+            done.recv_timeout(Duration::from_secs(3)).unwrap();
+            Ok(QuotaPass { readings: vec![reading], complete: true })
+        }));
+        started.recv().unwrap();
+        assert!(gate.poll_once(&mut || Ok(vec![other.clone()])));
+        let pass = gate.completed_pass().unwrap();
+        assert_eq!(pass.readings, [other.clone()]);
+        assert!(!pass.complete);
+        finish.send(()).unwrap();
+    });
+    let pass = gate.completed_pass().unwrap();
+    assert!(pass.complete);
+    assert_eq!(pass.readings, [other, grok]);
+    gate.set_enabled(false, || {});
+    assert!(gate.readings().is_empty());
+}
+
+#[test]
 fn grok_staging_checks_the_account_and_uses_a_private_home() {
     let tmp = Temp::new();
     let provider = Provider::Grok;
@@ -621,6 +654,7 @@ fn grok_staging_checks_the_account_and_uses_a_private_home() {
         provider.configure(&f.path).unwrap();
         let config = fs::read_to_string(f.path.join("config.toml")).unwrap();
         for setting in [
+            "remote_fetch",
             "auto_update",
             "telemetry",
             "error_reporting",

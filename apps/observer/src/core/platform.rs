@@ -28,6 +28,31 @@ pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
 }
 
+/// Start probes in a group we can terminate together with their descendants.
+pub(super) fn isolate_cli(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = cmd;
+}
+
+pub(super) fn stop_cli(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: the unreaped child leads its own process group.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    let _ = hidden_command("taskkill")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .output();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Run this process ahead of ordinary programs, so a machine at full load still reports.
 /// Windows only: raising priority needs root elsewhere (macOS uses the LaunchAgent's
 /// `ProcessType`). Child processes start at normal priority.

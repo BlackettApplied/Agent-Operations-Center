@@ -181,6 +181,9 @@ pub(crate) fn set_enabled(data_dir: &Path, registration: Option<&str>) {
     }
     GATE.set_enabled(registration.is_some() && saved.is_ok(), || {
         let root = data_dir.join("accounts");
+        let grok_root = root.clone();
+        let mut grok = Worker { grok_only: true, ..Worker::default() };
+        GATE.spawn_grok(move || grok.pass(&grok_root, &GATE));
         std::thread::spawn(move || {
             let mut worker = Worker::default();
             while let Some(generation) = GATE.wait_until_enabled(&NEVER_STOP) {
@@ -199,6 +202,7 @@ pub(crate) fn set_enabled(data_dir: &Path, registration: Option<&str>) {
 
 #[derive(Default)]
 struct Worker {
+    grok_only: bool,
     claude: HashMap<PathBuf, providers::Claude>,
     grok: HashMap<PathBuf, super::grok::Live>,
     /// Per account: one account's rate limit must not silence the others.
@@ -230,6 +234,7 @@ impl Worker {
         folders.retain(|f| !f.name.starts_with(".previous-"));
         let mut complete = count == folders.len() && count <= MAX_ACCOUNTS;
         folders.truncate(MAX_ACCOUNTS);
+        folders.retain(|f| (f.provider == Provider::Grok) == self.grok_only);
         self.grok.retain(|path, _| folders.iter().any(|f| f.path == *path));
         self.claude
             .retain(|path, _| folders.iter().any(|f| f.path == *path));
@@ -436,10 +441,6 @@ fn login(
     account
         .refresh(folder, &mut claude, &mut grok, gate)
         .map_err(|_| PAUSED)?;
-    if folder.provider == Provider::Grok && account.last.is_none() && !account.logged_out {
-        account.accept(grok.login_identity().ok_or("could not verify the signed-in Grok account")?);
-        account.save(&folder.path).map_err(|e| e.to_string())?;
-    }
     if folder.provider == Provider::Claude && !claude.verified() {
         return Err("could not verify the signed-in Claude profile".into());
     }
