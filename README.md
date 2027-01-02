@@ -27,7 +27,7 @@ AOC watches Claude Code, Codex, Grok and Antigravity across your machines and te
 - **For one person.** It's built for an individual running their own fleet, not a team.
 - **Run it from source.** Clone it, build it, run it. You don't have to trust anyone's binaries, and when you or your agents improve something, send it back.
 
-The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. The [account commands](#switch-accounts) use those same two CLIs. On machines with Grok and in the collector, Grok’s own CLI asks for the plan’s usage and renews its login. The collector also uses Grok’s CLI for device sign-in. With automatic switching enabled, the observer checks parked logins through each provider's CLI. These are AOC's only outside connections.
+The server downloads public model prices from [LiteLLM](https://github.com/BerriAI/litellm). End-to-end encrypted phone alerts go through your browser's push service. Each machine asks Anthropic for its Claude Code quota using its existing login and reads Codex and Antigravity quota locally. The optional [account collector](#account-collector) uses Claude Code and Codex to sign in, renew logins and read quota from Anthropic and OpenAI. The [account commands](#switch-accounts) use those same two CLIs. On machines with Grok and in the collector, Grok’s own CLI asks for the plan’s usage and renews its login. For device sign-in, the collector’s Grok CLI contacts `api2.cursor.sh` and gives you a link on `cursor.com`. With automatic switching enabled, the observer checks parked logins through each provider's CLI. These are AOC's only outside connections.
 
 ## How it works
 
@@ -139,7 +139,7 @@ An optional Linux container keeps weekly quota visible for up to 64 Claude Code,
 
 ## Quota sources
 
-Grok reports plan usage through `grok usage --json` at most once every five minutes. A monthly limit appears only as a month. AOC counts Grok tokens from local session usage files, once per turn and model across forks and resumes. It attributes them to the account signed in when it reads them. Account switching is limited to Claude Code and Codex.
+AOC checks Grok 2.0 or later with `grok usage --json` at most once every five minutes. The server shows only weekly usage, so a monthly Grok plan shows no figure. AOC counts Grok tokens from local session usage files, once per turn and model across forks and resumes. It attributes them to the account signed in when it reads them. Account switching is limited to Claude Code and Codex.
 
 Other quota figures come from places the providers don't document: Claude Code's own login and usage endpoint, Codex's session logs, and Antigravity's local service. They can change or break at any time. To pause quota collection on all machines and collectors, set `AOC_QUOTA=off` in the server's `aoc.env` ([deploy/server](deploy/server/README.md)) and restart the server. Account cards disappear and token usage keeps working.
 

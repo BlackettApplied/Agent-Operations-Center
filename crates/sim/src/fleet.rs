@@ -194,8 +194,8 @@ pub fn fleet_sessions() -> Vec<SessionSpec> {
         SessionSpec {
             key: "shader",
             machine_name: "buildbox",
-            provider: Provider::ClaudeCode,
-            provider_session_id: "sim-claude-shader",
+            provider: Provider::Grok,
+            provider_session_id: "sim-grok-shader",
             project: "Shader cache",
             branch: "fix/pso-stutter",
             host_app: HostApp::Cli,

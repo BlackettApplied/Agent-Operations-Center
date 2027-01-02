@@ -3,7 +3,7 @@ mod fleet;
 mod scenarios;
 mod util;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -120,20 +120,6 @@ async fn run_sim(
     let records = load_fleet_file(machines_path)?;
     let session_specs = fleet_sessions();
 
-    // Determine which providers each machine hosts for snapshot coverage reporting
-    let mut providers_by_machine: HashMap<&str, BTreeSet<u8>> = HashMap::new();
-    for spec in &session_specs {
-        let code = match spec.provider {
-            Provider::ClaudeCode => 0,
-            Provider::Codex => 1,
-            Provider::Grok => 2,
-        };
-        providers_by_machine
-            .entry(spec.machine_name)
-            .or_default()
-            .insert(code);
-    }
-
     let http = reqwest::Client::builder()
         .user_agent("aoc-sim/0.1.0")
         .build()
@@ -143,21 +129,15 @@ async fn run_sim(
     let mut machine_order: Vec<Arc<MachineRuntime>> = Vec::with_capacity(records.len());
 
     for record in records {
-        let installed_providers = match providers_by_machine.get(record.name.as_str()) {
-            Some(set) => set
-                .iter()
-                .map(|c| {
-                    if *c == 0 {
-                        Provider::ClaudeCode
-                    } else if *c == 1 {
-                        Provider::Codex
-                    } else {
-                        Provider::Grok
-                    }
-                })
-                .collect(),
-            None => vec![Provider::ClaudeCode],
-        };
+        let mut installed_providers = Vec::new();
+        for spec in session_specs.iter().filter(|s| s.machine_name == record.name) {
+            if !installed_providers.contains(&spec.provider) {
+                installed_providers.push(spec.provider);
+            }
+        }
+        if installed_providers.is_empty() {
+            installed_providers.push(Provider::ClaudeCode);
+        }
         let rt = Arc::new(MachineRuntime::new(
             record,
             installed_providers,
