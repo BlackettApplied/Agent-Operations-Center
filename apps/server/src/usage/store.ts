@@ -557,7 +557,7 @@ export function aggregateAccountsUsage(input: {
       windows: buildWindowSummaries(
         windows,
         tokensByKey.get(key) ?? [],
-        quotaMinsByKey.get(key) ?? [],
+        resetsAtMs === null ? [] : quotaMinsByKey.get(key) ?? [],
         prices,
       ),
       last30Days: month(tokensByKey.get(key) ?? []),

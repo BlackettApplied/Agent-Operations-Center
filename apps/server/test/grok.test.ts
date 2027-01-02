@@ -8,7 +8,7 @@ import * as schema from "../src/db/schema";
 import { backgroundSummary } from "../src/projection/engine";
 import { quotaOutAlerts } from "../src/push/notifier";
 import { usageHistory } from "../src/quota/planning";
-import { quotaHistory } from "../src/quota/store";
+import { cleanReadings, quotaHistory, wallQuotas } from "../src/quota/store";
 import { getAccountsUsage } from "../src/usage/store";
 import { fakeWall, loadApp, realWallBuilder, signTelemetryPost } from "./helpers";
 
@@ -19,6 +19,16 @@ test("a Grok worker is named in its lead's activity", () => {
   expect(backgroundSummary({
     items: [{ kind: "grok", count: 1, oldestStartedAt: null }], busySince: null, at: 1,
   }, true)?.text).toBe("waiting on 1 Grok agent");
+});
+
+test("a monthly limit never populates the weekly figure, even when repeated at the top level", () => {
+  const now = new Date();
+  const month = { kind: "month", used_pct: 42, resets_at: new Date(now.getTime() + 864000000).toISOString() };
+  for (const used_pct of [null, 42]) {
+    const [reading] = cleanReadings([{ provider: "grok", account: "aaaa", observed_at: now.toISOString(),
+      used_pct, resets_at: month.resets_at, limits: [month] }], now);
+    expect(reading).toMatchObject({ used_pct: null, resets_at: null, limits: [month] });
+  }
 });
 
 test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics without enabling switching or delivery", async () => {
@@ -114,6 +124,20 @@ test.skipIf(!url)("signed Grok telemetry reaches the wall, fleet and metrics wit
       expect(await post("fleet/messages", { to: "Terrain", text: "hello" }, 409))
         .toMatchObject({ error: "UNREACHABLE", message: "Grok threads cannot receive AOC messages yet" });
       expect(await tx.select().from(schema.messages)).toEqual([]);
+
+      const resets = Date.now() + 15 * 86400000;
+      const monthly = { ...quota, used_pct: null, resets_at: null, observed_at: new Date().toISOString(),
+        limits: [{ kind: "month", used_pct: 100, resets_at: new Date(resets).toISOString() }] };
+      await post(heartbeat, { ...snapshot, quotas: [monthly] });
+      await post(heartbeat, { ...snapshot, quotas: [quota] }); // replay of the previous plan
+      const [card] = await wallQuotas(tx);
+      expect(card).toMatchObject({ usedPct: null, resetsAt: null, month: { kind: "month", usedPct: 100, resetsAt: resets } });
+      expect(quotaOutAlerts([card], Date.now(), new Map()).alerts[0].body).toContain("Grok monthly quota used up");
+      const history = await quotaHistory("24h");
+      expect(history.accounts.find(a => a.pool === "month")).toMatchObject({ provider, label: "Primary", points: [{ usedPct: 100 }] });
+      expect((await getAccountsUsage(1)).accounts[0]).toMatchObject({
+        windowAlignedTo: "utc_week", resetsAt: null, windows: [{ peakUsedPct: null, usdPerPct: null }],
+      });
     });
   } finally {
     Object.assign(db, original);

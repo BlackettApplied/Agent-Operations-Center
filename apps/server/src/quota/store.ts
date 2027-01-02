@@ -1,5 +1,5 @@
 /**
- * Weekly usage quota per agent account (contract: `QuotaReading` in, `AccountQuota` on the wall,
+ * Usage quota per agent account (contract: `QuotaReading` in, `AccountQuota` on the wall,
  * `QuotaHistory` from the metrics route).
  *
  * Several machines can be signed in to one account, each with its own copy of the figure (Claude
@@ -71,16 +71,18 @@ const LATER_WEEK = sql`(EXCLUDED.resets_at > q.resets_at + ${SAME_WEEK})`;
  *  pool's reset time by more than an hour within a week (it moved 75 min earlier as the
  *  Gemini pool ran out), and a week already over is caught by the reset being past. */
 const WINS = sql`EXCLUDED.used_pct IS NOT NULL AND (
-  q.used_pct IS NULL
+  (q.used_pct IS NULL AND NOT COALESCE(q.limits @> '[{"kind":"month"}]', false))
   OR ((EXCLUDED.resets_at IS NULL OR EXCLUDED.resets_at > now()) AND (
     q.resets_at <= now()
-    OR (q.resets_at IS NULL AND EXCLUDED.resets_at IS NOT NULL)
+    OR (q.resets_at IS NULL AND EXCLUDED.resets_at IS NOT NULL AND q.used_pct IS NOT NULL)
     OR ${LATER_WEEK} IS TRUE
     OR q.observed_at IS NULL
     OR EXCLUDED.observed_at > q.observed_at
   ))
-) OR (q.used_pct IS NULL AND EXCLUDED.observed_at IS NOT NULL
-  AND (q.observed_at IS NULL OR EXCLUDED.observed_at > q.observed_at))`;
+) OR (EXCLUDED.used_pct IS NULL AND EXCLUDED.observed_at IS NOT NULL
+  AND (q.observed_at IS NULL OR EXCLUDED.observed_at > q.observed_at)
+  AND (EXCLUDED.limits @> '[{"kind":"month"}]' OR
+    (q.used_pct IS NULL AND NOT COALESCE(q.limits @> '[{"kind":"month"}]', false))))`;
 
 async function rows(ex: { execute: (q: SQL) => Promise<unknown> }, q: SQL): Promise<Row[]> {
   return (await ex.execute(q)) as unknown as Row[];
@@ -103,8 +105,11 @@ function percent(value: unknown): number | null {
 function cleanLimits(raw: unknown, used: number | null, reset: string | null): QuotaLimit[] | undefined {
   if (!Array.isArray(raw)) return;
   const limits = new Map<string, QuotaLimit>();
-  if (used !== null) limits.set("week", { kind: "week", used_pct: used, resets_at: reset });
-  for (const w of raw.slice(0, 32)) {
+  const entries = raw.slice(0, 32);
+  const monthly = entries.some(w => w?.kind === "month" && percent(w.used_pct) !== null)
+    && !entries.some(w => w?.kind === "week" && percent(w.used_pct) !== null);
+  if (used !== null && !monthly) limits.set("week", { kind: "week", used_pct: used, resets_at: reset });
+  for (const w of entries) {
     if (!w || typeof w !== "object" || limits.size >= 32) continue;
     const kind = text(w.kind, 64);
     const used_pct = percent(w.used_pct);
@@ -162,6 +167,8 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
     const resets = timestamp(q.resets_at);
     const reset = used !== null && Number.isFinite(resets) ? new Date(resets).toISOString() : null;
     const limits = cleanLimits(q.limits, used, reset);
+    // The top-level fields are weekly, even if a reporter also copied its monthly limit there.
+    const month = limits?.some(w => w.kind === "month") && !limits.some(w => w.kind === "week");
     const extra_usage = cleanExtra(q.extra_usage);
     // Without a figure the account is still signed in.
     const figure = Number.isFinite(observed) && (used !== null || !!limits?.length || !!extra_usage);
@@ -174,8 +181,8 @@ export function cleanReadings(raw: unknown, serverNow: Date): CleanReading[] {
       signed_out: q.signed_out === true,
       plan: text(q.plan, 64),
       ...(Number.isFinite(planAt) && { plan_at: new Date(Math.min(planAt, serverNow.getTime())).toISOString() }),
-      used_pct: figure ? used : null,
-      resets_at: figure ? reset : null,
+      used_pct: figure && !month ? used : null,
+      resets_at: figure && !month ? reset : null,
       ...(figure && limits && { limits }),
       ...(figure && extra_usage && { extra_usage }),
       ...(observed > serverNow.getTime() ? { clamped: true } : {}),
@@ -257,7 +264,7 @@ export async function recordQuotas(
         used_pct = EXCLUDED.used_pct,
         limits = EXCLUDED.limits,
         extra_usage = EXCLUDED.extra_usage,
-        resets_at = COALESCE(EXCLUDED.resets_at, CASE WHEN q.resets_at > now() THEN q.resets_at END),
+        resets_at = COALESCE(EXCLUDED.resets_at, CASE WHEN EXCLUDED.used_pct IS NOT NULL AND q.resets_at > now() THEN q.resets_at END),
         source = EXCLUDED.source,
         observed_at = EXCLUDED.observed_at
       WHERE ${WINS}
@@ -303,12 +310,15 @@ export async function recordQuotas(
           signed_out = EXCLUDED.signed_out
       `);
     }
-    const used = quotaMinuteValueToRecord(held, r, serverNow);
+    // Monthly history has its own series, outside the unpooled weekly account-value query.
+    const month = r.used_pct === null && !pool ? r.limits?.find(w => w.kind === "month") : undefined;
+    const used = month && held.length && (!month.resets_at || Date.parse(month.resets_at) > serverNow.getTime())
+      ? month.used_pct : quotaMinuteValueToRecord(held, r, serverNow);
     if (used !== null) {
       // History: the account's figure as of this minute (the highest accepted during it).
       await tx.execute(sql`
         INSERT INTO account_quota_minutes AS m (provider, account, pool, bucket_at, used_pct_max, "full")
-        VALUES (${r.provider}, ${r.account}, ${pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${used},
+        VALUES (${r.provider}, ${r.account}, ${month ? "month" : pool}, date_bin('1 minute', ${now}::timestamptz, ${BIN_ORIGIN}), ${used},
           ${r.limits?.some((w) => w.used_pct >= 99) ?? null})
         ON CONFLICT (provider, account, pool, bucket_at) DO UPDATE
           SET used_pct_max = GREATEST(m.used_pct_max, EXCLUDED.used_pct_max), "full" = m."full" OR EXCLUDED."full"
@@ -336,8 +346,10 @@ export async function recordQuotas(
   }
 }
 
+export type WallQuota = AccountQuota & { month?: ShortQuota };
+
 /** Every account (and pool) heard of recently, with the machines signed in to it now. */
-export async function wallQuotas(executor: Pick<DbTx, "execute"> = db): Promise<AccountQuota[]> {
+export async function wallQuotas(executor: Pick<DbTx, "execute"> = db): Promise<WallQuota[]> {
   if (!quotaEnabled()) return [];
   const list = await rows(
     executor,
@@ -385,16 +397,20 @@ export async function wallQuotas(executor: Pick<DbTx, "execute"> = db): Promise<
     loginExpiresAt: r.login_expires_at ? new Date(r.login_expires_at as string).getTime() : null,
     signedOut: r.signed_out === true,
     short: shortLimit(r.limits as QuotaLimit[] | null),
+    month: wallLimit((r.limits as QuotaLimit[] | null)?.find(l => l.kind === "month")),
   }));
 }
 
 /** A plan's 5-hour limit, or whatever short one it has instead. */
 export function shortLimit(limits: readonly QuotaLimit[] | null): ShortQuota | undefined {
-  const w = limits?.find((l) => /^\d+[hm]$/.test(l.kind));
+  return wallLimit(limits?.find((l) => /^\d+[hm]$/.test(l.kind)));
+}
+
+function wallLimit(w: QuotaLimit | undefined): ShortQuota | undefined {
   return w && { kind: w.kind, usedPct: Math.round(w.used_pct), resetsAt: w.resets_at ? Date.parse(w.resets_at) : null };
 }
 
-/** Weekly share used over time, per account and pool (the highest reading in each bucket). */
+/** Share used over time, per account and pool (the highest reading in each bucket). */
 export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
   const step = METRICS_RANGE_STEP_SEC[range];
   if (!quotaEnabled()) return { range, stepSec: step, accounts: [] };
@@ -406,7 +422,8 @@ export async function quotaHistory(range: MetricsRange): Promise<QuotaHistory> {
         date_bin(make_interval(secs => ${step}), m.bucket_at, ${BIN_ORIGIN}) AS at,
         MAX(m.used_pct_max) AS used
       FROM account_quota_minutes m
-      LEFT JOIN account_quotas q ON q.provider = m.provider AND q.account = m.account AND q.pool = m.pool
+      LEFT JOIN account_quotas q ON q.provider = m.provider AND q.account = m.account
+        AND q.pool = CASE WHEN m.pool = 'month' THEN '' ELSE m.pool END
       WHERE m.bucket_at >= ${since}
       GROUP BY 1, 2, 3, 4, 5
       ORDER BY 1, 4 NULLS LAST, 2, 3, 5
